@@ -10,18 +10,27 @@ Dünya yörüngesinde takip eder (bkz. [Araç tasarımı](#araç-tasarımı)). `
 ince yüzey ayrıntısı), Dünya (okyanus parlaması, bulut katmanı, fiziksel atmosfer saçılması), Venüs, Mars, Phobos, Deimos,
 iki uydu modeli, yıldız alanı (Samanyolu bandı) ve Güneş ışığı/halesi.
 
-**Bu klasör yalnızca görseldir.** `physics/`, `diagnostics/` ve `ui/` koduna dokunmaz, onları
-içe aktarmaz. Hareketler süs amaçlıdır (dairesel yörünge, sabit dönüş). Gerçek simülasyon
-verisi yalnızca `src/bridge/simBridge.js` üzerinden sahneye girer.
+**Fizik koduna dokunmaz.** `physics/`, `diagnostics/` ve `ui/` değiştirilmez. Fizik motoru
+`server.py` üzerinden kullanılır: yerdeki bir aracı fizik motoru uçurur, sahne onu çizer
+(bkz. [Fizik motoruyla uçuş](#fizik-motoruyla-uçuş)). Geri kalan hareketler süs amaçlıdır
+(dairesel yörünge, sabit dönüş). Dışarıdan konum vermek için `src/bridge/simBridge.js` de durur.
 
 ## Çalıştırma
+
+Fizik motoruyla birlikte (depo kökünden; kurulum kök README'de):
+
+```bash
+.venv/bin/python visuals/server.py      # http://127.0.0.1:8060  (--port, --host, --cpu)
+```
+
+Yalnızca görsel (Python gerekmez, "Fırlat" düğmesi çıkmaz):
 
 ```bash
 cd visuals
 npm start      # = node serve.mjs 8060, sonra http://localhost:8060
 ```
 
-`serve.mjs` önbelleği kapatır (`Cache-Control: no-store`). `python3 -m http.server` da çalışır,
+İki sunucu da önbelleği kapatır (`Cache-Control: no-store`). `python3 -m http.server` da çalışır,
 ama tarayıcı eski modülleri tutabilir. Değişiklik görünmezse sayfayı Cmd/Ctrl+Shift+R ile yenileyin.
 
 npm paketi, CDN ya da derleme adımı yoktur. WebGL1 (GLSL ES 1.00) kullanılır; eski tümleşik
@@ -81,7 +90,8 @@ visuals/
 │   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş, yerde duruş), starfield.js (yıldız katmanları, toz),
 │   │                           placements.js (yerleştirilen araç/rüzgâr verisi, alan tanımları, windAt)
 │   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
-│   ├── bridge/simBridge.js     simülasyon → görsel tek giriş noktası
+│   ├── bridge/simBridge.js     dışarıdan konum/tutum vermek için giriş noktası
+│   ├── bridge/flightLink.js    fizik motoru bağlantısı (server.py API'si, SSE akışı)
 │   ├── design/                 araç tasarımı (DOM'suz, test edilebilir)
 │   │   ├── materials.js        malzeme ve yakıt kütüphanesi (yoğunluk, akma, fiyat, renk)
 │   │   ├── presets.js          hazır tasarımlar (iki kademeli roket, sonda roketi)
@@ -95,7 +105,8 @@ visuals/
 │   ├── ui/designPanel.js       tasarım paneli: bileşen düzenleme, analiz, JSON dışa/içe aktarma
 │   ├── ui/placePanel.js        "Yerleştir" paneli: ekle, listele, seçileni düzenle
 │   └── fallback2d.js           WebGL yoksa 2B canvas görünümü
-└── tests/visuals.test.mjs      node:test birim testleri
+├── server.py                   görsel + fizik motoru sunucusu (ui/server.py API'si + duruş eksenleri)
+└── tests/                      visuals.test.mjs (node:test), test_server.py (pytest: eksen dönüşümü)
 ```
 
 ## Uzayın içinde: kamera ve derinlik
@@ -351,6 +362,40 @@ Fizik motoru için: `window.mergenVisuals.windAt(dir, aglM)` bir noktadaki topla
 (`[doğu, kuzey, yukarı]` m/s; `dir`: Dünya gövde çerçevesinde birim vektör, `aglM`: zeminden
 yükseklik). Her bileşen yarıçapının ve yüksekliğinin dış %20'sinde söner; üst üste binenler
 toplanır. `getPlacements()` listenin kendisini verir. Görsel taraf bu rüzgârla hiçbir şeyi hareket ettirmez.
+
+### Fizik motoruyla uçuş
+
+Sayfa `server.py` ile açıldıysa, "Yerleştir" panelinde seçili her aracın altında "Fizik uçuşu"
+bölümü çıkar.
+
+1. **Fırlat (fizik)**: `physics/` motoru aracın bulunduğu enlemden bir uçuş başlatır
+   (`ui/server.py` ile aynı senaryo: RK4, J2, değişken kütle, aerodinamik, olaylar).
+   120 s uçuş, 2× hızda (yaklaşık 1 dk) akar. Sahne zamanı bu sırada durur, kamera araca geçer.
+2. Uçarken: **Kuş çarpması**, **Enkaz** (sıyırma), **Kanatçık kopar** olayı o anda motora eklenir.
+   Durdur uçuşu keser.
+3. Panelde canlı telemetri: zaman, irtifa, hız, itki, kütle, eğim (ufuktan), hücum açısı ve son olaylar.
+4. Uçuş bitince `diagnostics/` teşhisi gelir. Kök neden satırı panelde yazar (İngilizce, motorun çıktısı).
+5. **Rampaya al** aracı yerine geri koyar. Taşımak ya da silmek de uçuşu sıfırlar.
+
+Nasıl bağlanır:
+
+- `server.py`, `ui/server.py` API'sini aynen sunar (`/api/config`, `/api/runs`, SSE akışı,
+  `/trigger`, `/stop`). Her telemetri karesine yalnızca `axes_enu` eklenir: aracın burun (+x) ve
+  sancak (+y) eksenleri, rampa merkezli doğu/kuzey/yukarı çerçevesinde. Konum zaten karede
+  (`enu`, `physics.telemetry.enu_from_pad`).
+- Tarayıcı tarafı: `src/bridge/flightLink.js` (istek ve akış), `main.js` → "Physics flight".
+  Her kare `ground.flight = {enuM, nose, side}` olarak düğüme yazılır; `scene.js` → `groundPose`
+  bunu aracın Dünya'daki yerel doğu/kuzey/yukarı eksenlerine çevirir. Araç Dünya ile birlikte döner.
+
+Sınırlar (motorda olmayan şeyler, fizik koduna dokunulmadı):
+
+- Motor kendi **referans sonda roketini** uçurur (2,9 t, 60 kN, Isp 250 s, 4 kanatçık).
+  Ekranda görünen model senin tasarımındır; tasarımın kütle/itki değerleri henüz motora gitmez
+  (`analysis.js` → `toPhysicsParts` bunun için hazır).
+- **Rüzgâr** motorda girdi değildir. Yerleştirilen rüzgâr yalnız görseldir; `windAt` hazırdır.
+- Motorda **zemin teması** yoktur. Araç yere inince sahne uçuşu durdurur ve "Yere düştü" yazar.
+- Kopan kanatçıklar modelde görünmeye devam eder (motorun parçaları tasarımın parçalarıyla eşleşmez).
+- Rampa yüksekliği motorda deniz seviyesidir. Sahnede araç rampanın rakımından kalkar.
 
 ### Kalite
 

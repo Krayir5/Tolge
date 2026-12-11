@@ -468,3 +468,21 @@ test('pickTerrain hits the ground from far out in space and misses beside the pl
   assert.ok(hit && Math.abs(M.dot(hit.dir, [0, 0, 1]) - 1) < 1e-6);
   assert.equal(pickT(T, eye, M.normalize([0.5, 0, -1]), R), null);
 });
+
+test('groundPose in flight: physics ENU offset and axes move the vehicle off its pad', () => {
+  const scene = createScene(bodies);
+  updateScene(scene, 0);
+  const earth = scene.byId.get('earth'), upm = earth.cfg.radius / (earth.cfg.realRadiusKm * 1000);
+  const dir = latLon(30, 40), up = M.quatRotate(earth.rotation, dir);
+  const axis = M.quatRotate(earth.rotation, [0, 1, 0]);
+  const north = M.normalize(M.sub(axis, M.scale(up, M.dot(axis, up)))), east = M.cross(north, up);
+  const ground = { body: 'earth', dir, heightM: 0, liftM: 0 };
+  const pad = groundPose({ ground }, earth);
+  const k = 30 * Math.PI / 180;
+  const p = groundPose({ ground: { ...ground, flight: { enuM: [100, -50, 2000], nose: [Math.sin(k), 0, Math.cos(k)], side: [0, 1, 0] } } }, earth);
+  const d = M.scale(M.sub(p.position, pad.position), 1 / upm);
+  assert.ok(Math.abs(M.dot(d, east) - 100) < 1e-3 && Math.abs(M.dot(d, north) + 50) < 1e-3 && Math.abs(M.dot(d, up) - 2000) < 1e-3);
+  const nose = M.quatRotate(p.rotation, [1, 0, 0]), side = M.quatRotate(p.rotation, [0, 1, 0]);
+  assert.ok(Math.abs(M.dot(nose, up) - Math.cos(k)) < 1e-6 && Math.abs(M.dot(nose, east) - Math.sin(k)) < 1e-6);
+  assert.ok(Math.abs(M.dot(side, north) - 1) < 1e-6);
+});

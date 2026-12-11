@@ -189,3 +189,7 @@ body.start-open #hud, body.start-open #design { visibility: hidden; }
   #start footer { flex-direction: column; align-items: stretch; }
   #start .actions { justify-content: flex-end; }
 }
+#hud .place .extra h4 { margin: 10px 0 4px; }
+#hud .place .extra .telemetry { margin: 6px 0 0; color: #cfd6e4; font-variant-numeric: tabular-nums; line-height: 1.45; }
+#hud .place .extra .telemetry small { color: #8a90a0; }
+#hud .place .extra .muted { color: #8a90a0; margin: 8px 0 0; }

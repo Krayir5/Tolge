@@ -89,6 +89,10 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
     setActive(viewId) {
       for (const [id, b] of buttons) b.classList.toggle('active', id === viewId);
     },
+    setPaused(paused) {
+      state.paused = paused;
+      syncPause();
+    },
     setInfo(html) {
       info.innerHTML = html;
     },

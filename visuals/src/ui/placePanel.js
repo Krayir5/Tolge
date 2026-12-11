@@ -7,6 +7,8 @@
 //   getList(): placements, getSelected(): id | null, describe(p): { name, where }
 //   onArm(value | null)                      next ground click adds `value`
 //   onSelect(id), onField(id, key, value), onMove(id), onFocus(id), onRemove(id), onClose()
+//   extra(p): html | ''                      extra block under the editor (physics flight)
+//   onExtra(id, cmd)                         a button[data-extra] in that block was clicked
 // }
 
 import { placementTypes } from '../scene/placements.js';
@@ -46,6 +48,8 @@ export function createPlacePanel(root, opts) {
     if (item) item.textContent = opts.describe(p).name;
   });
   editor.addEventListener('click', (e) => {
+    const x = e.target.closest('button[data-extra]');
+    if (x) return opts.onExtra(opts.getSelected(), x.dataset.extra);
     const b = e.target.closest('button[data-cmd]');
     if (!b) return;
     const id = opts.getSelected();
@@ -71,7 +75,8 @@ export function createPlacePanel(root, opts) {
         <button type="button" data-cmd="move" title="Sonraki tıklama taşır; nesneyi sürükleyerek de taşıyabilirsin">Taşı</button>
         <button type="button" data-cmd="focus">Kameraya al</button>
         <button type="button" data-cmd="remove">Sil</button>
-      </div>`;
+      </div>
+      <div class="extra" data-out="extra">${opts.extra ? opts.extra(p) : ''}</div>`;
   }
 
   return {
@@ -81,6 +86,12 @@ export function createPlacePanel(root, opts) {
         ? items.map((p) => `<li><button type="button" data-id="${esc(p.id)}" class="${p.id === sel ? 'active' : ''}">${esc(opts.describe(p).name)}</button></li>`).join('')
         : '<li class="empty">Henüz bir şey yok. Türü seç, "Yere koy", sonra Dünya\'da bir yere tıkla.</li>';
       renderEditor();
+    },
+    // Redraw only the extra block (live telemetry), leaving sliders being dragged alone.
+    renderExtra() {
+      const box = editor.querySelector('[data-out=extra]');
+      const p = box && opts.getList().find((x) => x.id === opts.getSelected());
+      if (p) box.innerHTML = opts.extra(p);
     },
     setHint(text) {
       $('[data-out=hint]').textContent = text;

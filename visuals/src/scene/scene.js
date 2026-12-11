@@ -94,10 +94,21 @@ export function groundPose(cfg, body) {
   const side = sub(scale(ahead, Math.cos(t)), scale(up, Math.sin(t))); // +y, perpendicular to the nose
   const base = add(body.position, scale(up, b.radius + ((g.heightM || 0) + (g.raiseM || 0)) * upm));
   const ry = quatFromAxisAngle(Y, Math.PI / 2); // lookRotation's -z becomes +x
+  const cameraFrame = quatMultiply(quatLookRotation(ahead, up), ry); // +x heading, +y up
+  if (g.flight) {
+    // In flight (physics, visuals/server.py): offset and body axes in the pad's East/North/Up.
+    const enu = (v) => add(add(scale(east, v[0]), scale(north, v[1])), scale(up, v[2]));
+    const f = g.flight, fNose = normalize(enu(f.nose));
+    return {
+      position: add(add(base, scale(enu(f.enuM), upm)), scale(fNose, (g.liftM || 0) * upm)),
+      rotation: quatMultiply(quatLookRotation(fNose, normalize(enu(f.side))), ry),
+      cameraFrame,
+    };
+  }
   return {
     position: add(base, scale(nose, (g.liftM || 0) * upm)),
     rotation: quatMultiply(quatLookRotation(nose, side), ry), // +x nose, +y heading side
-    cameraFrame: quatMultiply(quatLookRotation(ahead, up), ry), // +x heading, +y up
+    cameraFrame,
   };
 }
 

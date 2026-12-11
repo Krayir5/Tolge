@@ -1,0 +1,62 @@
+// Link to the physics engine through visuals/server.py, which serves ui/server.py's API:
+//   GET /api/config, POST /api/runs {params, events, t_end, speed, low_power},
+//   GET /api/runs/<id>/stream (SSE: nominal | frame | event | done | report | error | end),
+//   POST /api/runs/<id>/trigger {type: bird|debris|detach, part}, POST /api/runs/<id>/stop.
+// Frames carry `enu` (m from the pad, East/North/Up) and `axes_enu` ([nose, starboard] unit
+// vectors in the same frame). Served without the API (serve.mjs, static hosting) config() is null.
+//
+// handlers: { frame, event, done, report, error } each (data) => void; end() when the stream closes.
+
+export function createFlightLink(handlers) {
+  let es = null, runId = null;
+  const post = async (url, body) => {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    return r.json();
+  };
+  const close = () => {
+    if (es) es.close();
+    es = null;
+  };
+  return {
+    async config() {
+      try {
+        const r = await fetch('/api/config');
+        return r.ok ? await r.json() : null;
+      } catch {
+        return null;
+      }
+    },
+    async start(body) {
+      close();
+      const { id, error } = await post('/api/runs', body);
+      if (!id) throw new Error(error || 'uçuş başlatılamadı');
+      runId = id;
+      es = new EventSource(`/api/runs/${id}/stream`);
+      for (const kind of ['frame', 'event', 'done', 'report']) {
+        es.addEventListener(kind, (e) => handlers[kind] && handlers[kind](JSON.parse(e.data)));
+      }
+      // 'error' is both the server's event (with data) and a dropped connection (no data).
+      // The stream replays from the start on reconnect, so a drop ends it here.
+      es.addEventListener('error', (e) => {
+        if (!es) return;
+        close();
+        handlers.error && handlers.error(e.data ? JSON.parse(e.data) : { reason: 'fizik sunucusuyla bağlantı koptu' });
+        handlers.end && handlers.end();
+      });
+      es.addEventListener('end', () => {
+        close();
+        handlers.end && handlers.end();
+      });
+      return id;
+    },
+    stop() {
+      return runId ? post(`/api/runs/${runId}/stop`) : null;
+    },
+    trigger(type, part) {
+      return runId ? post(`/api/runs/${runId}/trigger`, { type, part }) : null;
+    },
+    get running() {
+      return Boolean(es);
+    },
+  };
+}

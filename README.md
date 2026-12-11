@@ -153,8 +153,10 @@ print(classify_mission(None, diagnose_verification(nominal, gercek)).text())
 3B uzay sahnesi, görev kurulumu (fırlatma üssü, rüzgâr/sıcaklık/yerçekimi, hedef yörünge, uçuşa
 hazırlık denetimi) ve araç tasarım arayüzü `visuals/` klasöründedir. Roket bileşenleri girilir;
 ham madde, boyut, kütle/ağırlık merkezi ve kademe Δv analizi canlı hesaplanır. Kamera aracı
-Dünya yörüngesinde takip eder. Dünya yörüngeden yeryüzüne kesintisiz yakınlaşır (dağlar, kıyılar, ormanlar, mavi gökyüzü). "Yerleştir" ile araçlar ve rüzgâr (yön, hız, dikey açı, hamle) Dünya'nın istenen yerine elle konur. Sahnede serbest uçuş kamerası; Dünya, Ay, Mars ve uyduları, yıldız alanı da var. Yalnızca görseldir: fizik koduna ve
-`ui/` arayüzüne dokunmaz. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.
+Dünya yörüngesinde takip eder. Dünya yörüngeden yeryüzüne kesintisiz yakınlaşır (dağlar, kıyılar, ormanlar, mavi gökyüzü). "Yerleştir" ile araçlar ve rüzgâr (yön, hız, dikey açı, hamle) Dünya'nın istenen yerine elle konur. Sahnede serbest uçuş kamerası; Dünya, Ay, Mars ve uyduları, yıldız alanı da var. Fizik motoruna
+bağlıdır: `.venv/bin/python visuals/server.py` ile açılınca yere konan araç "Fırlat (fizik)" ile bu
+motorla uçar. Canlı telemetri, kuş çarpması, enkaz ve kanatçık kopması olayları ile teşhis raporu
+sahnede görünür. `physics/`, `diagnostics/` ve `ui/` değiştirilmez. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.
 Çalıştırma ve özelleştirme: [visuals/README.md](visuals/README.md).
 
 ## Modelleme notları / mevcut sınırlar

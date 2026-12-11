@@ -6,6 +6,7 @@ import { sceneConfig, qualityPresets, cameraViews } from './config/scene.js';
 import { createScene, updateScene, addNode, removeNode } from './scene/scene.js';
 import { PLACEMENTS_KEY, placementTypes, newPlacement, setField, sanitizePlacements, windAt } from './scene/placements.js';
 import { SimBridge } from './bridge/simBridge.js';
+import { createFlightLink } from './bridge/flightLink.js';
 import { createContext } from './render/gl.js';
 import { Renderer } from './render/renderer.js';
 import { OrbitCamera } from './render/camera.js';
@@ -355,6 +356,8 @@ try {
 } catch { /* corrupt or unavailable storage: start empty */ }
 // armed: null, { add: 'vehicle:<key>' | '<type>' } (next ground click adds) or { move: id }.
 const place = { open: false, selectedId: null, armed: null };
+// Physics flight of one placement (see "Physics flight" below). pose: { enuM, nose, side }.
+const flight = { config: null, placementId: null, pose: null, last: null, events: [], status: '', report: '', landed: '' };
 const placedIds = new Set(); // scene nodes created for placements
 const presetAnalyses = new Map();
 const presetAnalysis = (key) => {
@@ -367,6 +370,7 @@ const liftOf = (an) => (an && an.ok ? an.totals.cmX : 0);
 const groundOf = (p, liftM) => ({
   body: 'earth', dir: p.dir, heightM: p.heightM, liftM,
   headingDeg: p.headingDeg || 0, tiltDeg: p.tiltDeg || 0, raiseM: p.raiseM || 0,
+  flight: flight.placementId === p.id ? flight.pose : null,
 });
 const trNum = (v, d = 1) => v.toLocaleString('tr-TR', { maximumFractionDigits: d });
 
@@ -520,6 +524,7 @@ function placedAt(x, y) {
 // Move a placement to a picked ground point. Vehicles stay off the sea. false = refused.
 function moveTo(p, hit) {
   if (p.type === 'vehicle' && hit.water) return false;
+  if (flight.placementId === p.id) resetFlight(); // moved off its pad: back to standing
   p.dir = hit.dir;
   p.heightM = hit.heightM;
   return true;
@@ -641,15 +646,133 @@ const placePanel = createPlacePanel(hud.placeRoot, {
     if (!p) return;
     placements = placements.filter((q) => q !== p);
     if (place.selectedId === id) place.selectedId = null;
+    if (flight.placementId === id) resetFlight();
     commit();
     // The camera was following it: back to the designed vehicle (in orbit if it left the ground).
     if (state.mode === 'orbit' && orbit.followId === nodeIdOf(p)) setView('vehicle');
     placePanel.setHint(`${describe(p).name} kaldırıldı`);
   },
   onClose: () => setPlaceOpen(false),
+  extra: flightHtml,
+  onExtra: onFlight,
 });
 let placeSaveTimer = 0;
 placePanel.render();
+
+// --- Physics flight: the engine in physics/ flies a placed vehicle (visuals/server.py). ---
+// The server runs ui/server.py's scenario (reference sounding rocket, launch latitude = the
+// placement's) and streams frames; each frame sets the node's pose relative to its pad
+// (scene.js groundPose, ground.flight). The physics has no wind input: winds stay visual.
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const EVENT_NAMES = { 'bird strike': 'Kuş çarpması', 'debris grazing': 'Enkaz sıyırması', detach: 'Parça koptu', 'part detachment': 'Parça koptu' };
+const FLIGHT_RUN = { t_end: 120, speed: 2 }; // [s] simulated, x real time: ~1 min on screen
+
+const flightLink = createFlightLink({
+  frame(f) {
+    if (!flight.placementId || flight.landed) return; // reset or down: later frames are dropped
+    if (f.t > 1 && f.enu[2] <= 0) {
+      // physics/ has no ground contact (it flies on below the surface): stop at touchdown.
+      f.enu[2] = 0;
+      f.alt = 0;
+      flight.landed = `Yere düştü (${trNum(f.t, 1)} s)`;
+      flightLink.stop();
+    }
+    flight.last = f;
+    flight.pose = { enuM: f.enu, nose: f.axes_enu[0], side: f.axes_enu[1] };
+    const p = placements.find((q) => q.id === flight.placementId);
+    const node = p && scene.byId.get(nodeIdOf(p));
+    if (node && node.cfg.ground) node.cfg.ground.flight = flight.pose;
+    if (flight.status === 'Fizik motoru hesaplıyor…') flight.status = 'Uçuyor';
+    refreshTelemetry();
+  },
+  event(e) {
+    flight.events.push(e);
+    refreshTelemetry();
+  },
+  done(d) {
+    flight.status = `${flight.landed || (d.stopped ? 'Durduruldu' : 'Uçuş bitti')}, teşhis hesaplanıyor…`;
+    refreshTelemetry();
+  },
+  report(r) {
+    flight.report = r.text || '';
+    flight.status = `${flight.landed || 'Uçuş bitti'}${r.anomaly ? ': sapma bulundu' : ''}`;
+  },
+  error(e) {
+    flight.status = `Hata: ${e.reason}`;
+  },
+  end: () => placePanel.renderExtra(),
+});
+flightLink.config().then((c) => {
+  flight.config = c;
+  placePanel.render();
+});
+
+function telemetryHtml() {
+  const f = flight.last, n = (v, d) => (Number.isFinite(v) ? trNum(v, d) : '–');
+  const lines = flight.status ? [esc(flight.status)] : [];
+  if (f) {
+    lines.push(`t ${n(f.t, 1)} s · irtifa ${n(f.alt / 1000, 2)} km · hız ${n(f.speed, 0)} m/s`,
+      `itki ${n(f.thrust_kn, 1)} kN · kütle ${n(f.mass, 0)} kg · eğim ${n(f.elev_deg, 1)}° · hücum ${n(f.aoa_deg, 1)}°`);
+  }
+  for (const e of flight.events.slice(-3)) {
+    lines.push(`${n(e.t, 1)} s: ${esc(EVENT_NAMES[e.label || e.kind] || e.label || e.kind)} (${esc(e.part)})${e.fractured ? ', kırıldı' : ''}`);
+  }
+  if (flight.report) lines.push(`<small>${esc(flight.report.split('\n')[0])}</small>`);
+  return lines.join('<br>');
+}
+
+// Only the text: the buttons stay put so a click is not lost to a redraw (20 frames/s).
+function refreshTelemetry() {
+  const out = hud.placeRoot.querySelector('[data-out=telemetry]');
+  if (out && place.selectedId === flight.placementId) out.innerHTML = telemetryHtml();
+}
+
+function flightHtml(p) {
+  if (p.type !== 'vehicle') return '';
+  if (!flight.config) return '<p class="muted">Fizik motoruyla uçurmak için sayfayı <code>.venv/bin/python visuals/server.py</code> ile aç.</p>';
+  const mine = flight.placementId === p.id, live = mine && flightLink.running;
+  const btn = (cmd, label, title = '') => `<button type="button" data-extra="${cmd}" title="${esc(title)}">${label}</button>`;
+  const cmds = live
+    ? [btn('stop', 'Durdur'), btn('bird', 'Kuş çarpması', '1,8 kg kuş, kanatçık hücum kenarına'),
+      btn('debris', 'Enkaz', '5 g, 3 km/s sıyırma'), btn('detach', 'Kanatçık kopar')]
+    : [btn('launch', mine && flight.pose ? 'Yeniden fırlat' : 'Fırlat (fizik)', 'physics/: referans sonda roketi (2,9 t, 60 kN), bu noktanın enleminden'),
+      ...(mine && flight.pose ? [btn('reset', 'Rampaya al')] : [])];
+  return `<h4>Fizik uçuşu</h4><div class="cmds">${cmds.join('')}</div><p class="telemetry" data-out="telemetry" aria-live="polite">${mine ? telemetryHtml() : ''}</p>`;
+}
+
+function resetFlight() {
+  if (flightLink.running) flightLink.stop();
+  Object.assign(flight, { placementId: null, pose: null, last: null, events: [], status: '', report: '', landed: '' });
+}
+
+async function onFlight(id, cmd) {
+  const p = placements.find((q) => q.id === id);
+  if (!p) return;
+  if (cmd === 'reset') {
+    resetFlight();
+    return commit();
+  }
+  if (cmd === 'stop') return flightLink.stop();
+  if (cmd !== 'launch') {
+    // Live disturbance on the first fin still attached (ui/server.py trigger, applied now).
+    const part = (flight.last && flight.last.parts || [])[cmd === 'debris' ? 2 : 0] || (flight.last && flight.last.parts[0]);
+    if (part) await flightLink.trigger(cmd, part);
+    return;
+  }
+  resetFlight();
+  flight.placementId = p.id;
+  flight.status = 'Fizik motoru hesaplıyor…';
+  commit();
+  hud.setPaused(true); // a real-time flight: hold the sun and Earth's spin still meanwhile
+  focusPlacement(p.id);
+  const lat = Math.max(-89, Math.min(89, Math.asin(p.dir[1]) / DEG)); // pad frame undefined at the poles
+  try {
+    await flightLink.start({ params: { launch_lat_deg: lat }, ...FLIGHT_RUN, low_power: qualityName === 'low' });
+  } catch (err) {
+    flight.status = `Hata: ${err.message}`;
+  }
+  placePanel.renderExtra();
+}
 
 function resize() {
   const ratio = Math.min(window.devicePixelRatio || 1, sceneConfig.maxPixelRatio);
