@@ -254,10 +254,12 @@ varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying vec4 vColor;
 varying vec3 vLocal; // metres, patch frame (precise enough for metre-scale noise)
+varying vec3 vLocalN; // normal in the patch frame (bump mapping works there)
 void main() {
   vec4 wp = uModel * vec4(aPos, 1.0);
   vWorldPos = wp.xyz;
   vLocal = aPos;
+  vLocalN = aNormal;
   vNormal = normalize(uNormalMat * aNormal);
   vColor = aColor;
   gl_Position = logDepth(uViewProj * wp);
@@ -273,10 +275,13 @@ uniform float uFogDist;   // distance (visual units) where haze reaches ~63 %
 uniform float uFogAmount; // 0 above the atmosphere, 1 near the ground
 uniform float uMetres;    // metres per visual unit
 uniform vec3 uOffset;     // patch origin offset [m], keeps the noise fixed to the ground across rebuilds
+uniform mat3 uLocalToWorld; // patch frame -> world (normal matrix; result is renormalised)
+uniform float uBump;      // relief strength of the small-scale bumps (0 = off)
 varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying vec4 vColor;
 varying vec3 vLocal;
+varying vec3 vLocalN;
 
 // Lattice wraps every "per" cells, so the 102.4 km offset fold (uOffset) is seamless.
 float hash(vec3 p, float per) {
@@ -290,14 +295,25 @@ float vnoise(vec3 p, float per) {
              mix(mix(hash(i + vec3(0, 0, 1), per), hash(i + vec3(1, 0, 1), per), f.x), mix(hash(i + vec3(0, 1, 1), per), hash(i + vec3(1, 1, 1), per), f.x), f.y), f.z);
 }
 // Ground detail below the mesh resolution, each octave faded out before it would shimmer.
+// Wavelengths divide 102400 m exactly, so the lattice period is a whole number of cells.
 float groundDetail(vec3 p, float dist) {
   float s = 0.0;
-  for (int i = 0; i < 5; i++) {
-    float w = 6.25 * pow(4.0, float(i)); // 6 m .. 1.6 km
+  for (int i = 0; i < 6; i++) {
+    float w = 1.5625 * pow(4.0, float(i)); // 1.6 m .. 1.6 km
     float fade = 1.0 - smoothstep(w * 60.0, w * 200.0, dist);
     s += (vnoise(p / w, 102400.0 / w) - 0.5) * fade;
   }
   return s;
+}
+// Small relief [m] for lighting only (bump mapping): 1.6 m .. 100 m bumps, faded with distance.
+float bumpHeight(vec3 p, float dist) {
+  float h = 0.0;
+  for (int i = 0; i < 4; i++) {
+    float w = 1.6 * pow(4.0, float(i));
+    float fade = 1.0 - smoothstep(w * 40.0, w * 120.0, dist);
+    h += (vnoise(p / w, 102400.0 / w) - 0.5) * w * 0.35 * fade;
+  }
+  return h;
 }
 
 void main() {
@@ -305,9 +321,22 @@ void main() {
   vec3 L = normalize(uLightPos - vWorldPos);
   vec3 V = normalize(-vWorldPos);
   float water = vColor.a;
-  float diff = max(dot(n, L), 0.0);
   float distM = length(vWorldPos) * uMetres;
-  float g = groundDetail(vLocal + uOffset, distM);
+  vec3 p = vLocal + uOffset;
+  if (uBump > 0.0) {
+    // Tilt the normal by the slope of bumpHeight (finite differences along two tangents).
+    vec3 nl = normalize(vLocalN);
+    vec3 t1 = normalize(cross(abs(nl.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), nl));
+    vec3 t2 = cross(nl, t1);
+    float eps = clamp(distM * 0.01, 0.3, 20.0);
+    float h0 = bumpHeight(p, distM);
+    float gx = (bumpHeight(p + t1 * eps, distM) - h0) / eps;
+    float gy = (bumpHeight(p + t2 * eps, distM) - h0) / eps;
+    float k = uBump * (1.0 - water * 0.85); // water: faint ripples only
+    n = normalize(uLocalToWorld * normalize(nl - (gx * t1 + gy * t2) * k));
+  }
+  float diff = max(dot(n, L), 0.0);
+  float g = groundDetail(p, distM);
   vec3 base = vColor.rgb * (1.0 + g * 0.55 * (1.0 - water));
   base = mix(base, base * vec3(0.75, 1.05, 0.7), clamp(g * 1.5, 0.0, 1.0) * (1.0 - water)); // greener hollows
   vec3 col = base * (uLightColor * diff + uAmbient);

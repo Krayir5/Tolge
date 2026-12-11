@@ -1,0 +1,95 @@
+// "Yerleştir" panel: add vehicles and components (wind...) to the ground, list them, edit the
+// selected one. Editors are generated from scene/placements.js placementTypes, so a new type
+// gets its sliders for free. Plain DOM; main.js owns the data and the picking.
+//
+// opts: {
+//   addOptions: [{ value, label }]          what "Ekle" offers ('vehicle:<key>' or a type name)
+//   getList(): placements, getSelected(): id | null, describe(p): { name, where }
+//   onArm(value | null)                      next ground click adds `value`
+//   onSelect(id), onField(id, key, value), onMove(id), onFocus(id), onRemove(id), onClose()
+// }
+
+import { placementTypes } from '../scene/placements.js';
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+export function createPlacePanel(root, opts) {
+  root.innerHTML = `
+    <header><strong>Yerleştir</strong><button type="button" data-act="close" aria-label="Kapat">×</button></header>
+    <div class="add">
+      <label>Ekle <select data-act="kind">${opts.addOptions.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('')}</select></label>
+      <button type="button" data-act="arm">Yere koy</button>
+    </div>
+    <p class="hint" data-out="hint" aria-live="polite"></p>
+    <ul class="list" aria-label="Yerleştirilenler"></ul>
+    <div class="editor"></div>`;
+  const $ = (s) => root.querySelector(s);
+  const kind = $('[data-act=kind]'), armBtn = $('[data-act=arm]'), list = $('.list'), editor = $('.editor');
+  let armed = null;
+
+  $('[data-act=close]').addEventListener('click', () => opts.onClose());
+  armBtn.addEventListener('click', () => opts.onArm(armed ? null : kind.value));
+  kind.addEventListener('change', () => armed && opts.onArm(kind.value));
+  list.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-id]');
+    if (b) opts.onSelect(b.dataset.id);
+  });
+  editor.addEventListener('input', (e) => {
+    const el = e.target.closest('[data-key]');
+    if (!el) return;
+    const id = opts.getSelected();
+    opts.onField(id, el.dataset.key, Number(el.value));
+    // Keep the slider and the number box of a field in step.
+    for (const other of editor.querySelectorAll(`[data-key="${el.dataset.key}"]`)) if (other !== el) other.value = el.value;
+    const p = opts.getList().find((x) => x.id === id);
+    const item = p && list.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    if (item) item.textContent = opts.describe(p).name;
+  });
+  editor.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-cmd]');
+    if (!b) return;
+    const id = opts.getSelected();
+    ({ move: opts.onMove, focus: opts.onFocus, remove: opts.onRemove })[b.dataset.cmd](id);
+  });
+
+  function renderEditor() {
+    const p = opts.getList().find((x) => x.id === opts.getSelected());
+    if (!p) {
+      editor.innerHTML = '';
+      return;
+    }
+    const d = opts.describe(p);
+    editor.innerHTML = `
+      <h4>${esc(d.name)}</h4>
+      <p class="where">${esc(d.where)}</p>
+      ${placementTypes[p.type].fields.map((f) => `
+        <label class="field"><span>${esc(f.label)}${f.hint ? ` <small>${esc(f.hint)}</small>` : ''}</span>
+          <input type="range" min="${f.min}" max="${f.max}" step="${f.step}" value="${p[f.key]}" data-key="${f.key}" aria-label="${esc(f.label)}">
+          <input type="number" min="${f.min}" max="${f.max}" step="${f.step}" value="${p[f.key]}" data-key="${f.key}" aria-label="${esc(f.label)} (${esc(f.unit)})">
+          <em>${esc(f.unit)}</em></label>`).join('')}
+      <div class="cmds">
+        <button type="button" data-cmd="move" title="Sonraki tıklama taşır; nesneyi sürükleyerek de taşıyabilirsin">Taşı</button>
+        <button type="button" data-cmd="focus">Kameraya al</button>
+        <button type="button" data-cmd="remove">Sil</button>
+      </div>`;
+  }
+
+  return {
+    render() {
+      const items = opts.getList(), sel = opts.getSelected();
+      list.innerHTML = items.length
+        ? items.map((p) => `<li><button type="button" data-id="${esc(p.id)}" class="${p.id === sel ? 'active' : ''}">${esc(opts.describe(p).name)}</button></li>`).join('')
+        : '<li class="empty">Henüz bir şey yok. Türü seç, "Yere koy", sonra Dünya\'da bir yere tıkla.</li>';
+      renderEditor();
+    },
+    setHint(text) {
+      $('[data-out=hint]').textContent = text;
+    },
+    setArmed(value) {
+      armed = value;
+      armBtn.classList.toggle('active', Boolean(value));
+      armBtn.textContent = value ? 'Vazgeç' : 'Yere koy';
+      if (value && [...kind.options].some((o) => o.value === value)) kind.value = value;
+    },
+  };
+}

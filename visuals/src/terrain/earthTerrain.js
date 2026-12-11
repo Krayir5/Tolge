@@ -18,7 +18,8 @@ export function createEarthTerrain(opts, thresholds) {
   const iceLat = ((opts.iceLatitudeDeg ?? 68) * Math.PI) / 180;
   const t = thresholds;
 
-  // Returns { heightM, color: [r,g,b], water } for a unit direction.
+  // Returns { heightM, color: [r,g,b], water, moist, patchy } for a unit direction. moist (0..1)
+  // and patchy (about -0.5..0.5, fields vs forest) drive the tree/rock scatter (scatter.js).
   function sample(x, y, z) {
     const f = earthFields(N, x, y, z);
     // Detail below the texture's resolution: ~100 km down to ~30 m wavelengths.
@@ -28,7 +29,7 @@ export function createEarthTerrain(opts, thresholds) {
     const e = f.elev + det * 0.035;
     const absLat = Math.abs(Math.asin(Math.max(-1, Math.min(1, y))));
     const c = earthColor(e, f.moist, absLat, t, iceLat);
-    if (e < t.sea) return { heightM: 0, color: [c[0], c[1], c[2]], water: c[3] < 0.3 };
+    if (e < t.sea) return { heightM: 0, color: [c[0], c[1], c[2]], water: c[3] < 0.3, moist: f.moist, patchy: 0 };
     const a = clamp01((e - t.sea) / (t.top - t.sea));
     // Fields, forest and bare patches (~20 km down to ~1 km) so the ground is not one flat tint.
     const patchy = D.fbm(x * 600 + 11, y * 600, z * 600, 5) - 0.5;
@@ -39,7 +40,7 @@ export function createEarthTerrain(opts, thresholds) {
     c[2] = c[2] * shade * (1 - green * 0.4);
     // Plains near the coast, mountains inland; ridges only where the land is already high.
     const heightM = maxH * (a ** 1.6) + ridge * ridge * 2200 * a + det * (60 + 1400 * a);
-    return { heightM: Math.max(heightM, 1), color: [c[0], c[1], c[2]], water: false };
+    return { heightM: Math.max(heightM, 1), color: [c[0], c[1], c[2]], water: false, moist: f.moist, patchy };
   }
 
   return { sample, maxHeightM: maxH + 2200 + 700 };

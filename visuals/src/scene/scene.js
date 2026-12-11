@@ -73,24 +73,46 @@ export function createScene(bodies) {
   return { nodes, byId: new Map(nodes.map((n) => [n.cfg.id, n])) };
 }
 
-// Standing on a body: cfg.ground = { body, dir, heightM, liftM }. dir is a unit vector in the
-// body's own (spinning) frame, heightM the ground height there, liftM the node centre above the
-// ground (a rocket's CM). Rides along with the body's spin. Body +x points up (the nose);
-// node.cameraFrame has +y up instead, for chase cameras that treat +y as "up".
+// Standing on a body: cfg.ground = { body, dir, heightM, liftM, headingDeg?, tiltDeg?, raiseM? }.
+// dir is a unit vector in the body's own (spinning) frame, heightM the ground height there, liftM
+// the node centre above its base along its own axis (a rocket's CM). headingDeg turns it about
+// the vertical (clockwise from north) and tiltDeg leans the axis that way from vertical, pivoting
+// on the base; raiseM lifts the base off the ground. Rides along with the body's spin.
+// Node +x is the axis (the nose), +y the heading side; node.cameraFrame has +x along the heading
+// and +y straight up (level, whatever the tilt), for chase cameras that treat +y as "up".
 export function groundPose(cfg, body) {
   const g = cfg.ground, b = body.cfg;
   const upm = b.radius / (b.realRadiusKm * 1000);
   const up = quatRotate(body.rotation, g.dir);
-  const position = add(body.position, scale(up, b.radius + ((g.heightM || 0) + (g.liftM || 0)) * upm));
   const axis = quatRotate(body.rotation, Y); // toward the body's north pole
   let north = sub(axis, scale(up, dot(axis, up)));
   north = length(north) > 1e-9 ? normalize(north) : normalize(cross(up, [1, 0, 0]));
+  const east = cross(north, up);
+  const h = (g.headingDeg || 0) * DEG, t = (g.tiltDeg || 0) * DEG;
+  const ahead = add(scale(north, Math.cos(h)), scale(east, Math.sin(h)));
+  const nose = add(scale(up, Math.cos(t)), scale(ahead, Math.sin(t)));
+  const side = sub(scale(ahead, Math.cos(t)), scale(up, Math.sin(t))); // +y, perpendicular to the nose
+  const base = add(body.position, scale(up, b.radius + ((g.heightM || 0) + (g.raiseM || 0)) * upm));
   const ry = quatFromAxisAngle(Y, Math.PI / 2); // lookRotation's -z becomes +x
   return {
-    position,
-    rotation: quatMultiply(quatLookRotation(up, north), ry), // +x up, +y north
-    cameraFrame: quatMultiply(quatLookRotation(north, up), ry), // +x north, +y up
+    position: add(base, scale(nose, (g.liftM || 0) * upm)),
+    rotation: quatMultiply(quatLookRotation(nose, side), ry), // +x nose, +y heading side
+    cameraFrame: quatMultiply(quatLookRotation(ahead, up), ry), // +x heading, +y up
   };
+}
+
+// Nodes added and removed at run time (placed vehicles and components, see main.js).
+export function addNode(scene, cfg) {
+  const node = { cfg, position: [0, 0, 0], rotation: quatIdentity(), external: false };
+  scene.nodes.push(node); // after its parent (the ground body), which is already in the list
+  scene.byId.set(cfg.id, node);
+  return node;
+}
+
+export function removeNode(scene, id) {
+  const i = scene.nodes.findIndex((n) => n.cfg.id === id);
+  if (i >= 0) scene.nodes.splice(i, 1);
+  scene.byId.delete(id);
 }
 
 // overrides: Map id -> { position?: [x,y,z] world units, quaternion?: [x,y,z,w] }

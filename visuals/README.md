@@ -39,7 +39,7 @@ URL parametreleri:
 
 Genel kısayollar: `1`–`9`, `0` görünümler · `C` kamera modu (serbest uçuş ↔ yörünge) ·
 `boşluk` duraklat · `L` etiketler · `O` yörüngeler · `T` tasarım panelini aç/kapat ·
-`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır) · `B` araç bırak (aşağıya bakın).
+`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır) · `B` yerleştir: araç ve rüzgâr (aşağıya bakın).
 Bir form alanına yazarken kısayollar çalışmaz.
 
 | Serbest uçuş | |
@@ -76,8 +76,10 @@ visuals/
 │   │   └── models.js           kutulardan uydu modelleri
 │   ├── core/                   math.js (vektör/matris/kuaterniyon), geometry.js (küre, kutu, çember)
 │   ├── textures/               noise.js (tohumlu gürültü), procedural.js (doku tarifleri)
-│   ├── terrain/                yeryüzü: earthTerrain.js (yükseklik/renk), surfacePatch.js (kamera altı arazi yaması), pick.js (tıklanan nokta)
-│   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş), starfield.js (yıldız katmanları, toz)
+│   ├── terrain/                yeryüzü: earthTerrain.js (yükseklik/renk), surfacePatch.js (kamera altı arazi yaması),
+│   │                           scatter.js (ağaç ve kayalar), pick.js (tıklanan nokta)
+│   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş, yerde duruş), starfield.js (yıldız katmanları, toz),
+│   │                           placements.js (yerleştirilen araç/rüzgâr verisi, alan tanımları, windAt)
 │   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
 │   ├── bridge/simBridge.js     simülasyon → görsel tek giriş noktası
 │   ├── design/                 araç tasarımı (DOM'suz, test edilebilir)
@@ -91,6 +93,7 @@ visuals/
 │   ├── ui/startScreen.js       başlangıç ekranı: üs, ortam, yörünge, araç, uçuşa hazırlık
 │   ├── ui/hud.js               düğmeler, zaman kaydırıcısı, etiketler
 │   ├── ui/designPanel.js       tasarım paneli: bileşen düzenleme, analiz, JSON dışa/içe aktarma
+│   ├── ui/placePanel.js        "Yerleştir" paneli: ekle, listele, seçileni düzenle
 │   └── fallback2d.js           WebGL yoksa 2B canvas görünümü
 └── tests/visuals.test.mjs      node:test birim testleri
 ```
@@ -264,20 +267,29 @@ altına inince kameranın altına bir arazi yaması eklenir:
 | > 400 km | doku kaplı küre, bulutlar, atmosfer saçılması |
 | 400 → 60 km | arazi yaması kürenin üstünde; bulut kabuğu 60 km'den 25 km'ye solar |
 | < 60 km | gökyüzü maviye döner (`groundExposure`), yıldızlar söner, arazi pusu başlar |
-| < 2 km | dağlar, kıyılar, 6 m'ye kadar zemin ayrıntısı; uçuş kamerası zeminin 2 m üstünde durur |
+| < 2,5 km | ağaçlar ve kayalar (1,4 km çevresinde) |
+| < 2 km | dağlar, kıyılar, 1,6 m'ye kadar zemin ayrıntısı ve kabartma; uçuş kamerası zeminin 2 m üstünde durur |
 
 - `earthTerrain.js`: yükseklik [m] ve renk. Büyük ölçek, doku ile **aynı gürültüdür**
   (`procedural.js` → `earthFields`, `earthColor`). Yörüngeden görülen kıtalar yerde de aynı yerdedir.
   Ek oktavlar kıyı çizgisini, sırtları ve ~30 m'ye kadar pürüzü ekler.
-- `surfacePatch.js`: kameranın tam altında merkezli kutupsal ızgara (56 halka × 96 dilim).
+- `surfacePatch.js`: kameranın tam altında merkezli kutupsal ızgara (72 halka × 128 dilim; `low` kalitede 56 × 96).
   Halka aralığı geometrik büyür: ayak altında metreler, ufukta yüzlerce km. Yama en yüksek dağın
   ufkunu da kapsar. Köşeler, kameranın altındaki deniz seviyesi noktasına göre **metre** cinsinden
   tutulur. Float32'de bile santimetre hassasiyeti kalır. İlk halka ve yeniden kurma, kameranın
   zeminden yüksekliğine göre ayarlanır (500 m'lik tepede 5 m yukarıdaki göz için metrelik üçgenler).
   Bu yüksekliğin ¼'ü kadar yana kayınca ya da yükseklik %30–40 değişince yama yeniden kurulur (~8 ms).
 - Gölgelendirici (`terrainFrag`): güneş ışığı, deniz parlaması, gökyüzü yansıması, mesafeyle
-  artan pus. 6 m – 1,6 km arası değer gürültüsü zemin dokusunu verir. Her oktav titremeden önce
-  mesafeyle söner.
+  artan pus. 1,6 m – 1,6 km arası değer gürültüsü zemin dokusunu verir. Her oktav titremeden önce
+  mesafeyle söner. Kabartma (`bumpHeight`, 1,6–100 m): normal, küçük tümseklerin eğimiyle eğilir;
+  ışık çimen, toprak ve taş pürüzünü gösterir. `low` kalitede kapalıdır (`uBump = 0`).
+- `scatter.js`: kameranın ~1,4 km çevresine ağaç ve kaya (düşük çokgen, arazi programıyla çizilir).
+  Yerleşim gezegene sabittir: 22 m'lik enlem/boylam hücreleri, hücre başına karma (hash) değeri.
+  Yeniden kurulunca her ağaç aynı yerde çıkar. Yeşil ve nemli kara orman olur (yüksekte konik,
+  aşağıda yuvarlak taçlı); yüksek ve kuru yerde kaya çoğalır; kar, buz ve suda hiçbir şey yok.
+  Yakından uzağa doldurulur, en çok 7000 ağaç (`low`: 1500, 900 m). 65 bin köşelik parçalara
+  bölünür. Kamera yarıçapın ¼'ü kadar kayınca yeniden kurulur (~70 ms). Yerdeki araçların
+  çevresi açık bırakılır (roketin içinden ağaç geçmez).
 
 `bodies.js` → Dünya:
 
@@ -288,23 +300,57 @@ atmosphere: { scattering: { …, groundExposure: 3.5 } }, // yerden bakınca gö
 
 `terrain` olmayan cisimler (Ay, Mars) eskisi gibi çizilir.
 
-### Araç bırakma (`B` / "Araç bırak")
+### Yerleştirme (`B` / "Yerleştir"): araçlar ve rüzgâr
 
-Tasarlanan ya da hazır bir aracı Dünya'nın istediğin noktasına dik olarak koyar.
+Dünya'nın istediğin yerine araç ve ortam bileşeni (şimdilik rüzgâr) koyar, ayarlarını elle verir.
 
-1. `B` ya da alt çubuktaki "Araç bırak": üstte seçim çubuğu açılır, imleç artı olur.
-2. Listeden aracı seç ("Mevcut tasarım" ya da bir hazır araç; hazır araç tasarım panelini de doldurur).
-3. Herhangi bir görünümde Dünya'da bir kara noktasına tıkla (sürükleme tıklama sayılmaz).
-   Denize ya da boşluğa tıklanırsa araç bırakılmaz, ipucu gösterilir.
-4. Araç o noktaya, motor çıkışı zeminde olacak şekilde dik konur. Görünüm araca geçer: kamera
-   Güneş tarafında, ufka yakın; saat yerel sabaha ilerler.
+1. `B` ya da alt çubuktaki "Yerleştir": sol altta panel açılır.
+2. "Ekle" listesinden türü seç: "Araç · mevcut tasarım", bir hazır araç ya da "Rüzgâr".
+3. "Yere koy", sonra herhangi bir görünümde Dünya'ya tıkla (yörüngeden de olur). İmleç artı olur.
+   Araç denize konmaz; rüzgâr denize de konur. Boşluğa tıklamak bir şey koymaz.
+4. Yeni nesne seçilir ve ayarları panelde açılır. Uzaktan konduysa kamera yanına iner.
 
-- Görevin üssü "Bırakılan nokta" olur (enlem, boylam, rakım). Başlangıç ekranı ve özet güncellenir.
-- Konum `localStorage` → `mergen.ground.v1` (`{dir, heightM}`) olarak saklanır, sayfa yenilenince kalır.
-- "Yörüngeye al" aracı yeniden yörüngeye koyar ve kaydı siler. `Esc` ya da "Kapat" çubuğu kapatır.
-- Yerdeki araçta yörünge kamerası zeminin altına inmez. Bilgi panelinde "Yerde: X m rakım" yazar.
-- Tıklama noktası `pick.js` → `pickTerrain` ile bulunur: ışın arazi yüksekliğine karşı adımlanır,
-  sonra ikiye bölme ile metre hassasiyetine indirilir.
+Seçili nesne:
+
+- **Seç**: listeden ya da sahnede nesnenin üstüne tıkla (araçlarda gövdenin herhangi bir yeri).
+  Seçili olanın çevresinde sarı bir halka görünür.
+- **Taşı**: nesneyi fareyle sürükle (kamera dönmez), ya da "Taşı" ve sonra yeni yere tıkla.
+- **Kameraya al**: yörünge kamerası nesneyi izler. **Sil**: kaldırır. Tasarlanan araç silinince yörüngeye döner.
+- Her alan kaydırıcı + sayı kutusudur; değer anında sahneye yansır.
+
+| Tür | Alan | Aralık | Anlamı |
+|---|---|---|---|
+| Araç | Yön | 0–359° | kuzeyden saat yönünde; eğim bu yöne yatar |
+| | Eğim | 0–90° | dikeyden sapma, taban üstünde döner |
+| | Yerden yükseklik | 0–500 m | tabanı zeminden kaldırır (rampa, kule) |
+| Rüzgâr | Yön (estiği yer) | 0–359° | hava durumu kuralı: 270 = batıdan eser, doğuya doğru |
+| | Hız | 0–60 m/s | ortalama hız |
+| | Dikey açı | −45…45° | + yukarı, − aşağı eser |
+| | Hamle | 0–30 m/s | hızın üstüne gelen ani artış (görselde birkaç saniyede bir) |
+| | Etki yarıçapı | 20–5000 m | bu çemberin içinde eser |
+| | Etki yüksekliği | 10–3000 m | zeminden bu yüksekliğe kadar |
+
+Rüzgâr sahnede rüzgâr yönünde akan çizgiler, flamalı bir direk ve ağaçların üstünde bir ok olarak
+görünür. Renk hızla maviden kırmızıya döner. Akış hızı hız ve hamleyle değişir.
+
+- Tasarlanan araç ('mevcut tasarım') bir kez bulunur; yeniden eklemek onu taşır. Konumu görevin
+  üssü olur ("Bırakılan nokta"; başlangıç ekranı güncellenir). Hazır araçlar istendiği kadar eklenir
+  ve tasarımı değiştirmez.
+- Liste `localStorage` → `mergen.placements.v1` içinde saklanır. Eski tek konum (`mergen.ground.v1`)
+  ilk açılışta listeye taşınır.
+- Veri ve alan tanımları `scene/placements.js` → `placementTypes` içindedir. Yeni bir bileşen türü
+  için oraya `label` ve `fields` ekleyin. Ekle listesi, düzenleyici ve kayıt kendiliğinden gelir.
+  Sahnede özel bir çizim gerekirse `renderer.js` → `_drawPlaced` içine ekleyin.
+- Her nesne yere basan bir sahne düğümüdür (`scene.js` → `groundPose`: `headingDeg`, `tiltDeg`,
+  `raiseM`). Dünya ile birlikte döner. Yerdeki nesnede yörünge kamerası zeminin altına inmez.
+- Tıklama noktası `pick.js` → `pickTerrain` ile bulunur. Işın önce en yüksek dağın küresine atlar
+  (yörüngeden tıklama için), sonra arazi yüksekliğine karşı adımlanır ve ikiye bölmeyle metre
+  hassasiyetine indirilir.
+
+Fizik motoru için: `window.mergenVisuals.windAt(dir, aglM)` bir noktadaki toplam rüzgârı verir
+(`[doğu, kuzey, yukarı]` m/s; `dir`: Dünya gövde çerçevesinde birim vektör, `aglM`: zeminden
+yükseklik). Her bileşen yarıçapının ve yüksekliğinin dış %20'sinde söner; üst üste binenler
+toplanır. `getPlacements()` listenin kendisini verir. Görsel taraf bu rüzgârla hiçbir şeyi hareket ettirmez.
 
 ### Kalite
 

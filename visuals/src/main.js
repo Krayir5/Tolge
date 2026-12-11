@@ -3,7 +3,8 @@
 
 import { bodies } from './config/bodies.js';
 import { sceneConfig, qualityPresets, cameraViews } from './config/scene.js';
-import { createScene, updateScene } from './scene/scene.js';
+import { createScene, updateScene, addNode, removeNode } from './scene/scene.js';
+import { PLACEMENTS_KEY, placementTypes, newPlacement, setField, sanitizePlacements, windAt } from './scene/placements.js';
 import { SimBridge } from './bridge/simBridge.js';
 import { createContext } from './render/gl.js';
 import { Renderer } from './render/renderer.js';
@@ -12,6 +13,7 @@ import { FlyCamera } from './render/flyCamera.js';
 import { createHud } from './ui/hud.js';
 import { createDesignPanel } from './ui/designPanel.js';
 import { createStartScreen } from './ui/startScreen.js';
+import { createPlacePanel } from './ui/placePanel.js';
 import { defaultMission, siteOf } from './mission/sites.js';
 import { presets, defaultPreset } from './design/presets.js';
 import { analyzeDesign } from './design/analysis.js';
@@ -73,6 +75,7 @@ function applyDesign() {
   c.realRadiusKm = Math.max(analysis.totals.length, analysis.totals.finSpan) / 2000;
   if (c.ground) c.ground.liftM = analysis.totals.cmX; // stand on its base: CM is cmX above it
   if (renderer) renderer.setVehicle(buildRocketMesh(design, analysis));
+  if (place.open) placePanel.render(); // the designed rocket's name is listed there
   if (state.mode === 'orbit' && orbit.followId === 'vehicle') {
     // Keep the framing when the rocket changes size.
     orbit.minDistance = c.radius * 1.15;
@@ -192,13 +195,26 @@ function setMode(mode) {
 
 function showOrbitInfo(node) {
   const c = node.cfg;
+  if (c.kind === 'wind') {
+    const w = c.wind;
+    hud.setInfo(`<strong>Rüzgâr</strong>` +
+      `<br>${w.speedMs.toLocaleString('tr-TR')} m/s, ${w.fromDeg}° yönünden <small>(0 kuzey, 90 doğu)</small>` +
+      `<br>Dikey açı ${w.elevationDeg}° · hamle +${w.gustMs.toLocaleString('tr-TR')} m/s` +
+      `<br>Etki: ${w.radiusM.toLocaleString('tr-TR')} m yarıçap, ${w.topM.toLocaleString('tr-TR')} m yükseklik` +
+      '<br><small>B: düzenle, sürükleyerek taşı</small>' +
+      '<br><small>Fizik motoru bağlanınca araçlar bu rüzgârı hissedecek.</small>');
+    return;
+  }
   if (c.kind === 'vehicle') {
-    const t = analysis.ok ? analysis.totals : null;
+    const an = c.analysis || analysis, main = !c.analysis;
+    const t = an.ok ? an.totals : null;
+    const g = c.ground;
     hud.setInfo(`<strong>${c.name}</strong>` +
       (t ? `<br>${t.length.toLocaleString('tr-TR', { maximumFractionDigits: 1 })} m · ${(t.totalMass / 1000).toLocaleString('tr-TR', { maximumFractionDigits: 1 })} t` : '') +
-      `<br>Üs: ${siteOf(mission).name}` +
-      (c.ground
-        ? `<br>Yerde: ${Math.round(c.ground.heightM).toLocaleString('tr-TR')} m rakım <small>(B: başka yere bırak)</small>`
+      (main ? `<br>Üs: ${siteOf(mission).name}` : '') +
+      (g
+        ? `<br>Yerde: ${Math.round(g.heightM).toLocaleString('tr-TR')} m rakım` +
+          (g.tiltDeg ? ` · eğim ${g.tiltDeg}°, yön ${g.headingDeg}°` : '') + ' <small>(B: yerleştir)</small>'
         : `<br>Yörünge: ${mission.orbit.perigeeKm.toLocaleString('tr-TR')} km, eğim ${mission.orbit.inclinationDeg.toLocaleString('tr-TR')}° <small>(gösterim)</small>`) +
       `<br><small>Fizik motoru bağlanınca araç simülasyonla hareket edecek.</small>` +
       `<br>${qualityNote}`);
@@ -273,7 +289,8 @@ function groundViewPose(view) {
   return { eye, lookAt: add(eye, look), upHint: upWorld };
 }
 
-function setView(id, snap = false) {
+// targetId (optional): follow another node with this view's settings (placed vehicles, winds).
+function setView(id, snap = false, targetId = null) {
   const view = cameraViews.find((v) => v.id === id) || cameraViews[0];
   state.viewId = view.id;
   hud.setActive(view.id);
@@ -286,7 +303,7 @@ function setView(id, snap = false) {
     return;
   }
   setMode('orbit');
-  const node = scene.byId.get(view.target);
+  const node = scene.byId.get(targetId || view.target) || scene.byId.get(view.target);
   // yawDeg is measured from the target-to-Sun direction, so 0 = fully lit, 90 = half lit.
   const sun = scene.nodes.find((n) => n.cfg.kind === 'star');
   // Vehicle views use the vehicle's own frame (see OrbitCamera.update), so no Sun offset there.
@@ -299,21 +316,23 @@ function setView(id, snap = false) {
     // Standing vehicle: morning light, camera on the sunny side, eye near the horizon so the
     // whole rocket and the land behind it are in frame.
     const g = node.cfg.ground, body = scene.byId.get(g.body);
-    toLocalMorning(body, g.dir, 50);
+    // Night or dusk there: skip ahead to morning (daylight is left alone).
+    const upW = quatRotate(body.rotation, g.dir);
+    if (!sun || dot(upW, normalize(sub(sun.position, body.position))) < 0.2) toLocalMorning(body, g.dir, 50);
     if (sun && node.cameraFrame) {
       const s = quatRotate(quatConjugate(node.cameraFrame), sub(sun.position, node.position));
       // OrbitCamera: dir = (cos p sin yaw, sin p, cos p cos yaw); eye on the Sun's side, 35° off.
       yawDeg = Math.atan2(s[0], s[2]) / DEG + 35;
     }
-    pitchDeg = 6;
-    distance = 4.2 * radius;
+    pitchDeg = node.cfg.wind ? 24 : 6; // a wind area is seen best from a little above
+    distance = (node.cfg.wind ? 2.4 : 4.2) * radius;
     snap = true; // the time jump moved Earth along its orbit: easing from the old spot would fly through space
   }
   // Terrain bodies: zoom down to the ground (limit follows the terrain, see orbitGround); others stop at 1.15 radii.
   const minDistance = node.cfg.terrain ? radius * (1 + 0.15 / node.cfg.realRadiusKm) : radius * 1.15;
-  orbit.floor = node.cfg.kind === 'vehicle' ? 0 : radius;
+  orbit.floor = node.cfg.kind === 'vehicle' || node.cfg.ground ? 0 : radius;
   orbit.horizonTilt = 0;
-  orbit.setView({ ...view, distance, pitchDeg, yawDeg: (yawDeg || 0) + sunYawDeg }, node.position, minDistance);
+  orbit.setView({ ...view, target: node.cfg.id, distance, pitchDeg, yawDeg: (yawDeg || 0) + sunYawDeg }, node.position, minDistance);
   if (snap) {
     orbit.offset = [0, 0, 0];
     orbit.distance = orbit.targetDistance;
@@ -322,30 +341,133 @@ function setView(id, snap = false) {
   showOrbitInfo(node);
 }
 
-// --- Drop the vehicle on the ground ("Araç bırak"): choose a vehicle, click a spot on Earth. ---
-const GROUND_KEY = 'mergen.ground.v1';
-const dropState = { open: false };
-const groundCfg = () => vehicleNode.cfg.ground;
+// --- Placement ("Yerleştir"): vehicles and components (wind...) put on Earth by hand. ---
+// Every placement stands on the ground as a scene node (scene.js groundPose). The designed
+// rocket ('current') is the existing vehicle node and exists once; presets become extra vehicle
+// nodes with their own meshes; winds become 'wind' nodes that the renderer draws as streaks.
+// Data and field specs: scene/placements.js. Panel: ui/placePanel.js.
+const LEGACY_GROUND_KEY = 'mergen.ground.v1'; // the single dropped vehicle of earlier versions
+let placements = [];
 try {
-  const g = JSON.parse(localStorage.getItem(GROUND_KEY));
-  if (g && Array.isArray(g.dir)) vehicleNode.cfg.ground = { body: 'earth', dir: g.dir, heightM: g.heightM || 0, liftM: analysis.totals.cmX };
-} catch { /* no saved spot */ }
+  placements = sanitizePlacements(JSON.parse(localStorage.getItem(PLACEMENTS_KEY)));
+  const old = !placements.length && JSON.parse(localStorage.getItem(LEGACY_GROUND_KEY));
+  if (old && Array.isArray(old.dir)) placements = [newPlacement('vehicle', old, { vehicle: 'current' })];
+} catch { /* corrupt or unavailable storage: start empty */ }
+// armed: null, { add: 'vehicle:<key>' | '<type>' } (next ground click adds) or { move: id }.
+const place = { open: false, selectedId: null, armed: null };
+const placedIds = new Set(); // scene nodes created for placements
+const presetAnalyses = new Map();
+const presetAnalysis = (key) => {
+  if (!presetAnalyses.has(key)) presetAnalyses.set(key, analyzeDesign(presets[key]));
+  return presetAnalyses.get(key);
+};
+const isCurrent = (p) => p.type === 'vehicle' && p.vehicle === 'current';
+const nodeIdOf = (p) => (isCurrent(p) ? 'vehicle' : p.id);
+const liftOf = (an) => (an && an.ok ? an.totals.cmX : 0);
+const groundOf = (p, liftM) => ({
+  body: 'earth', dir: p.dir, heightM: p.heightM, liftM,
+  headingDeg: p.headingDeg || 0, tiltDeg: p.tiltDeg || 0, raiseM: p.raiseM || 0,
+});
+const trNum = (v, d = 1) => v.toLocaleString('tr-TR', { maximumFractionDigits: d });
 
-function saveGround() {
-  const g = groundCfg();
-  try {
-    if (g) localStorage.setItem(GROUND_KEY, JSON.stringify({ dir: g.dir, heightM: g.heightM }));
-    else localStorage.removeItem(GROUND_KEY);
-  } catch { /* storage blocked: placement stays for this visit */ }
+function describe(p) {
+  const lat = Math.asin(p.dir[1]) / DEG, lon = Math.atan2(p.dir[0], p.dir[2]) / DEG;
+  const where = `${trNum(lat, 3)}°, ${trNum(lon, 3)}° · ${Math.round(p.heightM).toLocaleString('tr-TR')} m rakım`;
+  if (p.type === 'wind') return { name: `Rüzgâr · ${trNum(p.speedMs)} m/s, ${Math.round(p.fromDeg)}°`, where };
+  if (p.type === 'vehicle') {
+    return { name: isCurrent(p) ? `${design.name} (tasarım)` : (presets[p.vehicle] ? presets[p.vehicle].name : p.vehicle), where };
+  }
+  return { name: placementTypes[p.type].label, where };
 }
 
-function setDropOpen(open) {
-  dropState.open = open;
-  document.body.classList.toggle('dropping', open);
-  hud.setDrop({
-    open, grounded: Boolean(groundCfg()),
-    hint: renderer ? 'Yeryüzünde bir yere tıkla · Esc kapatır' : 'Yere bırakma WebGL gerektirir',
-  });
+// Placements -> scene nodes (create, update, remove), then tell the renderer what is selected.
+function syncPlacements() {
+  const live = new Set();
+  let current = null;
+  for (const p of placements) {
+    if (isCurrent(p)) {
+      current = p;
+      continue;
+    }
+    live.add(p.id);
+    let node = scene.byId.get(p.id);
+    if (!node) {
+      node = addNode(scene, { id: p.id, name: '', kind: p.type, placed: true });
+      placedIds.add(p.id);
+    }
+    const c = node.cfg;
+    c.name = describe(p).name;
+    if (p.type === 'vehicle') {
+      const an = presetAnalysis(p.vehicle);
+      const size = an.ok ? Math.max(an.totals.length, an.totals.finSpan) / 2 : 5;
+      Object.assign(c, { meshKey: p.vehicle, analysis: an, meshScale: unitsPerMetre, radius: size * unitsPerMetre, realRadiusKm: size / 1000 });
+      c.ground = groundOf(p, liftOf(an));
+      if (renderer && an.ok && !renderer.hasVehicle(p.vehicle)) renderer.setVehicle(buildRocketMesh(presets[p.vehicle], an), p.vehicle);
+    } else {
+      const r = p.radiusM || 50;
+      Object.assign(c, { wind: p.type === 'wind' ? p : undefined, radius: r * unitsPerMetre, realRadiusKm: r / 1000 });
+      c.ground = groundOf(p, 0);
+    }
+  }
+  for (const id of [...placedIds]) {
+    if (live.has(id)) continue;
+    removeNode(scene, id);
+    placedIds.delete(id);
+  }
+  if (current) vehicleNode.cfg.ground = groundOf(current, liftOf(analysis.ok ? analysis : null) || (vehicleNode.cfg.ground ? vehicleNode.cfg.ground.liftM : 0));
+  else delete vehicleNode.cfg.ground;
+  const sel = placements.find((p) => p.id === place.selectedId);
+  if (renderer) renderer.selectedId = place.open && sel ? nodeIdOf(sel) : null;
+}
+syncPlacements();
+
+function savePlacements() {
+  try {
+    localStorage.setItem(PLACEMENTS_KEY, JSON.stringify(placements));
+    localStorage.removeItem(LEGACY_GROUND_KEY);
+  } catch { /* storage blocked: placements stay for this visit */ }
+}
+
+// The designed rocket's spot is the mission's launch site (custom site on the start screen).
+function setLaunchSite(p) {
+  const lat = Math.asin(p.dir[1]) / DEG, lon = Math.atan2(p.dir[0], p.dir[2]) / DEG;
+  mission.siteId = 'custom';
+  mission.customSite = { ...mission.customSite, name: 'Bırakılan nokta', lat: Math.round(lat * 1000) / 1000, lon: Math.round(lon * 1000) / 1000, elevationM: Math.round(p.heightM) };
+  try { localStorage.setItem(MISSION_KEY, JSON.stringify(mission)); } catch { /* storage blocked */ }
+  start.update();
+}
+
+// After any change: sync nodes, save, redraw the panel, refresh the info box if it shows one of them.
+function commit() {
+  syncPlacements();
+  savePlacements();
+  placePanel.render();
+  const follow = state.mode === 'orbit' && scene.byId.get(orbit.followId);
+  if (follow) showOrbitInfo(follow);
+}
+
+function setPlaceOpen(open) {
+  place.open = open;
+  hud.setPlaceOpen(open);
+  document.body.classList.toggle('place-open', open);
+  if (!open) arm(null);
+  placePanel.setHint(renderer ? 'Türü seç, "Yere koy", sonra Dünya\'da bir yere tıkla. Nesneleri sürükleyerek taşı.' : 'Yerleştirme WebGL gerektirir');
+  syncPlacements();
+  placePanel.render();
+}
+
+function arm(value, moveId = null) {
+  place.armed = value ? { add: value } : moveId ? { move: moveId } : null;
+  placePanel.setArmed(value);
+  document.body.classList.toggle('placing', Boolean(place.armed));
+  if (value) placePanel.setHint('Koymak için Dünya\'da bir yere tıkla');
+  if (moveId) placePanel.setHint('Yeni yeri için Dünya\'da bir yere tıkla');
+}
+
+function select(id) {
+  place.selectedId = id;
+  syncPlacements();
+  placePanel.render();
 }
 
 // World ray through a canvas pixel, from the active camera (same fov/aspect as the renderer).
@@ -357,34 +479,132 @@ function screenRay(cam, x, y) {
   return normalize(add(cam.forward, add(scale(right, nx * t * aspect), scale(up, ny * t))));
 }
 
-function dropAt(x, y) {
+// Ground point under a pixel: { dir (Earth body frame), heightM, water } or null (sky).
+function pickGround(x, y) {
   const earth = scene.byId.get('earth'), terrain = renderer && renderer.terrains.get('earth');
-  if (!terrain) return;
-  const c = earth.cfg, Rm = c.realRadiusKm * 1000, upm = c.radius / Rm;
+  if (!terrain) return null;
+  const Rm = earth.cfg.realRadiusKm * 1000;
   const cam = activeCamera(), inv = quatConjugate(earth.rotation);
-  const eye = scale(quatRotate(inv, sub(cam.eye, earth.position)), 1 / upm);
-  const hit = pickTerrain(terrain, eye, quatRotate(inv, screenRay(cam, x, y)), Rm);
-  if (!hit) return hud.setDrop({ open: true, grounded: Boolean(groundCfg()), hint: 'Dünya yüzeyine tıkla (gökyüzü değil)' });
-  if (hit.water) return hud.setDrop({ open: true, grounded: Boolean(groundCfg()), hint: 'Orası deniz: karada bir yer seç' });
-  vehicleNode.cfg.ground = { body: 'earth', dir: hit.dir, heightM: hit.heightM, liftM: analysis.totals.cmX };
-  saveGround();
-  // The drop point becomes the mission's launch site (custom site on the start screen).
-  const lat = Math.asin(hit.dir[1]) / DEG, lon = Math.atan2(hit.dir[0], hit.dir[2]) / DEG;
-  mission.siteId = 'custom';
-  mission.customSite = { ...mission.customSite, name: 'Bırakılan nokta', lat: Math.round(lat * 1000) / 1000, lon: Math.round(lon * 1000) / 1000, elevationM: Math.round(hit.heightM) };
-  try { localStorage.setItem(MISSION_KEY, JSON.stringify(mission)); } catch { /* storage blocked */ }
-  start.update();
-  setDropOpen(false);
-  setView('vehicle');
+  const eye = scale(quatRotate(inv, sub(cam.eye, earth.position)), 1 / unitsPerMetre);
+  return pickTerrain(terrain, eye, quatRotate(inv, screenRay(cam, x, y)), Rm);
 }
 
-// A click (not a drag) on the canvas drops the vehicle while the bar is open.
+// Placement drawn within 24 px of a pixel, or null. Vehicles: distance to the body axis on
+// screen (base to nose); components: to their ground point.
+function placedAt(x, y) {
+  if (!renderer) return null;
+  const r = canvas.getBoundingClientRect();
+  const px = x - r.left, py = y - r.top;
+  let best = null, bestD = 24;
+  for (const p of placements) {
+    const node = scene.byId.get(nodeIdOf(p));
+    if (!node || !node.cfg.ground) continue;
+    let a = renderer.project(node.position), b = a;
+    if (p.type === 'vehicle') {
+      const nose = quatRotate(node.rotation, [1, 0, 0]), lift = node.cfg.ground.liftM;
+      const len = (node.cfg.radius / unitsPerMetre) * 2; // radius is half the length (or fin span)
+      a = renderer.project(add(node.position, scale(nose, -lift * unitsPerMetre)));
+      b = renderer.project(add(node.position, scale(nose, (len - lift) * unitsPerMetre)));
+      if (!a || !b) a = b = renderer.project(node.position);
+    }
+    if (!a) continue;
+    // Point-to-segment distance in screen pixels.
+    const vx = b[0] - a[0], vy = b[1] - a[1], l2 = vx * vx + vy * vy;
+    const t = l2 > 0 ? Math.min(Math.max(((px - a[0]) * vx + (py - a[1]) * vy) / l2, 0), 1) : 0;
+    const d = Math.hypot(px - a[0] - t * vx, py - a[1] - t * vy);
+    if (d < bestD) [best, bestD] = [p, d];
+  }
+  return best;
+}
+
+// Move a placement to a picked ground point. Vehicles stay off the sea. false = refused.
+function moveTo(p, hit) {
+  if (p.type === 'vehicle' && hit.water) return false;
+  p.dir = hit.dir;
+  p.heightM = hit.heightM;
+  return true;
+}
+
+function focusPlacement(id) {
+  const p = placements.find((q) => q.id === id);
+  if (p) setView('vehicle', false, nodeIdOf(p));
+}
+
+function addAt(value, hit) {
+  const [type, key] = value.split(':');
+  if (type === 'vehicle' && hit.water) return placePanel.setHint('Orası deniz: araç için karada bir yer seç');
+  // The designed rocket exists once: adding it again moves it.
+  let p = type === 'vehicle' && key === 'current' ? placements.find(isCurrent) : null;
+  if (p) moveTo(p, hit);
+  else {
+    p = newPlacement(type, hit, type === 'vehicle' ? { vehicle: key } : {});
+    placements.push(p);
+  }
+  if (isCurrent(p)) setLaunchSite(p);
+  place.selectedId = p.id;
+  arm(null);
+  commit();
+  placePanel.setHint(`${describe(p).name} yerleştirildi. Ayarları aşağıda; sürükleyerek taşıyabilirsin.`);
+  // Placed from far away (orbit): bring the camera down to it so the result is visible.
+  const node = scene.byId.get(nodeIdOf(p));
+  if (node && length(sub(activeCamera().eye, node.position)) > 30000 * unitsPerMetre) focusPlacement(p.id);
+}
+
+function onGroundClick(x, y) {
+  if (!place.armed) {
+    const p = placedAt(x, y);
+    return p ? select(p.id) : placePanel.setHint('Bir nesneye tıklayıp seç ya da "Yere koy" ile yenisini ekle');
+  }
+  const hit = pickGround(x, y);
+  if (!hit) return placePanel.setHint('Dünya yüzeyine tıkla (gökyüzü değil)');
+  if (place.armed.add) return addAt(place.armed.add, hit);
+  const p = placements.find((q) => q.id === place.armed.move);
+  if (p && !moveTo(p, hit)) return placePanel.setHint('Orası deniz: araç için karada bir yer seç');
+  if (p && isCurrent(p)) setLaunchSite(p);
+  arm(null);
+  commit();
+}
+
+// A click (not a drag) on the canvas places, moves or selects while the panel is open.
 let downAt = null;
 canvas.addEventListener('pointerdown', (e) => (downAt = [e.clientX, e.clientY]));
 canvas.addEventListener('pointerup', (e) => {
-  if (dropState.open && downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 5) dropAt(e.clientX, e.clientY);
+  if (place.open && downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 5) onGroundClick(e.clientX, e.clientY);
   downAt = null;
 });
+
+// Drag a placed object along the ground. Capture phase on window: runs before the cameras'
+// canvas listeners, and stopping it there keeps the camera still while dragging.
+let drag = null;
+window.addEventListener('pointerdown', (e) => {
+  if (!place.open || place.armed || e.target !== canvas || e.button !== 0) return;
+  const p = placedAt(e.clientX, e.clientY);
+  if (!p) return;
+  e.stopPropagation();
+  // The orbit camera holds still while its own target is dragged (else the ground under the
+  // cursor runs away with it) and moves to the new spot on release.
+  const followed = state.mode === 'orbit' && orbit.followId === nodeIdOf(p) && scene.byId.get(orbit.followId);
+  drag = { p, moved: false, anchor: followed ? followed.position : null, local: null };
+  document.body.classList.add('dragging');
+  select(p.id);
+}, true);
+window.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const hit = pickGround(e.clientX, e.clientY);
+  if (hit && moveTo(drag.p, hit)) {
+    drag.moved = true;
+    syncPlacements();
+  }
+}, true);
+window.addEventListener('pointerup', () => {
+  if (!drag) return;
+  if (drag.moved) {
+    if (isCurrent(drag.p)) setLaunchSite(drag.p);
+    commit();
+  }
+  drag = null;
+  document.body.classList.remove('dragging');
+}, true);
 
 const hud = createHud(hudRoot, {
   views: cameraViews,
@@ -392,23 +612,44 @@ const hud = createHud(hudRoot, {
   onView: setView,
   onToggleMode: () => setMode(state.mode === 'fly' ? 'orbit' : 'fly'),
   onMission: () => start.open(),
-  drop: {
-    vehicles: [{ value: 'current', label: 'Mevcut tasarım' }, ...Object.entries(presets).map(([k, p]) => ({ value: k, label: p.name }))],
-    onToggle: setDropOpen,
-    onVehicle: (value) => {
-      if (value === 'current') return;
-      design = structuredClone(presets[value]);
-      panel.renderComponents();
-      onDesignChange();
-    },
-    onToOrbit: () => {
-      delete vehicleNode.cfg.ground;
-      saveGround();
-      setDropOpen(false);
-      setView('vehicle');
-    },
-  },
+  place: { onToggle: setPlaceOpen },
 });
+
+const placePanel = createPlacePanel(hud.placeRoot, {
+  addOptions: [
+    { value: 'vehicle:current', label: 'Araç · mevcut tasarım' },
+    ...Object.entries(presets).map(([k, p]) => ({ value: `vehicle:${k}`, label: `Araç · ${p.name}` })),
+    ...Object.entries(placementTypes).filter(([k]) => k !== 'vehicle').map(([k, t]) => ({ value: k, label: t.label })),
+  ],
+  getList: () => placements,
+  getSelected: () => place.selectedId,
+  describe,
+  onArm: (value) => arm(value),
+  onSelect: select,
+  onField: (id, key, value) => {
+    const p = placements.find((q) => q.id === id);
+    if (!p) return;
+    setField(p, key, value);
+    syncPlacements();
+    clearTimeout(placeSaveTimer);
+    placeSaveTimer = setTimeout(commit, 250); // save and refresh once the slider settles
+  },
+  onMove: (id) => arm(null, id),
+  onFocus: focusPlacement,
+  onRemove: (id) => {
+    const p = placements.find((q) => q.id === id);
+    if (!p) return;
+    placements = placements.filter((q) => q !== p);
+    if (place.selectedId === id) place.selectedId = null;
+    commit();
+    // The camera was following it: back to the designed vehicle (in orbit if it left the ground).
+    if (state.mode === 'orbit' && orbit.followId === nodeIdOf(p)) setView('vehicle');
+    placePanel.setHint(`${describe(p).name} kaldırıldı`);
+  },
+  onClose: () => setPlaceOpen(false),
+});
+let placeSaveTimer = 0;
+placePanel.render();
 
 function resize() {
   const ratio = Math.min(window.devicePixelRatio || 1, sceneConfig.maxPixelRatio);
@@ -489,9 +730,16 @@ function frame(now) {
       const dM = orbit.distance / (follow.cfg.meshScale || unitsPerMetre);
       orbit.pitch = Math.max(orbit.pitch, Math.asin(Math.max(-1, Math.min(1, (3 - follow.cfg.ground.liftM) / dM))));
     }
-    // Vehicles: yaw/pitch in their frame; a standing one uses its up-is-+y camera frame.
-    const frame = follow && follow.cfg.kind === 'vehicle' ? follow.cameraFrame || follow.rotation : null;
-    orbit.update(dt, follow ? follow.position : [0, 0, 0], frame);
+    // Vehicles: yaw/pitch in their frame; anything standing on the ground uses its up-is-+y camera frame.
+    const frame = follow ? follow.cameraFrame || (follow.cfg.kind === 'vehicle' ? follow.rotation : null) : null;
+    let followPos = follow ? follow.position : [0, 0, 0];
+    if (drag && drag.anchor && follow) {
+      // Hold the camera where the dragged target was, riding along with Earth's spin.
+      const earth = scene.byId.get('earth');
+      if (!drag.local) drag.local = quatRotate(quatConjugate(earth.rotation), sub(drag.anchor, earth.position));
+      followPos = add(earth.position, quatRotate(earth.rotation, drag.local));
+    }
+    orbit.update(dt, followPos, frame);
   }
   if (!cam.eye.every(Number.isFinite) || !cam.forward.every(Number.isFinite)) {
     // Guard from CLAUDE.md: stop on NaN instead of drawing garbage, and log the last state.
@@ -516,6 +764,7 @@ async function boot() {
       status.textContent = label ? `Doku hazırlanıyor: ${label}` : 'Hazır';
     });
     applyDesign();
+    syncPlacements(); // preset vehicles placed earlier need their meshes now
   } else {
     fallbackDraw = startFallback2d(canvas, scene, () => ({
       focusId: state.mode === 'fly' ? fly.anchorId : orbit.followId,
@@ -529,7 +778,14 @@ async function boot() {
 }
 
 // Public hooks for other code on the page (simulation bridge, tests, console).
-window.mergenVisuals = { bridge, scene, state, setView, setMode, orbit, fly, quality: qualityName, getRenderer: () => renderer, getDesign: () => design, getAnalysis: () => analysis };
+// getPlacements(): vehicles and components on the ground (scene/placements.js format).
+// windAt(dir, aglM): wind [east, north, up] m/s from the placed winds at a body-frame unit direction
+// and height above ground, for the simulation to use once it is connected.
+window.mergenVisuals = {
+  bridge, scene, state, setView, setMode, orbit, fly, quality: qualityName, getRenderer: () => renderer, getDesign: () => design, getAnalysis: () => analysis,
+  getPlacements: () => placements,
+  windAt: (dir, aglM) => windAt(placements, dir, aglM, earthCfg.realRadiusKm * 1000),
+};
 
 boot().catch((err) => {
   console.error(err);

@@ -17,6 +17,8 @@ import {
 import { bakeTexture, bakeDetailTile } from '../textures/procedural.js';
 import { createEarthTerrain } from '../terrain/earthTerrain.js';
 import { buildPatch, patchIsStale } from '../terrain/surfacePatch.js';
+import { buildScatter, scatterIsStale } from '../terrain/scatter.js';
+import { windVectorENU } from '../scene/placements.js';
 
 const smoothstep = (a, b, x) => {
   const t = Math.min(Math.max((x - a) / (b - a), 0), 1);
@@ -57,6 +59,11 @@ export class Renderer {
     this.items = new Map(); // node id -> GPU resources
     this.terrains = new Map(); // node id -> terrain sampler (terrain/earthTerrain.js)
     this.patches = new Map(); // node id -> { data, gpu } ground patch under the camera
+    this.scatters = new Map(); // node id -> { at, parts: [{ data, gpu }] } trees and rocks near the camera
+    this.vehicleMeshes = new Map(); // mesh key ('current' = the designed rocket, else a preset key) -> parts
+    this.selectedId = null; // placed node to ring on the ground (main.js sets it)
+    this.windTravel = new Map(); // wind node id -> metres its streaks have moved (gusts vary the speed)
+    this.lineBuf = gl.createBuffer(); // per-frame line vertices (wind streaks, markers)
     this.sphereCache = new Map();
     const p = (v, f) => createProgram(gl, v, f);
     this.prog = {
@@ -116,10 +123,9 @@ export class Renderer {
       onProgress(cfg.name, i / nodes.length);
       await nextFrame();
       const item = {};
-      if (cfg.kind === 'vehicle') {
-        this.items.set(cfg.id, item); // meshes arrive later through setVehicle()
-        continue;
-      }
+      // Vehicles: meshes arrive later through setVehicle(). Placed components (cfg.placed) are
+      // drawn by _drawPlaced, not as bodies.
+      if (cfg.kind === 'vehicle' || cfg.placed) continue;
       if (cfg.kind === 'craft') {
         item.parts = (models[cfg.model] || models.probe).map((part) => ({
           mesh: uploadMesh(this.gl, createBoxes([{ size: part.size, offset: part.offset }])),
@@ -148,20 +154,44 @@ export class Renderer {
       const local = quatRotate(quatConjugate(node.rotation), sub(eye, node.position));
       const altM = length(local) / upm - Rm;
       if (altM > cfg.terrain.maxAltitudeKm * 1000) continue;
-      let p = this.patches.get(id);
       const below = normalize(local);
       const aglM = Math.max(altM - Math.max(terrain.sample(below[0], below[1], below[2]).heightM, 0), 1);
-      if (!p || patchIsStale(p.data, local, altM, Rm, aglM)) {
-        const data = buildPatch(terrain, local, Math.max(altM, 1), Rm, 56, 96, aglM);
-        if (p) for (const buf of [p.gpu.pos, p.gpu.nrm, p.gpu.col, p.gpu.idx]) gl.deleteBuffer(buf);
+      // Mesh in the terrain format -> GPU buffers (old ones freed); data null = nothing to draw.
+      const upload = (old, data) => {
+        if (old && old.gpu) for (const buf of [old.gpu.pos, old.gpu.nrm, old.gpu.col, old.gpu.idx]) gl.deleteBuffer(buf);
+        if (!data) return { data, gpu: null };
         const gpu = uploadMesh(gl, { positions: data.positions, normals: data.normals, indices: data.indices });
         gpu.col = uploadMesh(gl, { positions: data.colors }).pos;
-        p = { data, gpu };
+        return { data, gpu };
+      };
+      let p = this.patches.get(id);
+      if (!p || patchIsStale(p.data, local, altM, Rm, aglM)) {
+        const [rings, segments] = this.quality.texture <= 512 ? [56, 96] : [72, 128];
+        p = upload(p, buildPatch(terrain, local, Math.max(altM, 1), Rm, rings, segments, aglM));
         this.patches.set(id, p);
       }
-      // Patch origin in world space (doubles), then camera-relative: stays precise at metre scale.
-      const originWorld = add(node.position, quatRotate(node.rotation, scale(p.data.origin, upm)));
-      const model = mat4Compose(rel(originWorld), node.rotation, upm);
+      // Trees and rocks within ~1.4 km, only when low enough to see them.
+      let sc = this.scatters.get(id);
+      const scatterOn = aglM < 2500;
+      // Vehicles standing on this body get a clearing (no trees through a rocket).
+      const clear = scene.nodes.filter((n) => n.cfg.kind === 'vehicle' && n.cfg.ground && n.cfg.ground.body === id)
+        .map((n) => ({ dir: n.cfg.ground.dir, radiusM: Math.max(14, (n.cfg.radius / upm) * 2.5) }));
+      const clearKey = clear.map((k) => `${k.dir.map((v) => v.toFixed(6)).join()}:${Math.round(k.radiusM)}`).join('|');
+      const nowS = performance.now() / 1000;
+      const moved = sc && sc.clearKey !== clearKey && nowS - sc.builtS > 0.5; // throttled while dragging
+      if (scatterOn && (!sc || moved || scatterIsStale(sc.at, local, Rm))) {
+        const low = this.quality.texture <= 512, radiusM = low ? 900 : 1400;
+        if (sc) sc.parts.forEach((part) => upload(part, null));
+        const built = buildScatter(terrain, local, Rm, { radiusM, maxTrees: low ? 1500 : 7000, clear });
+        sc = {
+          clearKey, builtS: nowS,
+          at: { center: normalize(local), radiusM }, // where it was built (also when nothing grows)
+          parts: built ? built.chunks.map((ch) => upload(null, { ...ch, origin: built.origin })) : [],
+        };
+        this.scatters.set(id, sc);
+      }
+      const meshes = [p];
+      if (scatterOn && sc) meshes.push(...sc.parts);
       const up = normalize(sub(eye, node.position));
       const sunUp = sun ? dot(up, normalize(sub(sun.position, eye))) : 1;
       const day = smoothstep(-0.1, 0.25, sunUp);
@@ -169,8 +199,6 @@ export class Renderer {
       t.use();
       t.set('uLogDepth', LOG_DEPTH);
       t.set('uViewProj', vp);
-      t.set('uModel', model);
-      t.set('uNormalMat', mat3Normal(model));
       t.set('uLightPos', lightPos);
       // Same eye adaptation as the sky (scattering groundExposure): brighter ground when low.
       const s = cfg.atmosphere && cfg.atmosphere.scattering;
@@ -181,26 +209,139 @@ export class Renderer {
       t.set('uFogDist', 120000 * upm * Math.exp(Math.max(altM, 0) / 8000)); // thinner air, clearer view
       t.set('uFogAmount', 1 - smoothstep(30000, 120000, altM));
       t.set('uMetres', 1 / upm);
-      // Patch origins are millions of metres; fold them into the noise period (102.4 km) so the
-      // shader's float coordinates stay small. The noise wraps at that period: no seam.
-      t.set('uOffset', p.data.origin.map((v) => ((v % 102400) + 102400) % 102400));
-      bindAttrib(gl, 0, p.gpu.pos, 3);
-      bindAttrib(gl, 1, p.gpu.nrm, 3);
-      bindAttrib(gl, 2, null);
-      bindAttrib(gl, 3, p.gpu.col, 4);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, p.gpu.idx);
-      gl.drawElements(gl.TRIANGLES, p.gpu.count, gl.UNSIGNED_SHORT, 0);
+      t.set('uBump', this.quality.texture <= 512 ? 0 : 1); // weak GPUs skip the per-pixel relief
+      for (const m of meshes) {
+        // Mesh origin in world space (doubles), then camera-relative: stays precise at metre scale.
+        const originWorld = add(node.position, quatRotate(node.rotation, scale(m.data.origin, upm)));
+        const model = mat4Compose(rel(originWorld), node.rotation, upm);
+        t.set('uModel', model);
+        t.set('uNormalMat', mat3Normal(model));
+        t.set('uLocalToWorld', mat3Normal(model));
+        // Origins are millions of metres; fold them into the noise period (102.4 km) so the
+        // shader's float coordinates stay small. The noise wraps at that period: no seam.
+        t.set('uOffset', m.data.origin.map((v) => ((v % 102400) + 102400) % 102400));
+        bindAttrib(gl, 0, m.gpu.pos, 3);
+        bindAttrib(gl, 1, m.gpu.nrm, 3);
+        bindAttrib(gl, 2, null);
+        bindAttrib(gl, 3, m.gpu.col, 4);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.gpu.idx);
+        gl.drawElements(gl.TRIANGLES, m.gpu.count, gl.UNSIGNED_SHORT, 0);
+      }
       bindAttrib(gl, 3, null);
     }
   }
 
-  // Replace the designed vehicle's meshes (parts from design/rocketMesh.js).
-  setVehicle(parts) {
+  // Replace a vehicle's meshes (parts from design/rocketMesh.js). Vehicle nodes pick theirs by
+  // cfg.meshKey; 'current' is the designed rocket, presets placed on the ground use their key.
+  setVehicle(parts, key = 'current') {
     const gl = this.gl;
-    for (const p of this.vehicleParts || []) {
+    for (const p of this.vehicleMeshes.get(key) || []) {
       for (const b of [p.gpu.pos, p.gpu.nrm, p.gpu.uv, p.gpu.idx]) if (b) gl.deleteBuffer(b);
     }
-    this.vehicleParts = parts.map((p) => ({ ...p, gpu: uploadMesh(gl, p.mesh) }));
+    this.vehicleMeshes.set(key, parts.map((p) => ({ ...p, gpu: uploadMesh(gl, p.mesh) })));
+  }
+
+  hasVehicle(key) {
+    return this.vehicleMeshes.has(key);
+  }
+
+  // Line segments (eye-relative world positions, flat [x,y,z, x,y,z, ...]) in one colour.
+  _lines(verts, color) {
+    if (!verts.length) return;
+    const gl = this.gl, l = this.prog.line;
+    l.set('uColor', color);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
+    bindAttrib(gl, 0, this.lineBuf, 3);
+    bindAttrib(gl, 1, null);
+    bindAttrib(gl, 2, null);
+    gl.drawArrays(gl.LINES, 0, verts.length / 3);
+  }
+
+  // Wind components (cfg.kind 'wind', cfg.wind = placement): streaks drifting downwind inside the
+  // component's cylinder, a mast with a pennant and an arrow on the ground. Plus a ring on the
+  // ground around the selected placed node. Expects the line program in use.
+  _drawPlaced(scene, eye, rel, nowS) {
+    const dt = this._lastWindS === undefined ? 0 : Math.min(nowS - this._lastWindS, 0.1);
+    this._lastWindS = nowS;
+    for (const node of scene.nodes) {
+      const cfg = node.cfg, g = cfg.ground;
+      if (!g || !node.cameraFrame) continue;
+      const body = scene.byId.get(g.body), upm = body.cfg.radius / (body.cfg.realRadiusKm * 1000);
+      const f = node.cameraFrame; // +x north, +y up, +z east (heading 0 for winds)
+      const N = quatRotate(f, [1, 0, 0]), U = quatRotate(f, [0, 1, 0]), E = quatRotate(f, [0, 0, 1]);
+      const groundPt = add(body.position, scale(quatRotate(body.rotation, g.dir), body.cfg.radius + (g.heightM || 0) * upm));
+      const at = (e, n, u) => rel(add(groundPt, scale(add(add(scale(E, e), scale(N, n)), scale(U, u)), upm)));
+      // WebGL lines are 1 px: draw each segment again shifted ~1 px up (offset grows with distance).
+      const thick = (verts, copies = 1) => {
+        const out = verts.slice();
+        for (let c = 1; c <= copies; c++) {
+          for (let k = 0; k < verts.length; k += 6) {
+            const mid = [(verts[k] + verts[k + 3]) / 2, (verts[k + 1] + verts[k + 4]) / 2, (verts[k + 2] + verts[k + 5]) / 2];
+            const o = scale(U, length(mid) * 0.0016 * c);
+            out.push(verts[k] + o[0], verts[k + 1] + o[1], verts[k + 2] + o[2], verts[k + 3] + o[0], verts[k + 4] + o[1], verts[k + 5] + o[2]);
+          }
+        }
+        return out;
+      };
+
+      if (cfg.id === this.selectedId) {
+        const r = cfg.wind ? cfg.wind.radiusM : Math.max((cfg.radius || 0) / upm * 1.3, 3);
+        const ring = [];
+        for (let k = 0; k < 64; k++) {
+          for (const kk of [k, k + 1]) {
+            const a = (kk / 64) * 2 * Math.PI;
+            ring.push(...at(Math.cos(a) * r, Math.sin(a) * r, 1.5));
+          }
+        }
+        this._lines(thick(ring), [1, 0.85, 0.3, 0.95]);
+      }
+      if (!cfg.wind) continue;
+
+      const w = cfg.wind, R = w.radiusM;
+      if (length(sub(eye, node.position)) > R * 80 * upm) continue; // too far to see
+      const v = windVectorENU(w), speed = w.speedMs;
+      const strong = Math.min(speed / 30, 1);
+      const col = [0.55 + 0.45 * strong, 0.85 - 0.45 * strong, 1 - 0.7 * strong];
+      // Gusts: the speed rises and falls over a few seconds.
+      const gust = w.gustMs * 0.5 * (1 + Math.sin(nowS * 0.9 + R) * Math.sin(nowS * 0.37 + 1.3));
+      const travel = (this.windTravel.get(cfg.id) || 0) + (speed + gust) * dt;
+      this.windTravel.set(cfg.id, travel);
+
+      const hv = Math.hypot(v[0], v[1]);
+      const fwd = hv > 1e-6 ? [v[0] / hv, v[1] / hv] : [0, 1]; // horizontal downwind (east, north)
+      const side = [-fwd[1], fwd[0]];
+      const dir3 = speed > 0 ? v.map((x) => x / speed) : [0, 0, 0];
+      const streaks = [];
+      const len = Math.max(Math.min(speed * 2, R * 0.15), R * 0.05);
+      const n = Math.round(160 + Math.min(R, 2000) * 0.2);
+      for (let k = 0; k < n; k++) {
+        const h1 = Math.sin(k * 12.9898) * 43758.5453, a = h1 - Math.floor(h1);
+        const h2 = Math.sin(k * 78.233) * 12543.21, b = h2 - Math.floor(h2);
+        const h3 = Math.sin(k * 39.425) * 24634.63, c = h3 - Math.floor(h3);
+        const across = (b * 2 - 1) * R, along0 = (a * 2 - 1) * R, z0 = 2 + c * (w.topM - 2);
+        // Each streak loops along the wind, 2R long: its start is fixed, its offset grows with travel.
+        const u = (((along0 + travel) % (2 * R)) + 2 * R) % (2 * R) - R;
+        const pe = fwd[0] * u + side[0] * across, pn = fwd[1] * u + side[1] * across, pu = z0 + dir3[2] * u;
+        if (pe * pe + pn * pn > R * R || pu < 0.5 || pu > w.topM) continue;
+        streaks.push(...at(pe, pn, pu), ...at(pe - dir3[0] * len, pn - dir3[1] * len, pu - dir3[2] * len));
+      }
+      this._lines(thick(streaks), [...col, 0.8]);
+
+      // Mast with a pennant pointing downwind, and a ground arrow scaled with the radius.
+      const mast = Math.max(35, R * 0.1), pen = mast * 0.4 * (0.4 + 0.6 * Math.min(speed / 15, 1));
+      const tip = [fwd[0] * pen, fwd[1] * pen, mast - pen * 0.15 + dir3[2] * pen];
+      const marker = [
+        ...at(0, 0, 0), ...at(0, 0, mast),
+        ...at(0, 0, mast), ...at(tip[0], tip[1], tip[2]),
+        ...at(0, 0, mast * 0.85), ...at(tip[0], tip[1], tip[2]),
+      ];
+      const A = R * 0.5, hd = A * 0.18, lift = Math.max(25, R * 0.04); // above the tree tops
+      const ax = (s, t) => [fwd[0] * s + side[0] * t, fwd[1] * s + side[1] * t];
+      const [t0, t1, t2, t3] = [ax(-A * 0.5, 0), ax(A * 0.5, 0), ax(A * 0.5 - hd, hd * 0.6), ax(A * 0.5 - hd, -hd * 0.6)];
+      marker.push(...at(...t0, lift), ...at(...t1, lift), ...at(...t1, lift), ...at(...t2, lift), ...at(...t1, lift), ...at(...t3, lift));
+      this._lines(thick(marker, 2), [...col, 1]);
+    }
   }
 
   resize(width, height, pixelRatio) {
@@ -321,7 +462,7 @@ export class Renderer {
     for (const node of scene.nodes) {
       const { cfg } = node;
       const item = this.items.get(cfg.id);
-      if (!item) continue;
+      if (!item && cfg.kind !== 'vehicle') continue;
       const t = rel(node.position);
       if (cfg.kind === 'star') {
         b.set('uLightColor', [0, 0, 0]);
@@ -333,10 +474,11 @@ export class Renderer {
       b.set('uLightColor', lightColor);
       b.set('uAmbient', this.config.ambient);
       if (cfg.kind === 'vehicle') {
-        if (!this.vehicleParts) continue;
+        const parts = this.vehicleMeshes.get(cfg.meshKey || 'current');
+        if (!parts) continue;
         b.set('uAmbient', [0.06, 0.07, 0.09]); // earthshine fill: keeps the design readable on the night side
         const model = mat4Compose(t, node.rotation, cfg.meshScale || 1);
-        for (const part of this.vehicleParts) {
+        for (const part of parts) {
           if (part.doubleSided) gl.disable(gl.CULL_FACE);
           drawBody(model, part.gpu, this.white, [0, 0], { tint: part.color, spec: part.spec, specPower: 40, wrap: 0.05 }, 0);
           if (part.doubleSided) gl.enable(gl.CULL_FACE);
@@ -384,6 +526,14 @@ export class Renderer {
         drawMesh(gl, this.circle, gl.LINE_LOOP);
       }
     }
+
+    // Placed components (wind streaks, markers) and the selection ring: depth-tested lines.
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    this.prog.line.use();
+    this.prog.line.set('uLogDepth', LOG_DEPTH);
+    this.prog.line.set('uViewProj', vp);
+    this.prog.line.set('uModel', mat4Compose([0, 0, 0], [0, 0, 0, 1], 1));
+    this._drawPlaced(scene, eye, rel, performance.now() / 1000);
 
     // Clouds (alpha blended) use the body program again.
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);

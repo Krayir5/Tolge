@@ -376,3 +376,95 @@ test('surface patch near the ground on a hill: fine rings, mesh stays below an e
   assert.equal(patchIsStale(p, c, h + 5, R, 5), false);
   assert.equal(patchIsStale(p, c, h + 5, R, 50), true); // climbed well above the hill: rebuild
 });
+
+// --- Placement: vehicles and wind on the ground, tree scatter, far picking ---
+import { groundPose } from '../src/scene/scene.js';
+import { windVectorENU, windAt, sanitizePlacements, newPlacement, setField } from '../src/scene/placements.js';
+import { buildScatter } from '../src/terrain/scatter.js';
+import { pickTerrain as pickT } from '../src/terrain/pick.js';
+import { createEarthTerrain as makeTerrain } from '../src/terrain/earthTerrain.js';
+
+const earthTerrain = (() => {
+  let t = null;
+  return () => (t ||= makeTerrain({ seed: 7 }, bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64).meta.thresholds));
+})();
+const latLon = (la, lo) => {
+  const D = Math.PI / 180;
+  return [Math.cos(la * D) * Math.sin(lo * D), Math.sin(la * D), Math.cos(la * D) * Math.cos(lo * D)];
+};
+
+test('wind vector: weather convention (from), vertical angle, sum with fade-out', () => {
+  close(windVectorENU({ fromDeg: 270, speedMs: 10, elevationDeg: 0 }), [10, 0, 0]); // westerly blows east
+  close(windVectorENU({ fromDeg: 0, speedMs: 10, elevationDeg: 0 }), [0, -10, 0]); // northerly blows south
+  close(windVectorENU({ fromDeg: 90, speedMs: 10, elevationDeg: 30 }), [-10 * Math.cos(Math.PI / 6), 0, 5]);
+  const R = 6371000, c = latLon(10, 20);
+  const w = { ...newPlacement('wind', { dir: c, heightM: 0 }), fromDeg: 270, speedMs: 10, elevationDeg: 0, radiusM: 1000, topM: 500 };
+  close(windAt([w], c, 100, R), [10, 0, 0]);
+  close(windAt([w], latLon(10, 20.05), 100, R), [0, 0, 0]); // ~5.5 km away: outside
+  close(windAt([w], c, 600, R), [0, 0, 0]); // above the top
+  close(windAt([w, w], c, 100, R), [20, 0, 0]); // components add up
+});
+
+test('placements: saved list is cleaned, fields are clamped', () => {
+  const ok = newPlacement('vehicle', { dir: [0, 2, 0], heightM: 12 }, { vehicle: 'current' });
+  setField(ok, 'tiltDeg', 200);
+  assert.equal(ok.tiltDeg, 90);
+  close(ok.dir, [0, 1, 0]);
+  const out = sanitizePlacements([ok, { id: 'x', type: 'ufo', dir: [1, 0, 0] }, { id: 'y', type: 'wind', dir: [NaN, 0, 0] },
+    { id: 'z', type: 'wind', dir: [1, 0, 0], speedMs: 'fast' }, null]);
+  assert.deepEqual(out.map((p) => p.id), [ok.id, 'z']);
+  assert.equal(out[1].speedMs, 8); // bad value -> default
+});
+
+test('groundPose: heading and tilt lean the nose from the base, camera frame stays level', () => {
+  const scene = createScene(bodies);
+  updateScene(scene, 0);
+  const earth = scene.byId.get('earth'), upm = earth.cfg.radius / (earth.cfg.realRadiusKm * 1000);
+  const dir = latLon(0, 0), up = M.quatRotate(earth.rotation, dir);
+  const g = { body: 'earth', dir, heightM: 100, liftM: 10, headingDeg: 90, tiltDeg: 30 };
+  const p = groundPose({ ground: g }, earth);
+  const nose = M.quatRotate(p.rotation, [1, 0, 0]);
+  assert.ok(Math.abs(M.dot(nose, up) - Math.cos(Math.PI / 6)) < 1e-6, 'tilted 30 deg from vertical');
+  const axis = M.quatRotate(earth.rotation, [0, 1, 0]);
+  const north = M.normalize(M.sub(axis, M.scale(up, M.dot(axis, up)))), east = M.cross(north, up);
+  assert.ok(M.dot(nose, east) > 0.49 && Math.abs(M.dot(nose, north)) < 1e-6, 'leans east (heading 90)');
+  // Base on the ground: position minus lift along the nose sits 100 m above sea level.
+  const base = M.sub(p.position, M.scale(nose, 10 * upm));
+  assert.ok(Math.abs(M.length(M.sub(base, earth.position)) / upm - 6371000 - 100) < 1e-3);
+  close(M.quatRotate(p.cameraFrame, [0, 1, 0]), up, 1e-6); // chase camera stays level
+});
+
+test('tree scatter: fixed to the ground, nothing in clearings, chunks fit Uint16', () => {
+  const T = earthTerrain(), R = 6371000;
+  const c = latLon(-2, -81); // forest in this seed
+  const a = buildScatter(T, c, R, { radiusM: 400 });
+  assert.ok(a && a.trees > 50, 'forest grows trees');
+  for (const ch of a.chunks) assert.ok(ch.positions.length / 3 < 65536 && ch.indices.every((i) => i < ch.positions.length / 3));
+  // Rebuilt around a point 100 m away: the tree nearest the first centre is still there.
+  const first = a.chunks[0].positions.slice(0, 3), world = M.add(a.origin, Array.from(first));
+  const c2 = M.normalize(M.add(c, M.scale(M.normalize(M.cross([0, 1, 0], c)), 100 / R)));
+  const b = buildScatter(T, c2, R, { radiusM: 400 });
+  let best = Infinity;
+  for (const ch of b.chunks) {
+    for (let k = 0; k < ch.positions.length; k += 3) {
+      best = Math.min(best, M.length(M.sub(M.add(b.origin, [ch.positions[k], ch.positions[k + 1], ch.positions[k + 2]]), world)));
+    }
+  }
+  assert.ok(best < 0.5, `same tree after rebuild (off by ${best} m)`);
+  // A clearing of 60 m around the centre: no vertex closer than ~55 m sideways.
+  const cl = buildScatter(T, c, R, { radiusM: 400, clear: [{ dir: c, radiusM: 60 }] });
+  for (const ch of cl.chunks) {
+    for (let k = 0; k < ch.positions.length; k += 3) {
+      const p = M.add(cl.origin, [ch.positions[k], ch.positions[k + 1], ch.positions[k + 2]]);
+      assert.ok(Math.acos(Math.min(1, M.dot(M.normalize(p), c))) * R > 50);
+    }
+  }
+});
+
+test('pickTerrain hits the ground from far out in space and misses beside the planet', () => {
+  const T = earthTerrain(), R = 6371000;
+  const eye = [0, 0, 20000e3]; // 20 000 km out on +z
+  const hit = pickT(T, eye, [0, 0, -1], R);
+  assert.ok(hit && Math.abs(M.dot(hit.dir, [0, 0, 1]) - 1) < 1e-6);
+  assert.equal(pickT(T, eye, M.normalize([0.5, 0, -1]), R), null);
+});
