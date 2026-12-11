@@ -2,7 +2,7 @@
 //   GET /api/config[?design=], GET /api/designs?kind=rocket, GET /api/weather?kind=weather,
 //   POST /api/runs {design, params, events, t_end, speed, weather, low_power},
 //   GET /api/runs/<id>/stream (SSE: nominal | frame | event | done | report | error | end),
-//   POST /api/runs/<id>/trigger {type: bird|debris|detach, part}, POST /api/runs/<id>/stop.
+//   POST /api/runs/<id>/trigger {type: bird|debris|detach, part, ...fields}, POST /api/runs/<id>/stop.
 // Frames carry `enu` (m from the pad, East/North/Up) and `axes_enu` ([nose, starboard] unit
 // vectors in the same frame). Served without the API (serve.mjs, static hosting) config() is null.
 //
@@ -56,8 +56,9 @@ export function createFlightLink(handlers) {
     stop() {
       return runId ? post(`/api/runs/${runId}/stop`) : null;
     },
-    trigger(type, part) {
-      return runId ? post(`/api/runs/${runId}/trigger`, { type, part }) : null;
+    // params: the event's own fields (physics/scenario.py), e.g. { mass, speed, angle_deg }.
+    trigger(type, part, params = {}) {
+      return runId ? post(`/api/runs/${runId}/trigger`, { ...params, type, part }) : null;
     },
     get running() {
       return Boolean(es);

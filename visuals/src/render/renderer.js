@@ -12,13 +12,14 @@ import * as S from './shaders.js';
 import { createSphere, createBoxes, createCircle } from '../core/geometry.js';
 import {
   DEG, add, sub, scale, dot, normalize, mat4Multiply, mat4Perspective, mat4LookAt, mat4Compose, mat3Normal,
-  transformPoint, quatMultiply, quatFromAxisAngle, quatRotate, quatConjugate, length,
+  transformPoint, quatMultiply, quatFromAxisAngle, quatRotate, quatConjugate, length, cross,
 } from '../core/math.js';
 import { bakeTexture, bakeDetailTile } from '../textures/procedural.js';
 import { createEarthTerrain } from '../terrain/earthTerrain.js';
 import { buildPatch, patchIsStale } from '../terrain/surfacePatch.js';
 import { buildScatter, scatterIsStale } from '../terrain/scatter.js';
 import { windVectorENU } from '../scene/placements.js';
+import { fxPrimitives } from '../scene/flightFx.js';
 
 const smoothstep = (a, b, x) => {
   const t = Math.min(Math.max((x - a) / (b - a), 0), 1);
@@ -246,16 +247,49 @@ export class Renderer {
   }
 
   // Line segments (eye-relative world positions, flat [x,y,z, x,y,z, ...]) in one colour.
-  _lines(verts, color) {
+  _lines(verts, color, mode = this.gl.LINES) {
     if (!verts.length) return;
     const gl = this.gl, l = this.prog.line;
     l.set('uColor', color);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, verts instanceof Float32Array ? verts : new Float32Array(verts), gl.DYNAMIC_DRAW);
     bindAttrib(gl, 0, this.lineBuf, 3);
     bindAttrib(gl, 1, null);
     bindAttrib(gl, 2, null);
-    gl.drawArrays(gl.LINES, 0, verts.length / 3);
+    gl.drawArrays(mode, 0, verts.length / 3);
+  }
+
+  // Physics flight effects (scene/flightFx.js) of nodes with ground.flight.fx: built in metres in
+  // the pad's East/North/Up frame, turned here into eye-relative lines and triangles.
+  // Expects the line program in use.
+  _drawFx(scene, rel, nowS) {
+    const gl = this.gl;
+    for (const node of scene.nodes) {
+      const g = node.cfg.ground;
+      if (!g || !g.flight || !g.flight.fx) continue;
+      const body = scene.byId.get(g.body), b = body.cfg, upm = b.radius / (b.realRadiusKm * 1000);
+      const up = quatRotate(body.rotation, g.dir), axis = quatRotate(body.rotation, [0, 1, 0]);
+      const north = normalize(sub(axis, scale(up, dot(axis, up)))), east = cross(north, up);
+      const o = rel(add(body.position, scale(up, b.radius + ((g.heightM || 0) + (g.raiseM || 0)) * upm)));
+      const E = scale(east, upm), N = scale(north, upm), U = scale(up, upm);
+      for (const p of fxPrimitives(g.flight.fx, nowS)) {
+        const v = p.verts, lines = p.mode !== 'tris', n = v.length;
+        // Lines are 1 px in WebGL: each segment again ~1 px higher (as _drawPlaced's thick()).
+        const w = new Float32Array(lines ? n * 2 : n);
+        for (let k = 0; k < n; k += 3) {
+          for (let i = 0; i < 3; i++) w[k + i] = o[i] + E[i] * v[k] + N[i] * v[k + 1] + U[i] * v[k + 2];
+        }
+        if (lines) {
+          for (let k = 0; k < n; k += 6) {
+            const d = Math.hypot(w[k] + w[k + 3], w[k + 1] + w[k + 4], w[k + 2] + w[k + 5]) * 0.5 * 0.0016;
+            for (let i = 0; i < 6; i++) w[n + k + i] = w[k + i] + up[i % 3] * d;
+          }
+        }
+        if (p.additive) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+        this._lines(w, p.color, p.mode === 'tris' ? gl.TRIANGLES : gl.LINES);
+        if (p.additive) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      }
+    }
   }
 
   // Wind components (cfg.kind 'wind', cfg.wind = placement): streaks drifting downwind inside the
@@ -534,6 +568,7 @@ export class Renderer {
     this.prog.line.set('uViewProj', vp);
     this.prog.line.set('uModel', mat4Compose([0, 0, 0], [0, 0, 0, 1], 1));
     this._drawPlaced(scene, eye, rel, performance.now() / 1000);
+    this._drawFx(scene, rel, performance.now() / 1000);
 
     // Clouds (alpha blended) use the body program again.
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);

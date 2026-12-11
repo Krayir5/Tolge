@@ -3,18 +3,33 @@ html, body { margin: 0; height: 100%; background: #000; color: #e6e8ee; font: 13
 #view:active { cursor: grabbing; }
 
 #hud { position: fixed; inset: 0; pointer-events: none; }
-#hud .views, #hud .controls, #hud .info, #hud .place { pointer-events: auto; position: absolute; background: rgba(10, 12, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 6px; }
-#hud .views { top: 12px; left: 12px; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 440px); }
-#hud .controls { bottom: 12px; left: 12px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-#hud .info { top: 96px; left: 12px; min-width: 180px; max-width: 260px; padding: 8px 10px; }
+#hud .bar, #hud .info, #hud .place, #hud .flight { pointer-events: auto; position: absolute; background: rgba(10, 12, 18, 0.78); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px; padding: 6px; backdrop-filter: blur(6px); }
+#hud .bar { display: flex; align-items: center; gap: 4px; }
+#hud .top { top: 12px; left: 12px; flex-wrap: wrap; }
+#hud .top .view { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 4px; margin-right: 4px; border-right: 1px solid rgba(255, 255, 255, 0.08); color: #8a90a0; }
+#hud select { font: inherit; color: inherit; background: #151923; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 3px 6px; }
+#hud option { background: #12151d; }
+#hud .time { bottom: 12px; left: 12px; gap: 8px; padding: 4px 6px; }
+#hud .time input[type=range] { width: 120px; }
+#hud .icon { width: 30px; text-align: center; }
+#hud .layers { position: relative; }
+#hud .layers summary { cursor: pointer; list-style: none; padding: 4px 8px; border-radius: 6px; color: #b9c2d6; }
+#hud .layers summary::-webkit-details-marker { display: none; }
+#hud .layers summary:hover { background: rgba(255, 255, 255, 0.08); }
+#hud .layers[open] > label { display: flex; }
+#hud .layers > label { display: none; gap: 6px; align-items: center; white-space: nowrap; padding: 3px 8px; }
+#hud .layers[open] { background: rgba(10, 12, 18, 0.9); border-radius: 6px; }
+#hud kbd { font: 10px ui-monospace, monospace; color: #8a90a0; border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 3px; padding: 0 3px; }
+#hud .info { top: 64px; left: 12px; min-width: 180px; max-width: 260px; padding: 8px 10px; }
+body.design-open #hud .top [data-act=design] { border-color: #7aa7ff; background: rgba(122, 167, 255, 0.18); }
 /* Placement panel ("Yerleştir"): above the controls, left */
-#hud .place { bottom: 62px; left: 12px; width: 300px; max-height: calc(100% - 170px); overflow-y: auto; padding: 8px 10px; background: rgba(10, 12, 18, 0.86); }
+#hud .place { bottom: 56px; left: 12px; width: 300px; max-height: calc(100% - 130px); overflow-y: auto; padding: 8px 10px; background: rgba(10, 12, 18, 0.86); }
 #hud .place[hidden] { display: none; }
 #hud .place header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 #hud .place .add { display: flex; gap: 6px; align-items: center; }
 #hud .place .add label { flex: 1; display: flex; gap: 6px; align-items: center; }
 #hud .place select { flex: 1; min-width: 0; font: inherit; color: inherit; background: #151923; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 3px 6px; }
-#hud .place .hint { margin: 6px 0; color: #b9c2d6; min-height: 1.3em; }
+#hud .place .hint { margin: 6px 0 0; color: #b9c2d6; min-height: 1.3em; }
 #hud .place .list { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 2px; }
 #hud .place .list button { width: 100%; text-align: left; }
 #hud .place .list .empty { color: #8a90a0; }
@@ -46,7 +61,7 @@ body.dragging #view { cursor: grabbing; }
 /* Vehicle design panel (right side) */
 #design { position: fixed; top: 12px; right: 12px; bottom: 12px; width: 400px; display: flex; flex-direction: column;
   background: rgba(10, 12, 18, 0.86); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; overflow: hidden; }
-#design.collapsed { bottom: auto; }
+#design[hidden] { display: none; }
 #design.collapsed .body { display: none; }
 #design header { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
 #design .summary { color: #b9c2d6; font-variant-numeric: tabular-nums; font-size: 12px; }
@@ -100,18 +115,13 @@ body.dragging #view { cursor: grabbing; }
 #design textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; font-size: 11px; }
 
 @media (max-width: 900px) {
-  /* Panel docks at the bottom; HUD controls and info sit above its collapsed header. */
-  #design { width: auto; left: 12px; top: auto; bottom: 12px; max-height: 60vh; }
-  #design.collapsed { bottom: 12px; }
-  #hud .views { max-width: calc(100% - 24px); }
-  #hud .controls { bottom: 64px; }
-  #hud .place { bottom: 116px; }
-  #hud .info { top: auto; bottom: 170px; }
+  /* Panels dock at the bottom over the scene; the flight panel takes the full width. */
+  #design { width: auto; left: 12px; top: auto; bottom: 12px; max-height: 60vh; z-index: 2; }
 }
 
 @media (max-width: 640px) {
-  #hud .views { max-width: calc(100% - 24px); }
   #hud .info { right: 12px; left: 12px; max-width: none; }
+  #hud .top .view { flex-basis: 100%; border-right: 0; margin: 0 0 4px; }
 }
 
 /* Start screen: mission setup over the (dimmed) live scene */
@@ -189,8 +199,69 @@ body.start-open #hud, body.start-open #design { visibility: hidden; }
   #start footer { flex-direction: column; align-items: stretch; }
   #start .actions { justify-content: flex-end; }
 }
-#hud .place .extra h4 { margin: 10px 0 4px; }
-#hud .place .extra .telemetry { margin: 6px 0 0; color: #cfd6e4; font-variant-numeric: tabular-nums; line-height: 1.45; }
-#hud .place .extra .telemetry small { color: #8a90a0; }
-#hud .place .extra .muted { color: #8a90a0; margin: 8px 0 0; }
-#hud .place .extra .pick { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+
+/* Physics flight panel (ui/flightPanel.js): right side, beside the design panel when it is open. */
+#hud .flight { top: 12px; right: 12px; width: 320px; max-height: calc(100% - 24px); overflow-y: auto; padding: 10px 12px; background: rgba(10, 12, 18, 0.86); }
+#hud .flight[hidden] { display: none; }
+body.design-open #hud .flight { right: 424px; top: 56px; max-height: calc(100% - 68px); }
+#hud .flight header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+#hud .flight header .who { flex: 1; min-width: 0; color: #8a90a0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#hud .flight .close { padding: 0 8px; }
+#hud .flight .dot { width: 8px; height: 8px; border-radius: 50%; background: #4a5060; flex: none; }
+#hud .flight .dot.on { background: #6fe08f; box-shadow: 0 0 8px #6fe08f; }
+#hud .flight .setup label { display: grid; grid-template-columns: 52px 1fr; align-items: center; gap: 8px; margin-bottom: 6px; color: #b9c2d6; }
+#hud .flight .setup select, #hud .flight .events select { width: 100%; min-width: 0; }
+#hud .flight .muted { color: #8a90a0; font-size: 12px; margin: 4px 0 8px; }
+#hud .flight .cmds { display: flex; gap: 6px; margin-top: 8px; }
+#hud .flight .cmds button { flex: 1; padding: 6px 8px; }
+#hud .flight button.primary { background: #ffd27a; color: #1a1406; font-weight: 650; }
+#hud .flight button.primary:hover { background: #ffe0a0; }
+#hud .flight button.warn { background: rgba(255, 110, 90, 0.2); border-color: rgba(255, 110, 90, 0.5); }
+#hud .flight button.warn:hover { background: rgba(255, 110, 90, 0.32); }
+#hud .flight button:disabled { opacity: 0.4; cursor: default; }
+#hud .flight .status { margin: 8px 0; font-weight: 600; color: #e6ebf5; }
+#hud .flight .gauges { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; font-variant-numeric: tabular-nums; }
+#hud .flight .gauges div { background: rgba(255, 255, 255, 0.04); border-radius: 6px; padding: 4px 6px; }
+#hud .flight .gauges span { display: block; color: #8a90a0; font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; }
+#hud .flight .gauges b { font-size: 16px; font-weight: 600; }
+#hud .flight .gauges small { font-size: 11px; color: #8a90a0; font-weight: 400; }
+#hud .flight .gauges .hot b { color: #ffb36b; }
+#hud .flight .gauges .bad b { color: #ff9c9c; }
+#hud .flight .gauges .ok b { color: #8fe0a8; }
+#hud .flight .dir { display: grid; grid-template-columns: 112px 1fr; gap: 10px; align-items: center; margin: 10px 0 4px; }
+#hud .flight .dir svg { width: 112px; height: 112px; }
+#hud .flight .dir p { margin: 0 0 4px; font-size: 12px; line-height: 1.3; }
+#hud .flight .dir p small { color: #8a90a0; }
+#hud .flight .dir i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: 3px; }
+#hud .flight svg .rim { fill: rgba(255, 255, 255, 0.03); stroke: rgba(255, 255, 255, 0.25); stroke-width: 1; }
+#hud .flight svg .tick { stroke: rgba(255, 255, 255, 0.35); stroke-width: 1; }
+#hud .flight svg text { fill: #b9c2d6; font-size: 10px; text-anchor: middle; font-weight: 600; }
+#hud .flight svg text.north { fill: #ff6b5e; }
+#hud .flight svg g line { stroke-width: 3; stroke-linecap: round; }
+#hud .flight svg .go line, #hud .flight .dir i.go { stroke: #73f08a; background: #73f08a; }
+#hud .flight svg .go polygon { fill: #73f08a; }
+#hud .flight svg .nose line, #hud .flight .dir i.nose { stroke: #ffd27a; background: #ffd27a; }
+#hud .flight svg .nose polygon, #hud .flight svg .nose-up { fill: #ffd27a; }
+#hud .flight svg .wind line { stroke: #7fb2ff; stroke-dasharray: 4 3; stroke-width: 2; }
+#hud .flight svg .wind polygon, #hud .flight .dir i.wind { fill: #7fb2ff; background: #7fb2ff; }
+#hud .flight .events { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+#hud .flight h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #8a90a0; }
+#hud .flight .ev-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+#hud .flight .ev-field { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; color: #b9c2d6; font-size: 12px; }
+#hud .flight .ev-field span { color: #8a90a0; }
+#hud .flight .ev-field input { width: 70px; font: inherit; color: #e6ebf5; background: #151923; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 2px 4px; text-align: right; }
+#hud .flight .log { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 3px; font-size: 12px; }
+#hud .flight .log:empty { display: none; }
+#hud .flight .log li { display: grid; grid-template-columns: 46px auto 1fr; gap: 6px; padding: 3px 6px; border-left: 2px solid #4a5060; background: rgba(255, 255, 255, 0.025); }
+#hud .flight .log li span { color: #8a90a0; font-variant-numeric: tabular-nums; }
+#hud .flight .log li.bad { border-color: #ff7a6b; }
+#hud .flight .log li.ok { border-color: #6fe08f; }
+#hud .flight .report { margin: 8px 0 0; font-size: 12px; color: #cfd6e4; }
+#hud .flight .report:empty { display: none; }
+
+@media (max-width: 900px) {
+  /* Flight panel docks above the time bar; the design panel, when open, covers it. */
+  #hud .flight { left: 12px; right: 12px; top: auto; bottom: 56px; width: auto; max-height: 45vh; }
+  body.design-open #hud .flight { display: none; }
+  body:has(#hud .flight:not([hidden])) #hud .info { display: none; }
+}

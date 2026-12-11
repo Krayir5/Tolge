@@ -88,7 +88,8 @@ visuals/
 │   ├── terrain/                yeryüzü: earthTerrain.js (yükseklik/renk), surfacePatch.js (kamera altı arazi yaması),
 │   │                           scatter.js (ağaç ve kayalar), pick.js (tıklanan nokta)
 │   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş, yerde duruş), starfield.js (yıldız katmanları, toz),
-│   │                           placements.js (yerleştirilen araç/rüzgâr verisi, alan tanımları, windAt)
+│   │                           placements.js (yerleştirilen araç/rüzgâr verisi, alan tanımları, windAt),
+│   │                           flightFx.js (fizik uçuşu efektleri: iz, oklar, alev, paraşüt, çarpma, kopma)
 │   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
 │   ├── bridge/simBridge.js     dışarıdan konum/tutum vermek için giriş noktası
 │   ├── bridge/flightLink.js    fizik motoru bağlantısı (server.py API'si, SSE akışı)
@@ -101,9 +102,10 @@ visuals/
 │   │   ├── sites.js            fırlatma üsleri, hazır yörüngeler, varsayılan görev
 │   │   └── environment.js      ISA atmosfer, WGS-84 yerçekimi, yörünge, fırlatma yönü, uygunluk denetimi
 │   ├── ui/startScreen.js       başlangıç ekranı: üs, ortam, yörünge, araç, uçuşa hazırlık
-│   ├── ui/hud.js               düğmeler, zaman kaydırıcısı, etiketler
+│   ├── ui/hud.js               üst araç çubuğu, alt zaman çubuğu, katmanlar menüsü, etiketler
 │   ├── ui/designPanel.js       tasarım paneli: bileşen düzenleme, analiz, JSON dışa/içe aktarma
 │   ├── ui/placePanel.js        "Yerleştir" paneli: ekle, listele, seçileni düzenle
+│   ├── ui/flightPanel.js       "Fizik uçuşu" paneli: fırlatma, göstergeler, pusula, olay ekleme, günlük
 │   └── fallback2d.js           WebGL yoksa 2B canvas görünümü
 ├── server.py                   görsel + fizik motoru sunucusu (ui/server.py API'si + duruş eksenleri)
 └── tests/                      visuals.test.mjs (node:test), test_server.py (pytest: eksen dönüşümü)
@@ -363,29 +365,65 @@ Fizik motoru için: `window.mergenVisuals.windAt(dir, aglM)` bir noktadaki topla
 yükseklik). Her bileşen yarıçapının ve yüksekliğinin dış %20'sinde söner; üst üste binenler
 toplanır. `getPlacements()` listenin kendisini verir. Görsel taraf bu rüzgârla hiçbir şeyi hareket ettirmez.
 
+### Arayüz
+
+- **Üst çubuk**: Görünüm seçici (`1`–`0` tuşları da çalışır), **Görev** (`M`), **Tasarım** (`T`),
+  **Yerleştir** (`B`), **Serbest uçuş** (`C`).
+- **Alt çubuk**: oynat/duraklat (boşluk), zaman hızı, **Katmanlar** menüsü (Etiketler `L`, Yörüngeler `O`).
+- Sol üstte seçili cismin kısa bilgisi. Tasarım paneli kapalı başlar; açılınca sağda durur.
+- Yerdeki bir araç seçilince sağda **Fizik uçuşu** paneli açılır (`×` ile gizlenir). 900 px'ten
+  dar ekranlarda paneller alttadır.
+
 ### Fizik motoruyla uçuş
 
-Sayfa `server.py` ile açıldıysa, "Yerleştir" panelinde seçili her aracın altında "Fizik uçuşu"
-bölümü çıkar.
+Sayfa `server.py` ile açıldıysa, yerdeki bir aracı seçmek (`B` → listeden) sağdaki
+**Fizik uçuşu** panelini açar (`src/ui/flightPanel.js`).
 
-1. **Fizik aracı**: motorun roket tasarımları (`designs/presets`, `designs/custom`):
-   sonda roketi, lise roketi, üniversite roketi, 2 yolculu insanlı roket, yüklü sonda roketi.
+1. **Araç**: motorun roket tasarımları (`designs/presets`, `designs/custom`), Türkçe adlarla:
+   sonda roketi, lise roketi, üniversite roketi, 2 yolculu insanlı roket, ağır yüklü sonda roketi.
 2. **Hava**:
    - **Sahnedeki rüzgâr** (varsayılan): rampanın üstüne yerleştirdiğin rüzgârlar motorun hava
      biçimine çevrilir (`placements.js` → `windToWeather`): bölgenin içinde sabit hız ve yön,
      üst sınırın son %20'sinde bir kesme katmanıyla söner, hamle türbülans σ ≈ hamle / 2 olur.
      Rampada rüzgâr yoksa sakin hava. Panel rampadaki rüzgârı yazar.
-   - ya da motorun hazır havaları (`designs/weather`): yan rüzgâr, rüzgâr kesmesi, fırtına,
-     buzlanma, sıcak/soğuk gün…
-3. **Fırlat (fizik)**: motor aracı bulunduğu enlemden uçurur. Süre tasarımın görev süresidir
+   - ya da motorun hazır havaları (`designs/weather`, Türkçe adlarla): yan rüzgâr, rüzgâr kesmesi,
+     fırtına, buzlanma, sıcak/soğuk gün…
+3. **Fırlat**: motor aracı bulunduğu enlemden uçurur. Süre tasarımın görev süresidir
    (insanlı roket inişe kadar), ekranda en az 2× hızda ve en çok ~90 s akar. Sahne zamanı durur,
    kamera araca geçer.
-4. Uçarken: **Kuş çarpması**, **Enkaz** (sıyırma), **Kanatçık kopar** o anda motora eklenir. Durdur uçuşu keser.
-5. Canlı telemetri: zaman, irtifa, hız, itki, kütle, eğim, hücum açısı, rüzgâr; insanlı rokette
-   yolcunun hissettiği G, doz, durum ve paraşüt. Olaylar: rampadan çıkış (hız, rüzgâr, hücum),
-   paraşüt açılışı, yolcu uyarıları, iniş, buzlanma, aerodinamik aşırı yükle kopma, çarpma ve kopma.
-6. Uçuş bitince `diagnostics/` teşhisinin kök neden satırı panelde yazar (İngilizce, motorun çıktısı).
-7. **Rampaya al** aracı yerine geri koyar. Taşımak ya da silmek de uçuşu sıfırlar.
+4. **Göstergeler**: zaman, irtifa, hız, itki, kütle, hücum açısı, rüzgâr; insanlı rokette yolcu
+   yükü (G) ve paraşüt.
+5. **Yön**: pusula (kuzey yukarıda) üç ok gösterir: **gidiş** (yeşil, hız vektörünün yatay yönü,
+   tırmanış/iniş açısıyla), **burun** (sarı, ufka açısıyla; dik dururken nokta), **rüzgâr**
+   (mavi kesikli, estiği yöne doğru). Altında rampadan uzaklık ve yönü (16 yönlü: K, KKD, KD…).
+6. **Olay ekle** (uçarken): tür, hedef parça ve değerleri seçilip **Uygula** ile o anda motora eklenir:
+   - Kuş çarpması: kuş kütlesi; hedef herhangi bir kanatçık (açısıyla) ya da burun/gövde.
+   - Enkaz çarpması: parça kütlesi (g), bağıl hız, sıyırma açısı; hedef aynı.
+   - Parça kopması: hedef yerinde duran kanatçıklar. Kopan parça listeden düşer.
+   Değerler `physics/scenario.py` olay sınıflarının alanlarıdır (`/trigger` gövdesine eklenir).
+7. **Olay günlüğü** (son 6) ve uçuş bitince `diagnostics/` teşhisinin kök neden satırı.
+8. **Rampaya al** aracı yerine geri koyar. Taşımak ya da silmek de uçuşu sıfırlar.
+
+#### 3B efektler (`src/scene/flightFx.js`, çizim `renderer.js` → `_drawFx`)
+
+| Efekt | Ne zaman | Görünüş |
+|---|---|---|
+| Uçuş izi | her zaman | motor yanarken beyaz duman çizgisi, sonra soluk gri |
+| Nominal yol | her zaman | mavi kesikli çizgi: bozulmasız uçuşun yolu (`enu_nom`); sapma gözle görülür |
+| Hız oku | hız > 0,5 m/s | kütle merkezinden yeşil ok, gidiş yönü |
+| Rüzgâr oku | havada rüzgâr varsa | aracın yanında mavi ok, estiği yöne; boyu hızla büyür |
+| Pusula | her zaman | rampada K/D/G/B kolları, kuzey kırmızı okla |
+| Egzoz alevi | itki > 0 | iki iç içe koni, itkiyle uzar, titrer |
+| Paraşüt | `crew.chute` > 0 | turuncu/beyaz dilimli kubbe, ipler burna; hareketin tersinde |
+| Çarpma | kuş / enkaz | çarpan noktada parlama yıldızı, gelen yönde kırmızı ok (kuş önden, enkaz levhaya ~10° sıyırarak); kuşta tüyler, enkazda kıvılcım |
+| Parça kopması | kopma / aşırı yük | kanatçık modelden silinir, levha olarak takla atıp düşer, kırıntılar saçılır |
+| Buzlanma | buzlanma olayı | burunda buz kırıntıları |
+| Paraşüt açılışı | kurtarma olayı | burunda beyaz bulut |
+| Rampadan çıkış, iniş | olay | yerde genişleyen halka; inişte toz |
+
+Fizik kanatçıkları (`fin_py`, `fin_pz`…: gövdenin ±y/±z yönünde) çizilen modelin en yakın
+açıdaki kanatçığına eşlenir (`finNear`). Kopan kanatçık yalnız o aracın modelinden silinir
+(`buildRocketMesh(…, { skipFins })`, ayrı mesh anahtarı); aynı hazır tasarımın diğer kopyaları bütün kalır.
 
 Nasıl bağlanır:
 
@@ -395,8 +433,9 @@ Nasıl bağlanır:
   doğu/kuzey/yukarı çerçevesinde. Konum zaten karede (`enu`, `physics.telemetry.enu_from_pad`).
 - İstek: `{design, params: {launch_lat_deg}, t_end, speed, weather, low_power}`. `weather` ya
   hazır havanın adı ya da `windToWeather` çıktısı (satır içi `mergen.weather/1` değerleri).
-- Tarayıcı tarafı: `src/bridge/flightLink.js` (istek ve akış), `main.js` → "Physics flight".
-  Her kare `ground.flight = {enuM, nose, side}` olarak düğüme yazılır; `scene.js` → `groundPose`
+- Tarayıcı tarafı: `src/bridge/flightLink.js` (istek ve akış), `src/ui/flightPanel.js` (panel,
+  kareler, olaylar). Her animasyon karesinde son iki fizik karesi arasında yumuşatılmış duruş
+  `ground.flight = {enuM, nose, side, fx}` olarak düğüme yazılır; `scene.js` → `groundPose`
   bunu aracın Dünya'daki yerel doğu/kuzey/yukarı eksenlerine çevirir. Araç Dünya ile birlikte döner.
 
 Sınırlar:
@@ -407,7 +446,9 @@ Sınırlar:
   bölgenin yarıçapı motora gitmez. Rüzgârlar farklı yüksekliklere kadar çıkıyorsa en yükseği alınır.
 - Paraşütsüz tasarımlarda motorda zemin teması yoktur. Araç yere inince sahne uçuşu durdurur
   ve "Yere düştü" yazar. İnsanlı roket inişi motor kendisi bildirir ("Yere indi").
-- Kopan kanatçıklar ve açılan paraşütler modelde görünmez (yalnızca telemetride).
+- Efektler görseldir: parçacık ve kopan parçanın düşüşü fizikten gelmez (basit yerçekimi ve
+  sönüm). Paraşüt boyu motorun paraşüt alanından, yönü hızın tersinden gelir. Enkazın geliş yönü
+  varsayılan 10°'lik sıyırma açısıyla çizilir.
 - Rampa yüksekliği motorda deniz seviyesidir. Sahnede araç rampanın rakımından kalkar.
 - Uzay istasyonu (`/station`) ve uydu kampanyası sahneye bağlı değildir; istasyon sayfası
   `server.py` üzerinden de açılmaz (yalnız `python -m ui`).
@@ -466,7 +507,7 @@ analizde kullanılır.
 
 ## Araç tasarımı
 
-Sağdaki **Araç tasarımı** paneli (`T` ile aç/kapat), bir roketi bileşen bileşen tanımlar.
+Sağdaki **Araç tasarımı** paneli (üst çubukta **Tasarım** ya da `T`; kapalı başlar), bir roketi bileşen bileşen tanımlar.
 Bileşenler burundan kuyruğa sıralanır. Kademe 1 en alttaki, ilk yanan kademedir. Her
 değişiklikte analiz yeniden hesaplanır ve 3B model yeniden kurulur. Tasarım tarayıcıda
 `localStorage` (`mergen.design.v1`) altında saklanır.

@@ -7,8 +7,6 @@
 //   getList(): placements, getSelected(): id | null, describe(p): { name, where }
 //   onArm(value | null)                      next ground click adds `value`
 //   onSelect(id), onField(id, key, value), onMove(id), onFocus(id), onRemove(id), onClose()
-//   extra(p): html | ''                      extra block under the editor (physics flight)
-//   onExtra(id, cmd, value?)                 a button[data-extra] was clicked / a select[data-extra] changed
 // }
 
 import { placementTypes } from '../scene/placements.js';
@@ -47,13 +45,7 @@ export function createPlacePanel(root, opts) {
     const item = p && list.querySelector(`[data-id="${CSS.escape(id)}"]`);
     if (item) item.textContent = opts.describe(p).name;
   });
-  editor.addEventListener('change', (e) => {
-    const s = e.target.closest('select[data-extra]');
-    if (s) opts.onExtra(opts.getSelected(), s.dataset.extra, s.value);
-  });
   editor.addEventListener('click', (e) => {
-    const x = e.target.closest('button[data-extra]');
-    if (x) return opts.onExtra(opts.getSelected(), x.dataset.extra);
     const b = e.target.closest('button[data-cmd]');
     if (!b) return;
     const id = opts.getSelected();
@@ -80,7 +72,7 @@ export function createPlacePanel(root, opts) {
         <button type="button" data-cmd="focus">Kameraya al</button>
         <button type="button" data-cmd="remove">Sil</button>
       </div>
-      <div class="extra" data-out="extra">${opts.extra ? opts.extra(p) : ''}</div>`;
+      ${p.type === 'vehicle' ? '<p class="hint">Fizikle uçurmak: sağdaki "Fizik uçuşu" paneli.</p>' : ''}`;
   }
 
   return {
@@ -90,12 +82,6 @@ export function createPlacePanel(root, opts) {
         ? items.map((p) => `<li><button type="button" data-id="${esc(p.id)}" class="${p.id === sel ? 'active' : ''}">${esc(opts.describe(p).name)}</button></li>`).join('')
         : '<li class="empty">Henüz bir şey yok. Türü seç, "Yere koy", sonra Dünya\'da bir yere tıkla.</li>';
       renderEditor();
-    },
-    // Redraw only the extra block (live telemetry), leaving sliders being dragged alone.
-    renderExtra() {
-      const box = editor.querySelector('[data-out=extra]');
-      const p = box && opts.getList().find((x) => x.id === opts.getSelected());
-      if (p) box.innerHTML = opts.extra(p);
     },
     setHint(text) {
       $('[data-out=hint]').textContent = text;

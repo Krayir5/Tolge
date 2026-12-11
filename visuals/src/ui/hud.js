@@ -1,37 +1,43 @@
-// HTML overlay: view buttons, time controls, toggles and body labels. No framework.
+// HTML overlay: one tool bar on top (view, mission, design, placement, camera mode), a small
+// time bar at the bottom (pause, speed, layers), the info card and body labels. No framework.
 
 // place: { onToggle(open) } — "Yerleştir": the placement panel (ui/placePanel.js fills
-// hud.placeRoot) for vehicles and components on the ground.
-export function createHud(root, { views, state, onView, onToggleMode, onMission, place }) {
+// hud.placeRoot) for vehicles and components on the ground. onDesign(): open/close the design
+// panel (its state shows as body.design-open). hud.flightRoot: for ui/flightPanel.js.
+export function createHud(root, { views, state, onView, onToggleMode, onMission, onDesign, place }) {
   root.innerHTML = `
-    <nav class="views" aria-label="Kamera görünümleri"></nav>
-    <div class="controls">
+    <div class="bar top" role="toolbar" aria-label="Sahne">
+      <label class="view">Görünüm <select data-act="view" aria-label="Kamera görünümü (1–0)"></select></label>
       <button type="button" data-act="mission" title="Görev kurulumu (M)">Görev</button>
+      <button type="button" data-act="design" title="Araç tasarımı (T)">Tasarım</button>
+      <button type="button" data-act="place" aria-pressed="false" title="Araç ve rüzgâr yerleştir, fizikle uçur (B)">Yerleştir</button>
       <button type="button" data-act="mode" aria-pressed="false" title="Kamera modu (C)">Serbest uçuş</button>
-      <button type="button" data-act="place" aria-pressed="false" title="Araç ve rüzgâr yerleştir (B)">Yerleştir</button>
-      <button type="button" data-act="pause" aria-pressed="false">Duraklat</button>
-      <label>Zaman <input type="range" min="-3" max="3" step="0.1" value="0" data-act="speed" aria-label="Zaman hızı (log)"></label>
+    </div>
+    <div class="bar time" role="toolbar" aria-label="Zaman">
+      <button type="button" data-act="pause" class="icon" aria-pressed="false"></button>
+      <input type="range" min="-3" max="3" step="0.1" value="0" data-act="speed" aria-label="Zaman hızı (log)">
       <output data-out="speed"></output>
-      <label><input type="checkbox" data-act="labels"> Etiketler</label>
-      <label><input type="checkbox" data-act="orbits"> Yörüngeler</label>
+      <details class="layers"><summary>Katmanlar</summary>
+        <label><input type="checkbox" data-act="labels"> Etiketler <kbd>L</kbd></label>
+        <label><input type="checkbox" data-act="orbits"> Yörüngeler <kbd>O</kbd></label>
+      </details>
     </div>
     <section class="place" aria-label="Yerleştir" hidden></section>
+    <section class="flight" aria-label="Fizik uçuşu" hidden></section>
     <div class="info" aria-live="polite"></div>
     <div class="labels" aria-hidden="true"></div>`;
-  const nav = root.querySelector('.views');
-  const buttons = views.map((v, i) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = `${(i + 1) % 10} · ${v.label}`;
-    b.addEventListener('click', () => onView(v.id));
-    nav.appendChild(b);
-    return [v.id, b];
-  });
   const $ = (sel) => root.querySelector(sel);
+  const viewSel = $('[data-act=view]');
+  viewSel.innerHTML = views.map((v, i) => `<option value="${v.id}">${(i + 1) % 10} · ${v.label}</option>`).join('');
+  viewSel.addEventListener('change', () => {
+    onView(viewSel.value);
+    viewSel.blur(); // number keys go back to switching views
+  });
   const pause = $('[data-act=pause]');
   const modeBtn = $('[data-act=mode]');
   modeBtn.addEventListener('click', () => onToggleMode());
   $('[data-act=mission]').addEventListener('click', () => onMission());
+  $('[data-act=design]').addEventListener('click', () => onDesign());
   const placeBtn = $('[data-act=place]'), placeRoot = $('.place');
   placeBtn.addEventListener('click', () => place.onToggle(placeRoot.hidden));
   const speed = $('[data-act=speed]');
@@ -49,10 +55,13 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
     speedOut.textContent = `${state.timeScale.toPrecision(2)} gün/s`;
   };
   const syncPause = () => {
-    pause.textContent = state.paused ? 'Devam' : 'Duraklat';
+    pause.textContent = state.paused ? '▶' : '❚❚';
+    pause.setAttribute('aria-label', state.paused ? 'Devam (boşluk)' : 'Duraklat (boşluk)');
+    pause.title = pause.getAttribute('aria-label');
     pause.setAttribute('aria-pressed', String(state.paused));
   };
   syncSpeed();
+  syncPause();
   pause.addEventListener('click', () => {
     state.paused = !state.paused;
     syncPause();
@@ -81,13 +90,14 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
   const labelEls = new Map();
   return {
     placeRoot,
+    flightRoot: $('.flight'),
     setMode(mode) {
       modeBtn.setAttribute('aria-pressed', String(mode === 'fly'));
       modeBtn.classList.toggle('active', mode === 'fly');
       modeBtn.textContent = mode === 'fly' ? 'Yörünge kamerası' : 'Serbest uçuş';
     },
     setActive(viewId) {
-      for (const [id, b] of buttons) b.classList.toggle('active', id === viewId);
+      if (views.some((v) => v.id === viewId)) viewSel.value = viewId;
     },
     setPaused(paused) {
       state.paused = paused;

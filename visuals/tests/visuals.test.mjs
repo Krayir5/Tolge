@@ -500,3 +500,57 @@ test('windToWeather: placed winds over the pad become a physics weather mapping'
   const north = windToWeather([{ ...w, fromDeg: 0 }], pad, R);
   assert.ok(north.wind_from_deg < 1e-6 || north.wind_from_deg > 359.999);
 });
+
+// --- Physics flight effects (scene/flightFx.js) ---
+import { vehicleGeom, finNear, partPoint, bodyToEnu, heading, createFlightFx, fxFrame, fxEvent, fxPrimitives } from '../src/scene/flightFx.js';
+
+const flyGeom = () => {
+  const d = presets['sonda-roketi'];
+  return { d, an: analyzeDesign(d), geom: vehicleGeom(d, analyzeDesign(d)) };
+};
+const ANGLES = { fin_py: 0, fin_pz: Math.PI / 2, fin_my: Math.PI, fin_mz: -Math.PI / 2 };
+const upFrame = (t, enu, extra = {}) => ({ t, enu, axes_enu: [[0, 0, 1], [1, 0, 0]], thrust_kn: 10, ...extra });
+
+test('flight fx: physics fins map to the drawn fins by angle, nose otherwise', () => {
+  const { geom } = flyGeom();
+  assert.ok(geom.fins.length >= 3 && geom.length > 0);
+  const f = finNear(geom, Math.PI / 2);
+  assert.ok(Math.abs(Math.atan2(Math.sin(f.angle - Math.PI / 2), Math.cos(f.angle - Math.PI / 2))) <= Math.PI / geom.fins.length + 1e-9);
+  const p = partPoint(geom, 'fin_py', ANGLES);
+  assert.ok(p.fin && p.point[1] > 0 && Math.abs(p.point[2]) < 1e-9); // +y fin: starboard
+  assert.deepEqual(partPoint(geom, 'core', ANGLES).point, [geom.length, 0, 0]);
+});
+
+test('flight fx: body frame to pad ENU and compass headings', () => {
+  const pose = { enuM: [1, 2, 3], nose: [0, 0, 1], side: [1, 0, 0] }; // standing, starboard east
+  close(bodyToEnu(pose, [5, 0, 0]), [1, 2, 8]);
+  close(bodyToEnu(pose, [0, 1, 0]), [2, 2, 3]);
+  close(bodyToEnu(pose, [0, 0, 1]), [1, 3, 3]); // +z = nose × starboard = north here
+  assert.deepEqual([heading([1, 0, 0]).deg, heading([1, 0, 0]).point], [90, 'D']);
+  assert.equal(heading([0, -1, 0]).point, 'G');
+  assert.equal(heading([-1, 1, 0]).point, 'KB');
+});
+
+test('flight fx: detach hides the fin once and throws it off; primitives stay finite', () => {
+  const { geom } = flyGeom();
+  const fx = createFlightFx(geom, ANGLES, 270);
+  fxFrame(fx, upFrame(0, [0, 0, 0]), 0);
+  fxFrame(fx, upFrame(1, [0, 0, 50], { wind: 8, crew: { chute: 30 } }), 1);
+  close(fx.vel, [0, 0, 50]);
+  const lost = fxEvent(fx, { kind: 'detach', t: 1, part: 'fin_pz' }, 1);
+  assert.equal(lost, finNear(geom, Math.PI / 2).index);
+  assert.equal(fxEvent(fx, { kind: 'detach', t: 1.1, part: 'fin_pz' }, 1.1), null);
+  assert.equal(fx.pieces.length, 1);
+  assert.equal(fxEvent(fx, { kind: 'impact', t: 1, part: 'fin_py', label: 'bird strike' }, 1), null);
+  const prims = fxPrimitives(fx, 1.05);
+  assert.ok(prims.some((p) => p.mode === 'tris' && p.additive)); // flame
+  assert.ok(prims.filter((p) => p.mode === 'tris' && !p.additive).length >= 3); // chute gores + fin piece
+  for (const p of prims) {
+    assert.equal(p.verts.length % (p.mode === 'tris' ? 9 : 6), 0);
+    assert.ok(p.verts.every(Number.isFinite));
+  }
+  const mesh = buildRocketMesh(presets['sonda-roketi'], analyzeDesign(presets['sonda-roketi']), { skipFins: fx.lostFins });
+  const whole = buildRocketMesh(presets['sonda-roketi'], analyzeDesign(presets['sonda-roketi']));
+  const finTris = (m) => m.filter((c) => c.name && whole.find((w) => w.name === c.name)).map((c) => c.mesh.indices.length);
+  assert.ok(finTris(mesh).reduce((a, b) => a + b) < finTris(whole).reduce((a, b) => a + b));
+});

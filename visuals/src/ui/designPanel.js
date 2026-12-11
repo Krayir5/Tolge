@@ -33,7 +33,7 @@ const kg = (v) => (v >= 10000 ? `${fmt(v / 1000, 2)} t` : `${fmt(v, 1)} kg`);
 export function createDesignPanel(root, { getDesign, setDesign, onChange, presets }) {
   root.innerHTML = `
     <header>
-      <button type="button" class="collapse" aria-expanded="true" title="Paneli aç/kapat (T)">Araç tasarımı</button>
+      <button type="button" class="collapse" aria-expanded="true" title="Paneli kapat (T)">Araç tasarımı</button>
       <div class="summary" aria-live="polite"></div>
     </header>
     <div class="body">
@@ -71,10 +71,13 @@ export function createDesignPanel(root, { getDesign, setDesign, onChange, preset
   const collapseBtn = $('.collapse');
   const setCollapsed = (c) => {
     root.classList.toggle('collapsed', c);
+    root.hidden = c; // closed: the HUD's "Tasarım" button (or T) opens it
+    document.body.classList.toggle('design-open', !c);
     collapseBtn.setAttribute('aria-expanded', String(!c));
   };
-  collapseBtn.addEventListener('click', () => setCollapsed(!root.classList.contains('collapsed')));
-  if (window.matchMedia('(max-width: 900px)').matches) setCollapsed(true);
+  const toggle = () => setCollapsed(!root.classList.contains('collapsed'));
+  collapseBtn.addEventListener('click', toggle);
+  setCollapsed(true); // the scene first; the panel is one click away
   root.querySelectorAll('[data-tab]').forEach((tab) => tab.addEventListener('click', () => {
     root.querySelectorAll('[data-tab]').forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
     root.querySelectorAll('[data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== tab.dataset.tab));
@@ -260,10 +263,10 @@ export function createDesignPanel(root, { getDesign, setDesign, onChange, preset
 
   window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyT' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement)) {
-      setCollapsed(!root.classList.contains('collapsed'));
+      toggle();
     }
   });
 
   renderComponents();
-  return { renderAnalysis, renderComponents, setCollapsed };
+  return { renderAnalysis, renderComponents, setCollapsed, toggle };
 }
