@@ -9,6 +9,7 @@
 <body>
 <header>
   <div class="brand">Mergen <span>mission simulator</span></div>
+  <nav class="modes"><a class="on" href="/">Launch</a><a href="/station">Station</a></nav>
   <div class="chips" id="chips">
     <span class="chip">t <b id="c-t">0.0</b> s</span>
     <span class="chip">alt <b id="c-alt">0.00</b> km</span>
@@ -17,6 +18,8 @@
     <span class="chip">m <b id="c-m">0</b> kg</span>
     <span class="chip">roll <b id="c-roll">0</b>°</span>
     <span class="chip">dev <b id="c-dev">0.0</b> m</span>
+    <span class="chip hidden" id="wind-chip" title="wind at the vehicle's altitude">wind <b id="c-wind">0</b> m/s</span>
+    <span class="chip hidden" id="crew-chip" title="highest felt load on any passenger · cumulative G-dose">crew <b id="c-g">0.0</b> g · <b id="c-dose">0</b> g·s</span>
   </div>
   <div class="backend" id="backend">…</div>
 </header>
@@ -25,6 +28,19 @@
   <aside>
     <section>
       <h2>Run</h2>
+      <div class="row"><label>Design</label><select id="design" style="flex:1"></select></div>
+      <div class="row"><label></label><button id="load-design" class="link">load JSON/YAML file…</button>
+        <input id="design-file" type="file" accept=".json,.yaml,.yml" hidden></div>
+      <div class="row"><label>Weather</label><select id="wx-select" style="flex:1"></select></div>
+      <div class="row"><label></label><button id="wx-edit" class="link">customize…</button>
+        <button id="wx-load" class="link">load file…</button><input id="wx-file" type="file" accept=".json,.yaml,.yml" hidden>
+        <span id="wx-status" class="muted wx-status"></span></div>
+      <div id="wx-panel" class="wx-panel hidden">
+        <div class="muted wx-derived" id="wx-derived"></div>
+        <div id="wx-fields"></div>
+        <div class="row"><button id="wx-reset" class="link hidden">reset to preset</button>
+          <button id="wx-save" class="link">save as file…</button></div>
+      </div>
       <div class="row"><label>Duration</label><input id="t_end" type="number" min="5" max="150" step="5" value="60"> s</div>
       <div class="row"><label>Speed</label>
         <select id="speed"><option value="1">1× real time</option><option value="4" selected>4×</option>
@@ -82,6 +98,7 @@
     </div>
   </main>
 </div>
+<script src="plot.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

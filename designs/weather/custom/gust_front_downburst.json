@@ -1,0 +1,21 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "gust_front_downburst",
+  "label": "Gust front of a downburst (35 m/s outflow at 200 m)",
+  "description": "Thunderstorm outflow: a 35 m/s gust from the north-west concentrated 100–300 m above ground, cold heavy rain, strong low-level turbulence. Far outside a hobby-rocket envelope.",
+  "extends": "storm_gusts",
+  "surface_wind_mps": 12.0,
+  "wind_from_deg": 315.0,
+  "discrete_gusts": [
+    {"alt_m": 50.0, "thickness_m": 350.0, "amplitude_mps": 35.0, "from_deg": 315.0}
+  ],
+  "gust_sigma_mps": 8.0,
+  "gust_length_m": 150.0,
+  "gust_top_m": 1500.0,
+  "rain_rate_mmh": 80.0,
+  "rain_top_m": 3000.0,
+  "delta_T": -6.0,
+  "pressure_scale": 1.01,
+  "seed": 23
+}

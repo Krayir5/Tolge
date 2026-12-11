@@ -1,0 +1,9 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "cold_dense_day",
+  "label": "Cold dense day (ISA −25 K, +4 % pressure)",
+  "description": "Off-nominal atmosphere: ISA −25 K, high pressure (density ≈ +14 %).",
+  "delta_T": -25.0,
+  "pressure_scale": 1.04
+}

@@ -1,0 +1,9 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "space_weather",
+  "name": "geomagnetic_storm",
+  "label": "Severe geomagnetic storm (Kp 8)",
+  "description": "F10.7 180, Ap 240: exospheric temperature ≈ 1270 K, thermospheric density several × reference.",
+  "f107": 180.0,
+  "ap": 240.0
+}

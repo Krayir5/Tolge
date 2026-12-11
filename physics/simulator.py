@@ -63,6 +63,8 @@ class SimResult:
     events: list = field(default_factory=list)
     dynamics: Dynamics | None = None
     dynamics_history: list = field(default_factory=list)   # [(t_from, Dynamics)]
+    crew: dict | None = None        # CrewMonitor.summary() when a crew/hazard/recovery monitor ran
+    environment: dict | None = None  # EnvironmentMonitor.summary() when the weather was not calm
 
     def dynamics_at(self, t: float) -> Dynamics:
         dyn = self.dynamics_history[0][1]
@@ -129,7 +131,8 @@ class Simulation:
     """Steppable simulation. ``inject`` is thread-safe (for live triggers)."""
 
     def __init__(self, dyn: Dynamics, y0, t0: float, dt: float, *, events=(),
-                 guard: RunGuard | None = None, record_every: int = 1):
+                 guard: RunGuard | None = None, record_every: int = 1, monitors=()):
+        self.monitors = list(monitors)     # per-step observers: on_events(sim, entries, y), after_step(sim, t0, y0, t1, y1)
         self.dyn = dyn
         self.y = np.array(y0, dtype=float)
         self.t = t0
@@ -175,7 +178,12 @@ class Simulation:
 
     def step(self, t_end: float = np.inf):
         """Advance one (possibly shortened) RK4 step. Returns events applied before it."""
+        y_pre = self.y
         applied = self._apply_due_events()
+        if applied:
+            for m in self.monitors:
+                m.on_events(self, applied, y_pre)
+        t0, y0 = self.t, self.y
         t_next = min(self.t + self.dt, t_end, self.pending[0].t if self.pending else np.inf)
         ttb = self.dyn.time_to_burnout(self.t, self.y)
         if 1e-9 < ttb < t_next - self.t:
@@ -184,18 +192,37 @@ class Simulation:
         self.t = t_next
         self._i += 1
         self.guard.check(self.t, self.y)
-        if self._i % self.record_every == 0 or self.t >= t_end - 1e-12:
+        for m in self.monitors:
+            m.after_step(self, t0, y0, self.t, self.y)
+        if self._i % self.record_every == 0 or self.t >= t_end - 1e-12 or self.stopped:
             self.ts.append(self.t)
             self.ys.append(self.y.copy())
         return applied
 
+    @property
+    def stopped(self) -> bool:
+        """A monitor ended the flight (touchdown or collision)."""
+        return any(getattr(m, "terminated", False) for m in self.monitors)
+
+    def monitor(self, key):
+        for m in self.monitors:
+            if getattr(m, "key", None) == key:
+                return m
+        return None
+
+    @property
+    def crew(self):
+        return self.monitor("crew")
+
     def run_until(self, t_end: float) -> SimResult:
-        while self.t < t_end - 1e-12:
+        while self.t < t_end - 1e-12 and not self.stopped:
             self.step(t_end)
         return self.result()
 
     def result(self) -> SimResult:
-        return SimResult(np.asarray(self.ts), np.asarray(self.ys), list(self.log), self.dyn, list(self.history))
+        c, e = self.crew, self.monitor("environment")
+        return SimResult(np.asarray(self.ts), np.asarray(self.ys), list(self.log), self.dyn, list(self.history),
+                         c.summary() if c is not None else None, e.summary() if e is not None else None)
 
 
 def simulate(dyn: Dynamics, y0, t0: float, t_end: float, dt: float, *, events=(),

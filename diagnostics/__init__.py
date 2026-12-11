@@ -7,3 +7,5 @@
 from .report import DiagnosisReport, diagnose  # noqa: F401
 from .residuals import CHANNELS, compute_residuals  # noqa: F401
 from .subsystems import MissionDiagnosis, SubsystemReport, classify_mission, diagnose_verification  # noqa: F401
+from .station import StationReport, diagnose_station  # noqa: F401
+from .crew import CrewReport, diagnose_crew  # noqa: F401

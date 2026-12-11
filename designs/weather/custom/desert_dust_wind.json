@@ -1,0 +1,17 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "desert_dust_wind",
+  "label": "High desert: hot, thin air, gusty dry wind",
+  "description": "1.4 km-elevation desert site in summer: ISA +30 K and 86 % pressure (thin air → higher apogee), 11 m/s gusty wind with deep convective turbulence, no cloud.",
+  "surface_wind_mps": 11.0,
+  "wind_from_deg": 250.0,
+  "shear_exponent": 0.18,
+  "boundary_layer_m": 2500.0,
+  "gust_sigma_mps": 3.0,
+  "gust_length_m": 500.0,
+  "gust_top_m": 4000.0,
+  "delta_T": 30.0,
+  "pressure_scale": 0.86,
+  "seed": 5
+}

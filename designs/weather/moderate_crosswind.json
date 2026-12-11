@@ -1,0 +1,12 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "moderate_crosswind",
+  "label": "Moderate crosswind (north, 6 m/s surface)",
+  "description": "Northerly 6 m/s at 10 m (≈ 12 m/s above 1 km), light turbulence: inside the default launch envelope.",
+  "surface_wind_mps": 6.0,
+  "wind_from_deg": 0.0,
+  "boundary_layer_m": 1000.0,
+  "gust_sigma_mps": 1.0,
+  "gust_length_m": 300.0
+}

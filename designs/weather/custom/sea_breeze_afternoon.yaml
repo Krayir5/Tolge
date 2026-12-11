@@ -1,0 +1,20 @@
+# Coastal launch site on a summer afternoon: onshore sea breeze veering with
+# height, warm and humid, light convective turbulence. Inside the default
+# design envelope: a good "is my rocket robust to an ordinary day?" check.
+schema: mergen.weather/1
+kind: weather
+name: sea_breeze_afternoon
+label: Sea breeze afternoon (onshore 9 m/s, warm)
+description: Onshore 9 m/s from the south-west, wind veering 6 m/s across 500–1000 m, light turbulence, ISA +12 K.
+surface_wind_mps: 9.0
+wind_from_deg: 220.0
+shear_exponent: 0.11          # smooth sea surface upwind
+boundary_layer_m: 600.0
+shear_layers:
+  - {alt_m: 750, thickness_m: 500, delta_mps: 6, from_deg: 290}    # return flow aloft
+gust_sigma_mps: 1.2
+gust_length_m: 250.0
+gust_top_m: 1500.0
+delta_T: 12.0
+pressure_scale: 1.005
+seed: 11

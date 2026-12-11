@@ -1,0 +1,209 @@
+{
+  "schema": "mergen.design/1",
+  "kind": "rocket",
+  "name": "sounding_rocket",
+  "label": "Sounding rocket (2.9 t, 60 kN)",
+  "description": "Reference single-stage sounding rocket: 2.9 t, 60 kN, Isp 250 s, 4 cruciform fins, passive gravity turn with a 3-axis RCS rate damper.",
+  "params": {
+    "thrust_scale": 1.0,
+    "isp_scale": 1.0,
+    "fin_cant_deg": 0.0,
+    "cm_offset_y": 0.0,
+    "thrust_misalign_deg": 0.0,
+    "body_cd_scale": 1.0,
+    "fin_cn_alpha_scale": 1.0,
+    "fin_strength": 50000.0,
+    "control_torque_max": 300.0,
+    "pitch_kick_deg": 2.0,
+    "launch_lat_deg": 28.5,
+    "atm_density_scale": 1.0,
+    "atm_delta_T": 0.0
+  },
+  "engine": {
+    "thrust": 60000.0,
+    "isp": 250.0,
+    "nozzle": [
+      -5.0,
+      0.0,
+      0.0
+    ],
+    "direction": [
+      1.0,
+      0.0,
+      0.0
+    ]
+  },
+  "aero": {
+    "ref_area": 1.1309733552923256,
+    "cd": 0.3,
+    "cp": [
+      1.0,
+      0.0,
+      0.0
+    ]
+  },
+  "geometry": {
+    "nose_x": 5.5,
+    "length": 11.0,
+    "rail_m": 12.0
+  },
+  "control": {
+    "rate_damper_gain": 2000.0
+  },
+  "mission": {
+    "t_end": 60.0
+  },
+  "components": [
+    {
+      "name": "core",
+      "type": "core",
+      "mass": 800.0,
+      "position": [
+        0.5,
+        0.0,
+        0.0
+      ],
+      "inertia": {
+        "shape": "cylinder",
+        "radius": 0.6,
+        "length": 10.0
+      },
+      "note": "structure, avionics, payload; receives cm_offset_y"
+    },
+    {
+      "name": "prop",
+      "type": "propellant",
+      "mass": 2000.0,
+      "position": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "inertia": {
+        "shape": "cylinder",
+        "radius": 0.55,
+        "length": 5.0
+      }
+    },
+    {
+      "name": "fin_py",
+      "type": "fin",
+      "mass": 20.0,
+      "position": [
+        -4.5,
+        0.9,
+        0.0
+      ],
+      "inertia": {
+        "shape": "box",
+        "size": [
+          0.8,
+          0.6,
+          0.02
+        ]
+      },
+      "joint_strength": "fin_strength",
+      "fin": {
+        "normal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "chord": 0.8,
+        "span": 0.6,
+        "cn_alpha": 4.0,
+        "cant_sign": 1
+      }
+    },
+    {
+      "name": "fin_my",
+      "type": "fin",
+      "mass": 20.0,
+      "position": [
+        -4.5,
+        -0.9,
+        0.0
+      ],
+      "inertia": {
+        "shape": "box",
+        "size": [
+          0.8,
+          0.6,
+          0.02
+        ]
+      },
+      "joint_strength": "fin_strength",
+      "fin": {
+        "normal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "chord": 0.8,
+        "span": 0.6,
+        "cn_alpha": 4.0,
+        "cant_sign": -1
+      }
+    },
+    {
+      "name": "fin_pz",
+      "type": "fin",
+      "mass": 20.0,
+      "position": [
+        -4.5,
+        0.0,
+        0.9
+      ],
+      "inertia": {
+        "shape": "box",
+        "size": [
+          0.8,
+          0.6,
+          0.02
+        ]
+      },
+      "joint_strength": "fin_strength",
+      "fin": {
+        "normal": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "chord": 0.8,
+        "span": 0.6,
+        "cn_alpha": 4.0,
+        "cant_sign": -1
+      }
+    },
+    {
+      "name": "fin_mz",
+      "type": "fin",
+      "mass": 20.0,
+      "position": [
+        -4.5,
+        0.0,
+        -0.9
+      ],
+      "inertia": {
+        "shape": "box",
+        "size": [
+          0.8,
+          0.6,
+          0.02
+        ]
+      },
+      "joint_strength": "fin_strength",
+      "fin": {
+        "normal": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "chord": 0.8,
+        "span": 0.6,
+        "cn_alpha": 4.0,
+        "cant_sign": 1
+      }
+    }
+  ]
+}

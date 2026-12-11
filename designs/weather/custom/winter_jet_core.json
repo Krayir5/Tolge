@@ -1,0 +1,20 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "winter_jet_core",
+  "label": "Winter jet-stream core (90 m/s at 10 km)",
+  "description": "Moderate surface wind but a 90 m/s jet at 10 km with two sharp shear layers in the climb (5 and 8 km): max-q happens inside strong shear.",
+  "extends": "wind_shear",
+  "surface_wind_mps": 7.0,
+  "wind_from_deg": 280.0,
+  "jet_mps": 90.0,
+  "jet_alt_m": 10000.0,
+  "jet_width_m": 2500.0,
+  "jet_from_deg": 275.0,
+  "shear_layers": [
+    {"alt_m": 5000.0, "thickness_m": 500.0, "delta_mps": 18.0, "from_deg": 270.0},
+    {"alt_m": 8000.0, "thickness_m": 400.0, "delta_mps": 15.0, "from_deg": 260.0}
+  ],
+  "delta_T": -10.0,
+  "seed": 9
+}

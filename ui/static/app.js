@@ -3,7 +3,9 @@
 
 const $ = (id) => document.getElementById(id);
 const COLORS = { act: "#2563eb", nom: "#9ca3af", r: "#dc2626", a: "#059669", c: "#7c3aed", warn: "#d97706" };
-const FIN_ANGLE = { fin_py: 0, fin_pz: 90, fin_my: 180, fin_mz: 270 }; // rear view, deg clockwise
+// rear-view angle of each fin (deg clockwise from +y) and its side, from the design's fin positions
+const finAngle = (name) => { const f = S.cfg.fins.find((x) => x.name === name); return f ? Math.atan2(f.z, f.y) * 180 / Math.PI : 0; };
+const finSideOf = (name) => { const f = S.cfg.fins.find((x) => x.name === name); return !f ? 0 : Math.abs(f.z) > Math.abs(f.y) ? Math.sign(f.z) : 0; };
 
 const S = {
   cfg: null, params: {}, events: [], runId: null, es: null,
@@ -15,84 +17,8 @@ function freshData() {
   return { t: [], alt: [], devR: [], devA: [], devC: [], roll: [], p: [], q: [], r: [], qk: [], aoa: [], att: [], enu: [], enuNom: [] };
 }
 
-// ---------------------------------------------------------------- charts
-class Chart {
-  constructor(canvas, title, unit, series) {
-    Object.assign(this, { canvas, title, unit, series });
-  }
-  draw() {
-    const { ctx, w, h } = fit(this.canvas);
-    ctx.clearRect(0, 0, w, h);
-    const L = 46, Rm = 8, T = 18, B = 18, pw = w - L - Rm, ph = h - T - B;
-    let x0 = 0, x1 = 1, y0 = Infinity, y1 = -Infinity;
-    const lines = this.series.map((s) => ({ s, x: s.x(), y: s.y() }));
-    for (const { x, y } of lines) {
-      if (!x || !x.length) continue;
-      x1 = Math.max(x1, x[x.length - 1]);
-      for (const v of y) if (v != null && isFinite(v)) { if (v < y0) y0 = v; if (v > y1) y1 = v; }
-    }
-    if (!isFinite(y0)) { y0 = 0; y1 = 1; }
-    if (y1 - y0 < 1e-9) { y0 -= 0.5; y1 += 0.5; }
-    const pad = (y1 - y0) * 0.08; y0 -= pad; y1 += pad;
-    const X = (v) => L + ((v - x0) / (x1 - x0)) * pw, Y = (v) => T + (1 - (v - y0) / (y1 - y0)) * ph;
-    // grid + labels
-    ctx.font = "11px system-ui"; ctx.fillStyle = "#6b7480"; ctx.strokeStyle = "#eef0f3"; ctx.lineWidth = 1;
-    for (let i = 0; i <= 4; i++) {
-      const v = y0 + ((y1 - y0) * i) / 4, yy = Math.round(Y(v)) + 0.5;
-      ctx.beginPath(); ctx.moveTo(L, yy); ctx.lineTo(w - Rm, yy); ctx.stroke();
-      ctx.textAlign = "right"; ctx.fillText(fmt(v), L - 4, yy + 3);
-    }
-    ctx.textAlign = "left"; ctx.fillStyle = "#1d232b"; ctx.font = "600 11px system-ui";
-    ctx.fillText(`${this.title} [${this.unit}]`, L, 12);
-    ctx.font = "11px system-ui"; ctx.textAlign = "right"; ctx.fillStyle = "#6b7480";
-    ctx.fillText(`${fmt(x1)} s`, w - Rm, h - 4);
-    if (y0 < 0 && y1 > 0) { ctx.strokeStyle = "#d1d5db"; ctx.beginPath(); ctx.moveTo(L, Y(0)); ctx.lineTo(w - Rm, Y(0)); ctx.stroke(); }
-    // event markers
-    ctx.strokeStyle = "rgba(220,38,38,.5)"; ctx.setLineDash([3, 3]);
-    for (const te of S.eventTimes) { const xx = X(te); ctx.beginPath(); ctx.moveTo(xx, T); ctx.lineTo(xx, T + ph); ctx.stroke(); }
-    ctx.setLineDash([]);
-    // series (decimated to ≤ 1 point per pixel)
-    let lx = w - Rm;
-    for (const { s, x, y } of lines) {
-      if (!x || x.length < 2) continue;
-      const step = Math.max(1, Math.floor(x.length / pw));
-      ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 1.5; ctx.setLineDash(s.dash ? [5, 4] : []);
-      ctx.beginPath();
-      let started = false;
-      for (let i = 0; i < x.length; i += step) {
-        const v = y[i]; if (v == null || !isFinite(v)) continue;
-        const px = X(x[i]), py = Y(v);
-        started ? ctx.lineTo(px, py) : ctx.moveTo(px, py); started = true;
-      }
-      const k = x.length - 1; if (y[k] != null) ctx.lineTo(X(x[k]), Y(y[k]));
-      ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillStyle = s.color; ctx.textAlign = "right"; ctx.fillText(s.label, lx, 12);
-      lx -= ctx.measureText(s.label).width + 10;
-    }
-  }
-}
-
-function fmt(v) {
-  const a = Math.abs(v);
-  if (a >= 1e4) return v.toExponential(1);
-  if (a >= 100) return v.toFixed(0);
-  if (a >= 1) return v.toFixed(1);
-  if (a === 0) return "0";
-  return a >= 0.01 ? v.toFixed(3) : v.toExponential(1);
-}
-
-function fit(canvas) {
-  const dpr = S.lowPower ? 1 : Math.min(window.devicePixelRatio || 1, 2);
-  // logical height is read once: assigning canvas.height (HiDPI backing store) overwrites the attribute
-  if (canvas._h == null) canvas._h = Number(canvas.getAttribute("height"));
-  const w = canvas.clientWidth, h = canvas._h;
-  if (canvas.width !== Math.round(w * dpr) || canvas._dpr !== dpr) {
-    canvas.width = Math.round(w * dpr); canvas.style.height = h + "px"; canvas.height = Math.round(h * dpr); canvas._dpr = dpr;
-  }
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  return { ctx, w, h };
-}
+PLOT.lowPower = () => S.lowPower;
+PLOT.eventTimes = () => S.eventTimes;
 
 const D = () => S.d;
 const charts = [
@@ -142,10 +68,14 @@ function drawGeometry() {
     if (!on) return; ctx.fillStyle = "#4b5563";
     ctx.beginPath(); ctx.moveTo(tail + 4, sign * 7); ctx.lineTo(tail + 4, sign * 30); ctx.lineTo(tail + 26, sign * 7); ctx.fill();
   };
-  finSide(1, parts.has("fin_pz")); finSide(-1, parts.has("fin_mz"));
-  if (parts.has("fin_py")) { ctx.fillStyle = "rgba(107,114,128,.6)"; ctx.fillRect(tail + 4, -3, 22, 6); }
+  for (const fn of S.cfg.fins) {          // fins in the pitch plane stick out; the others are seen edge-on
+    if (!parts.has(fn.name)) continue;
+    const side = finSideOf(fn.name);
+    if (side) finSide(side, true);
+    else if (fn.y > 0) { ctx.fillStyle = "rgba(107,114,128,.6)"; ctx.fillRect(tail + 4, -3, 22, 6); }
+  }
   if (f) { // CM marker: true axial station, lateral (z) offset ×20 for visibility; 11 m vehicle ↔ Lb px
-    const s = Lb / 11;
+    const s = Lb / S.cfg.geometry.length;
     ctx.fillStyle = "#fff"; ctx.strokeStyle = COLORS.r; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc((f.cm_mm[0] / 1000) * s, (f.cm_mm[2] / 1000) * s * 20, 4, 0, 7); ctx.fill(); ctx.stroke();
   }
@@ -153,7 +83,7 @@ function drawGeometry() {
   for (const a of S.anims) {
     const k = (now - a.t0) / 1600; if (k > 1) continue;
     ctx.globalAlpha = 1 - k; ctx.fillStyle = COLORS.r;
-    const sgn = a.name === "fin_mz" ? -1 : 1;
+    const sgn = finSideOf(a.name) || 1;
     ctx.save(); ctx.translate(tail - k * 90, sgn * (14 + k * 50)); ctx.rotate(k * 4);
     ctx.fillRect(-10, -3, 22, 6); ctx.restore(); ctx.globalAlpha = 1;
   }
@@ -168,14 +98,15 @@ function drawGeometry() {
   ctx.strokeStyle = "#e5e7eb"; ctx.beginPath(); ctx.arc(0, 0, rb + fl + 8, 0, 7); ctx.stroke();
   ctx.rotate(roll * Math.PI / 180);
   ctx.fillStyle = "#374151"; ctx.beginPath(); ctx.arc(0, 0, rb, 0, 7); ctx.fill();
-  for (const [name, ang] of Object.entries(FIN_ANGLE)) {
+  for (const { name } of S.cfg.fins) {
     if (!parts.has(name)) continue;
+    const ang = finAngle(name);
     ctx.save(); ctx.rotate(ang * Math.PI / 180); ctx.fillStyle = "#4b5563"; ctx.fillRect(rb - 2, -3, fl, 6); ctx.restore();
   }
   ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(rb * 0.55, 0, 3, 0, 7); ctx.fill();  // roll index mark
   for (const a of S.anims) {
     const k = (now - a.t0) / 1600; if (k > 1) continue;
-    ctx.save(); ctx.globalAlpha = 1 - k; ctx.rotate(FIN_ANGLE[a.name] * Math.PI / 180);
+    ctx.save(); ctx.globalAlpha = 1 - k; ctx.rotate(finAngle(a.name) * Math.PI / 180);
     ctx.translate(rb + k * 70, k * 20); ctx.rotate(k * 5); ctx.fillStyle = COLORS.r; ctx.fillRect(0, -3, fl, 6); ctx.restore();
   }
   ctx.restore();
@@ -263,7 +194,7 @@ function buildParams() {
 const fmtParam = (v) => (Math.abs(v) >= 1000 ? (v / 1000).toFixed(0) + "k" : Number(v.toFixed(3)).toString());
 
 const partOptions = (type, sel) => {
-  const list = type === "bird" ? [...S.cfg.parts, "core"] : S.cfg.parts;
+  const list = type === "bird" ? S.cfg.targets : S.cfg.parts;
   return list.map((p) => `<option ${p === sel ? "selected" : ""}>${p}</option>`).join("");
 };
 const EV_LABEL = { bird: "Bird strike", debris: "Debris graze", detach: "Detach" };
@@ -294,11 +225,11 @@ async function startRun() {
   $("log").innerHTML = ""; $("report").innerHTML = '<span class="muted">Running…</span>';
   $("banner").classList.add("hidden");
   S.lowPower = $("lowpower").checked;
-  const body = { params: S.params, events: S.events, t_end: Number($("t_end").value),
+  const body = { design: S.design, params: S.params, events: S.events, t_end: Number($("t_end").value), weather: S.wx.value(),
                  speed: Number($("speed").value), parametric: $("parametric").checked, low_power: S.lowPower };
   const r = await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const js = await r.json();
-  if (!r.ok) return showError(js.error || "request failed");
+  if (!r.ok) return showError(js.error || "request failed", "Run not started: ");
   S.runId = js.id; setRunning(true);
   const es = (S.es = new EventSource(`/api/runs/${js.id}/stream`));
   es.addEventListener("nominal", (m) => { const n = JSON.parse(m.data); n.altKm = n.alt.map((a) => a / 1000); S.nominal = n; S.dirty = true; });
@@ -322,6 +253,12 @@ function onFrame(f) {
   $("c-v").textContent = f.speed.toFixed(0); $("c-q").textContent = f.q_kpa.toFixed(1);
   $("c-m").textContent = f.mass.toFixed(0); $("c-roll").textContent = f.roll_deg.toFixed(0);
   $("c-dev").textContent = Math.hypot(...f.dev).toFixed(1);
+  $("wind-chip").classList.toggle("hidden", f.wind == null);
+  if (f.wind != null) $("c-wind").textContent = f.wind.toFixed(1);
+  if (f.crew) {
+    $("c-g").textContent = f.crew.g.toFixed(1); $("c-dose").textContent = f.crew.dose.toFixed(0);
+    $("crew-chip").className = "chip" + (f.crew.worst === "fatal" ? " bad" : f.crew.worst === "injury" ? " warn" : "");
+  }
 }
 
 function onEvent(e) {
@@ -333,11 +270,29 @@ function onEvent(e) {
         e.margin != null ? ` — holds (margin +${(100 * e.margin).toFixed(0)}%)` : ""));
   } else if (e.kind === "detach") {
     logLine(`t=${e.t.toFixed(2)}  <span class="bad">${e.part} detached</span>: Δm=${e.dm.toFixed(1)} kg, Δr_cm=(${e.dcm_mm.map((v) => v.toFixed(1)).join(", ")}) mm`);
+  } else if (e.kind === "crew") {
+    const unit = e.unit || (e.cause === "g_dose" ? "g·s" : "g");
+    logLine(`t=${e.t.toFixed(2)}  <span class="${e.severity === "fatal" ? "bad" : "warn"}">CREW ${e.severity.toUpperCase()}</span> ` +
+      `${e.passenger}: ${e.cause.replace("_", " ")} ${e.value.toFixed(1)} ${unit} (limit ${e.limit.toFixed(1)})` +
+      (e.hazard ? ` · ${e.hazard}` : "") + (e.event ? ` · ${e.event} on ${e.part}` : ""));
+  } else if (e.kind === "proximity") {
+    if (e.event === "touchdown")
+      logLine(`t=${e.t.toFixed(2)}  touchdown ${e.speed.toFixed(1)} m/s — <span class="${e.outcome === "landing" ? "" : "bad"}">${e.outcome}</span>`);
+    else logLine(`t=${e.t.toFixed(2)}  <span class="${e.event === "collision" ? "bad" : "warn"}">${e.event.replace("_", " ")}</span> ` +
+      `${e.hazard}: ${e.event === "collision" ? `${e.speed.toFixed(0)} m/s` : `closest ${e.distance.toFixed(0)} m (< ${e.limit} m)`}`);
+  } else if (e.kind === "rail_exit") {
+    logLine(`t=${e.t.toFixed(2)}  rail exit at ${e.speed.toFixed(1)} m/s, wind ${e.wind_mps.toFixed(1)} m/s → angle of attack ${e.aoa_deg.toFixed(1)}°`);
+  } else if (e.kind === "icing") {
+    logLine(`t=${e.t.toFixed(2)}  <span class="warn">icing</span> started: ${e.ice_kg.toFixed(2)} kg so far (fin lift × ${e.lift_factor.toFixed(2)})`);
+  } else if (e.kind === "aero_overload") {
+    logLine(`t=${e.t.toFixed(2)}  <span class="bad">AERO OVERLOAD</span> ${e.part}: ${(e.load_N / 1e3).toFixed(1)} kN vs joint ${(e.joint_strength_N / 1e3).toFixed(1)} kN`);
+  } else if (e.kind === "recovery") {
+    logLine(`t=${e.t.toFixed(2)}  ${e.stage} parachute deployed at ${e.alt.toFixed(0)} m, ${e.speed.toFixed(0)} m/s (C<sub>D</sub>A ${e.cd_area_m2} m²)`);
   } else logLine(`t=${e.t.toFixed(2)}  ${e.part}: ${e.reason || e.kind}`);
 }
 
 function logLine(html) { const li = document.createElement("li"); li.innerHTML = html; $("log").appendChild(li); li.scrollIntoView({ block: "nearest" }); }
-function showError(msg) { const b = $("banner"); b.textContent = "Simulation aborted: " + msg; b.classList.remove("hidden"); setRunning(false); }
+function showError(msg, prefix = "Simulation aborted: ") { const b = $("banner"); b.textContent = prefix + msg; b.classList.remove("hidden"); setRunning(false); }
 
 function bars(title, entries, fmtv) {
   const max = Math.max(1e-12, ...entries.map((e) => Math.abs(e[1])));
@@ -345,12 +300,50 @@ function bars(title, entries, fmtv) {
     `<span>${k}</span><div><div class="bar" style="width:${(100 * Math.abs(v)) / max}%"></div></div><span class="num">${fmtv(v)}</span>`).join("") + "</div>";
 }
 
+function crewHtml(c) {
+  if (!c) return "";
+  const cls = c.status === "safe" ? "ok" : c.status === "near_miss" ? "param" : "bad";
+  const lines = c.text.split("\n");
+  let html = `<div class="cause ${cls}">${lines[0]}</div><pre>${lines.slice(1).join("\n")}</pre>`;
+  const pax = Object.entries(c.summary.passengers);
+  if (pax.length) html += bars("Crew peak load / tolerance", pax.map(([n, p]) => [n, p.peak_g / p.g_tol_max]), (v) => (100 * v).toFixed(0) + "%");
+  if (c.mechanism && c.mechanism.terms_g)
+    html += bars("Felt load at peak by term (g)", Object.entries(c.mechanism.terms_g).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])), (v) => v.toFixed(1));
+  return html;
+}
+
+// quick feel for the edited profile: mean wind at a few heights (same law as physics/environment.py)
+function windSummary(w) {
+  const dir = (deg) => [-Math.sin(deg * Math.PI / 180), -Math.cos(deg * Math.PI / 180)];
+  const add = (v, k, deg) => { const d = dir(deg); v[0] += k * d[0]; v[1] += k * d[1]; };
+  const at = (h) => {
+    const v = [0, 0];
+    if (w.surface_wind_mps) add(v, w.surface_wind_mps * Math.pow(Math.min(Math.max(h, 1), w.boundary_layer_m) / 10, w.shear_exponent), w.wind_from_deg);
+    if (w.jet_mps) add(v, w.jet_mps * Math.exp(-(((h - w.jet_alt_m) / w.jet_width_m) ** 2)), w.jet_from_deg);
+    for (const s of w.shear_layers || []) add(v, s.delta_mps * 0.5 * (1 + Math.tanh(2 * (h - s.alt_m) / Math.max(s.thickness_m, 1))), s.from_deg);
+    return Math.hypot(v[0], v[1]);
+  };
+  const hs = [10, 1000, 3000, 10000];
+  return "mean wind " + hs.map((h) => `${at(h).toFixed(0)} m/s @ ${h >= 1000 ? h / 1000 + " km" : h + " m"}`).join(" · ") +
+    (w.gust_sigma_mps ? ` · turbulence σ ${w.gust_sigma_mps} m/s` : "") + (w.rain_rate_mmh ? ` · rain ${w.rain_rate_mmh} mm/h` : "") +
+    (w.lwc_gm3 && w.delta_T < 0 ? " · icing possible" : "");
+}
+
+function weatherHtml(w) {
+  if (!w) return "";
+  const cls = w.verdict.kind === "weather" ? "param" : w.verdict.kind === "design_margin" ? "bad" : "ok";
+  const lines = w.text.split("\n");
+  return `<div class="cause ${cls}">${lines[0]}</div><pre>${lines.slice(1).join("\n")}</pre>`;
+}
+
 function renderReport(r) {
   const box = $("report");
-  if (!r.anomaly) { box.innerHTML = `<div class="cause ok">No anomaly — all residuals below detection thresholds.</div>`; return; }
+  const crew = crewHtml(r.crew) + weatherHtml(r.weather);
+  if (!r.anomaly) { box.innerHTML = crew + `<div class="cause ok">No trajectory anomaly — all residuals below detection thresholds.</div>`; return; }
   const cls = r.root_cause.kind === "parameter" ? "param" : "";
-  const lines = r.text.split("\n").slice(1).join("\n");
-  let html = `<div class="cause ${cls}">${r.root_cause.summary}</div><pre>${lines}</pre>`;
+  const own = r.text.split("\n\n").pop();
+  const lines = own.split("\n").slice(1).join("\n");
+  let html = crew + `<div class="cause ${cls}">${r.root_cause.summary}</div><pre>${lines}</pre>`;
   const pct = (v) => (100 * v).toFixed(0) + "%";
   html += bars("Rotational equation terms (share of Δω̇)", Object.entries(r.terms.rotational_share).sort((a, b) => b[1] - a[1]), pct);
   html += bars("Translational equation terms (share of Δa)", Object.entries(r.terms.translational_share).sort((a, b) => b[1] - a[1]), pct);
@@ -360,21 +353,44 @@ function renderReport(r) {
   box.innerHTML = html;
 }
 
+// ---------------------------------------------------------------- design selection
+async function loadDesign(ref) {
+  const r = await fetch("/api/config" + (ref ? `?design=${encodeURIComponent(ref)}` : ""));
+  const cfg = await r.json();
+  if (!r.ok) return showError(cfg.error);
+  S.cfg = cfg; S.design = cfg.design.ref; S.params = {};
+  for (const [k, p] of Object.entries(S.cfg.params)) S.params[k] = p.default;
+  $("live-part").innerHTML = S.cfg.parts.map((p) => `<option>${p}</option>`).join("");
+  $("t_end").value = cfg.t_end; $("t_end").max = cfg.max_t_end;
+  const tEv = Math.min(8, Math.round(cfg.t_end / 3));
+  if (S.events === null) S.events = [{ type: "bird", t: tEv, part: S.cfg.parts[0] || S.cfg.core }];
+  S.events = S.events.filter((e) => S.cfg.targets.includes(e.part));
+  S.d = freshData(); S.last = null; S.nominal = null; S.eventTimes = []; S.anims = [];
+  $("design").title = cfg.design.description || "";
+  $("crew-chip").classList.toggle("hidden", !cfg.crew.length);
+  if (cfg.weather && cfg.weather !== "custom" && S.wx) S.wx.select(cfg.weather);
+  buildParams(); renderEvents(); S.dirty = true;
+}
+
 // ---------------------------------------------------------------- init
 async function init() {
   S.d = freshData();
-  S.cfg = await (await fetch("/api/config")).json();
-  for (const [k, p] of Object.entries(S.cfg.params)) S.params[k] = p.default;
+  S.events = null;
+  S.wx = weatherEditor("weather", weatherEditorEls("wx"), { onError: (m) => alert(m), derived: windSummary });
+  await S.wx.refresh("calm");
+  await loadDesign(null);
   const b = S.cfg.backend;
   $("backend").textContent = `${b.name === "cupy" ? "GPU" : "CPU"} · ${b.detail} · ${b.cpus} cores`;
   $("backend").title = $("backend").textContent;
-  $("live-part").innerHTML = S.cfg.parts.map((p) => `<option>${p}</option>`).join("");
-  S.events = [{ type: "bird", t: 8, part: "fin_py" }];
-  buildParams(); renderEvents();
+  const refresh = await designPicker("rocket", $("design"), $("design-file"), loadDesign,
+    (msg) => { const bn = $("banner"); bn.textContent = msg; bn.style.whiteSpace = "pre-line"; bn.classList.remove("hidden"); });
+  await refresh(S.design);
+  $("load-design").onclick = () => $("design-file").click();
   $("reset").onclick = () => { for (const [k, p] of Object.entries(S.cfg.params)) S.params[k] = p.default; buildParams(); };
   document.querySelectorAll("[data-add]").forEach((btn) => (btn.onclick = () => {
     const type = btn.dataset.add, last = S.events.length ? S.events[S.events.length - 1].t : 5;
-    S.events.push({ type, t: last + 5, part: type === "debris" ? "fin_pz" : "fin_py" }); renderEvents();
+    S.events.push({ type, t: last + 5, part: S.cfg.parts[type === "debris" ? Math.min(2, S.cfg.parts.length - 1) : 0] || S.cfg.core });
+    renderEvents();
   }));
   document.querySelectorAll("[data-live]").forEach((btn) => (btn.onclick = () => {
     if (!S.runId) return;

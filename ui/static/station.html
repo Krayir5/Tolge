@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mergen · Space Station</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">Mergen <span>space station</span></div>
+  <nav class="modes"><a href="/">Launch</a><a class="on" href="/station">Station</a></nav>
+  <div class="chips">
+    <span class="chip">t <b id="c-t">0</b> min</span>
+    <span class="chip">orbit <b id="c-orb">0.00</b></span>
+    <span class="chip">alt <b id="c-alt">0.000</b> km</span>
+    <span class="chip" id="chip-att">att err <b id="c-att">0.000</b>°</span>
+    <span class="chip" id="chip-cmg">CMG <b id="c-cmg">0</b>%</span>
+    <span class="chip">SOC <b id="c-soc">100</b>%</span>
+    <span class="chip">P <b id="c-p">0</b> kW</span>
+    <span class="chip" id="chip-cab">cabin <b id="c-cab">20.0</b>°C</span>
+    <span class="chip">m <b id="c-m">0</b> t</span>
+    <span class="chip" id="chip-sun"><b id="c-sun">sunlit</b></span>
+  </div>
+  <div class="backend" id="backend">CPU · NumPy · RK4 dt = 2 s</div>
+</header>
+
+<div class="layout">
+  <aside>
+    <section>
+      <h2>Run</h2>
+      <div class="row"><label>Design</label><select id="design" style="flex:1"></select></div>
+      <div class="row"><label></label><button id="load-design" class="link">load JSON/YAML file…</button>
+        <input id="design-file" type="file" accept=".json,.yaml,.yml" hidden></div>
+      <div class="row"><label>Space wx</label><select id="sw-select" style="flex:1"></select></div>
+      <div class="row"><label></label><button id="sw-edit" class="link">customize…</button>
+        <button id="sw-load" class="link">load file…</button><input id="sw-file" type="file" accept=".json,.yaml,.yml" hidden>
+        <span id="sw-status" class="muted wx-status"></span></div>
+      <div id="sw-panel" class="wx-panel hidden">
+        <div class="muted wx-derived" id="sw-derived"></div>
+        <div id="sw-fields"></div>
+        <div class="row"><button id="sw-reset" class="link hidden">reset to preset</button>
+          <button id="sw-save" class="link">save as file…</button></div>
+      </div>
+      <div class="row"><label>Duration</label><input id="orbits" type="number" min="0.25" max="4" step="0.25" value="1"> orbits</div>
+      <div class="row"><label>Speed</label>
+        <select id="speed"><option value="60">60×</option><option value="300" selected>300×</option>
+          <option value="1000">1000×</option><option value="0">max</option></select></div>
+      <label class="check"><input id="parametric" type="checkbox" checked> Parametric root-cause (slower)</label>
+      <label class="check"><input id="lowpower" type="checkbox"> Low-power mode</label>
+      <div class="buttons"><button id="run" class="primary">Run</button><button id="stop" disabled>Stop</button></div>
+    </section>
+
+    <section>
+      <h2>Scheduled events</h2>
+      <div id="events"></div>
+      <div class="buttons small">
+        <button data-add="reboost">+ Reboost</button>
+        <button data-add="dock">+ Dock</button>
+        <button data-add="undock">+ Undock</button>
+        <button data-add="mmod">+ MMOD</button>
+        <button data-add="debris">+ Debris</button>
+        <button data-add="detach">+ Detach</button>
+      </div>
+      <div class="muted" style="margin-top:6px">Reboost, dock and undock are planned (the nominal reference flies them too);
+        impacts and detachments are anomalies.</div>
+    </section>
+
+    <section>
+      <h2>Live triggers</h2>
+      <div class="row"><label>Target</label><select id="live-part"></select></div>
+      <div class="buttons small">
+        <button data-live="mmod" disabled>MMOD now</button>
+        <button data-live="debris" disabled>Debris now</button>
+        <button data-live="detach" disabled>Detach now</button>
+        <button data-live="reboost" disabled>Reboost 5 min</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Design parameters <button id="reset" class="link">reset</button></h2>
+      <div id="params"></div>
+    </section>
+  </aside>
+
+  <main>
+    <div id="banner" class="banner hidden"></div>
+    <div class="views">
+      <div class="panel"><div class="ptitle">Station — top view (ram ↑, nadir into page) · side view (pitch) · CMG momentum</div>
+        <canvas id="geom" height="300"></canvas></div>
+      <div class="panel"><div class="ptitle">
+        <select id="oview"><option value="orbit">Orbit (ECI) · drag to rotate</option><option value="ground">Ground track</option></select>
+        <span class="muted">— dashed: nominal · dark: eclipse</span></div>
+        <canvas id="orbit" height="300"></canvas></div>
+    </div>
+    <div class="charts">
+      <div class="panel"><canvas id="ch-alt" height="150"></canvas></div>
+      <div class="panel"><canvas id="ch-dev" height="150"></canvas></div>
+      <div class="panel"><canvas id="ch-att" height="150"></canvas></div>
+      <div class="panel"><canvas id="ch-cmg" height="150"></canvas></div>
+      <div class="panel"><canvas id="ch-pow" height="150"></canvas></div>
+      <div class="panel"><canvas id="ch-T" height="150"></canvas></div>
+    </div>
+    <div class="bottom">
+      <div class="panel"><div class="ptitle">Event log</div><ul id="log"></ul></div>
+      <div class="panel"><div class="ptitle">Design fault diagnosis</div><div id="report" class="muted">Run a scenario to get a root-cause report.</div></div>
+    </div>
+  </main>
+</div>
+<script src="plot.js"></script>
+<script src="station.js"></script>
+</body>
+</html>

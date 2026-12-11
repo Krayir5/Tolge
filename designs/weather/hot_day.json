@@ -1,0 +1,9 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "hot_day",
+  "label": "Hot day, thin air (ISA +25 K, −4 % pressure)",
+  "description": "Off-nominal atmosphere: ISA +25 K, low pressure (density ≈ −12 %).",
+  "delta_T": 25.0,
+  "pressure_scale": 0.96
+}
