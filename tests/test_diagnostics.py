@@ -78,3 +78,30 @@ def test_bird_strike_load_scales_with_airspeed():
     assert not fe.fractured and fl.fractured
     assert fl.load > fe.load
     assert [e["kind"] for e in late.events] == ["impact", "detach"]
+
+
+# --- ±3σ dispersion significance via linear covariance (caganmakale C2/C3) -----------
+
+def test_environment_density_fault_is_separated_from_design_drag(nominal):
+    rep = _diag(nominal, Scenario(DesignParams(atm_density_scale=1.25), t_end=T_END, dt=0.025))
+    assert rep.root_cause["kind"] == "environment"
+    assert rep.root_cause["design_parameter"] == "atm_density_scale"
+    best, second = rep.params["ranking"][:2]
+    assert best["estimated_delta"] == pytest.approx(0.25, rel=0.05)
+    assert best["r2"] - second["r2"] > 0.15            # distinguishable from body drag
+    assert best["z"] > 3
+
+
+def test_tolerance_level_deviation_is_not_called_a_fault(nominal):
+    rep = _diag(nominal, Scenario(DesignParams(thrust_scale=0.995), t_end=T_END, dt=0.025))
+    assert rep.anomaly                                  # detectable...
+    assert rep.root_cause["kind"] == "dispersion"       # ...but within ±3σ tolerance
+    assert abs(rep.params["ranking"][0]["z"]) < 1.0
+    assert rep.params["dispersion"]["within_envelope"]
+
+
+def test_design_fault_z_score_reported(nominal):
+    rep = _diag(nominal, Scenario(DesignParams(thrust_scale=0.95), t_end=T_END, dt=0.025))
+    b = rep.params["ranking"][0]
+    assert b["z"] == pytest.approx(-5.0, rel=0.05)      # 5 % off with 3 % ±3σ → 5σ
+    assert "σ" in rep.text()

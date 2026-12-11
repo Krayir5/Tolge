@@ -18,7 +18,7 @@ import time
 import numpy as np
 
 from physics.guard import RunGuard
-from physics.scenario import PARAM_SPECS, REGRESSION_PARAMS
+from physics.scenario import DISPERSION_3SIGMA, ENVIRONMENT_PARAMS, PARAM_SPECS, REGRESSION_PARAMS
 from physics.vehicle import M
 
 from .residuals import compute_residuals
@@ -106,8 +106,29 @@ def parameter_attribution(scenario, residuals, params=REGRESSION_PARAMS, dt: flo
         x = x / scale
         resid = r - S @ x
         joint = {"deltas": dict(zip(used, map(float, x))), "r2": 1.0 - float(resid @ resid) / rr}
-    return {"ranking": ranking, "joint": joint, "skipped": skipped,
+    dispersion = dispersion_significance(dict(zip(used, cols)), r, ranking)
+    return {"ranking": ranking, "joint": joint, "skipped": skipped, "dispersion": dispersion,
             "elapsed_s": time.perf_counter() - t0}
+
+
+def dispersion_significance(sens: dict, r, ranking):
+    """Linear covariance (replaces Monte Carlo on low-end PCs):
+    σ_r,k² = Σ_j (S_jk σ_j)² with σ_j = 3σ_j / 3 from DISPERSION_3SIGMA.
+    exceedance_k = |r_k| / sqrt((3σ_r,k)² + 1)   (1 = channel detection floor,
+    residuals are already normalised by it). > 1 ⇒ outside the ±3σ envelope.
+    Each ranked parameter also gets z = Δp / σ_p."""
+    var = np.zeros_like(r)
+    for name, s in sens.items():
+        var += (s * DISPERSION_3SIGMA.get(name, 0.0) / 3.0) ** 2
+    exceed = np.abs(r) / np.sqrt(9.0 * var + 1.0)
+    for item in ranking:
+        sig = DISPERSION_3SIGMA.get(item["param"], 0.0) / 3.0
+        item["sigma"] = sig
+        item["z"] = item["estimated_delta"] / sig if sig > 0 else np.inf
+        item["environment"] = item["param"] in ENVIRONMENT_PARAMS
+    return {"max_exceedance": float(np.max(exceed)) if exceed.size else 0.0,
+            "fraction_outside": float(np.mean(exceed > 1.0)) if exceed.size else 0.0,
+            "within_envelope": bool(exceed.size == 0 or np.max(exceed) <= 1.0)}
 
 
 def _refine(best, base_scn, base, r, times, budget_s, iters=4):

@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from .constants import J2_EARTH, MU_EARTH, R_EARTH
+from . import atmosphere
+from .constants import J2_EARTH, MU_EARTH, OMEGA_EARTH, R_EARTH
 
 
 def accel_two_body(r, mu: float = MU_EARTH):
@@ -31,11 +32,28 @@ def accel_gravity(r, j2: bool = True):
     return a + accel_j2(r) if j2 else a
 
 
-def orbit_rhs(j2: bool = True):
-    """Return f(t, y) for y = [r, v] (6,) or (N, 6)."""
+def accel_drag(r, v, ballistic, earth_rotation: bool = True):
+    """Orbital drag a_d = −½ ρ (C_d A / m) |v_rel| v_rel,  v_rel = v − Ω_E × r.
+
+    ``ballistic`` is C_d A / m [m²/kg] (scalar or (N,) for batch runs).
+    """
+    v_rel = v - np.cross([0.0, 0.0, OMEGA_EARTH], r) if earth_rotation else v
+    h = np.linalg.norm(r, axis=-1) - R_EARTH
+    rho = atmosphere.density(h)
+    speed = np.linalg.norm(v_rel, axis=-1)
+    k = -0.5 * rho * np.asarray(ballistic) * speed
+    return k[..., None] * v_rel if np.ndim(k) else k * v_rel
+
+
+def orbit_rhs(j2: bool = True, ballistic=None, earth_rotation: bool = True):
+    """Return f(t, y) for y = [r, v] (6,) or (N, 6).
+    ballistic = C_d A / m [m²/kg] enables atmospheric drag (None → vacuum)."""
     def f(t, y):
         r, v = y[..., :3], y[..., 3:6]
-        return np.concatenate([v, accel_gravity(r, j2)], axis=-1)
+        a = accel_gravity(r, j2)
+        if ballistic is not None:
+            a = a + accel_drag(r, v, ballistic, earth_rotation)
+        return np.concatenate([v, a], axis=-1)
     return f
 
 
@@ -64,6 +82,39 @@ def inclination(r, v):
 
 def circular_speed(radius: float, mu: float = MU_EARTH) -> float:
     return float(np.sqrt(mu / radius))
+
+
+def semi_major_axis(r, v, mu: float = MU_EARTH):
+    return -mu / (2.0 * specific_energy(r, v, mu))
+
+
+def eccentricity_vector(r, v, mu: float = MU_EARTH):
+    rn = np.linalg.norm(r, axis=-1, keepdims=True)
+    return np.cross(v, np.cross(r, v)) / mu - r / rn
+
+
+def arg_perigee(r, v, mu: float = MU_EARTH):
+    """Argument of perigee ω (rad), angle from ascending node to the eccentricity vector."""
+    h = np.cross(r, v)
+    n = np.stack([-h[..., 1], h[..., 0], np.zeros_like(h[..., 0])], axis=-1)
+    e = eccentricity_vector(r, v, mu)
+    nn = n / np.linalg.norm(n, axis=-1, keepdims=True)
+    cosw = np.sum(nn * e, axis=-1) / np.linalg.norm(e, axis=-1)
+    w = np.arccos(np.clip(cosw, -1, 1))
+    return np.where(e[..., 2] < 0, 2 * np.pi - w, w)
+
+
+def j2_argp_rate(a: float, e: float, i: float, mu=MU_EARTH, re=R_EARTH, j2=J2_EARTH) -> float:
+    """Secular apsidal rotation dω/dt = ¾ n J2 (Re/p)² (5 cos² i − 1)."""
+    n = np.sqrt(mu / a**3)
+    p = a * (1.0 - e * e)
+    return float(0.75 * n * j2 * (re / p) ** 2 * (5.0 * np.cos(i) ** 2 - 1.0))
+
+
+def circular_decay_rate(a: float, ballistic: float, rho: float, mu: float = MU_EARTH) -> float:
+    """da/dt = −ρ (C_d A/m) √(μ a) for a near-circular orbit (Gauss equations;
+    caganmakale §5 with C_b = C_d A / 2m). Decay time ∝ 1 / ballistic."""
+    return float(-rho * ballistic * np.sqrt(mu * a))
 
 
 def j2_raan_rate(a: float, e: float, i: float, mu=MU_EARTH, re=R_EARTH, j2=J2_EARTH) -> float:

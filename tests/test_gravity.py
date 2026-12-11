@@ -55,3 +55,43 @@ def test_j2_nodal_regression_matches_secular_theory():
     # inclination stays bounded (no secular J2 drift)
     inc = inclination(ys[:, :3], ys[:, 3:])
     assert np.max(np.abs(inc - i)) < np.radians(0.1)
+
+
+# --- caganmakale §4.2 (J2 secular rates) and §5 (drag decay, C3) --------------------
+
+from physics.atmosphere import density  # noqa: E402
+from physics.gravity import (arg_perigee, circular_decay_rate, j2_argp_rate,  # noqa: E402
+                             semi_major_axis)
+
+
+def test_j2_apsidal_rotation_matches_secular_theory():
+    a, e, i = R_EARTH + 1000e3, 0.05, np.radians(30.0)
+    rp = a * (1 - e)
+    vp = np.sqrt(MU_EARTH * (1 + e) / rp)
+    y0 = np.array([rp, 0, 0, 0, vp * np.cos(i), vp * np.sin(i)])
+    ts, ys = integrate(orbit_rhs(j2=True), y0, 0.0, 2 * 86400.0, 20.0)
+    w = np.unwrap(arg_perigee(ys[:, :3], ys[:, 3:]))
+    assert abs(np.polyfit(ts, w, 1)[0] / j2_argp_rate(a, e, i) - 1) < 0.02
+
+
+def test_drag_decay_matches_gauss_equation_and_scales_with_ballistic_coefficient():
+    r0 = R_EARTH + 250e3
+    rates = []
+    for B in (0.01, 0.02):
+        y0 = np.array([r0, 0, 0, 0, circular_speed(r0), 0])
+        ts, ys = integrate(orbit_rhs(j2=False, ballistic=B, earth_rotation=False), y0, 0.0, 3 * 5400.0, 10.0)
+        rate = np.polyfit(ts, semi_major_axis(ys[:, :3], ys[:, 3:]), 1)[0]
+        assert abs(rate / circular_decay_rate(r0, B, density(250e3)) - 1) < 0.03
+        rates.append(rate)
+    assert abs(rates[1] / rates[0] - 2.0) < 0.02        # lifetime ∝ 1 / C_b
+
+
+def test_drag_never_adds_energy_and_vacuum_is_unchanged():
+    r0 = R_EARTH + 300e3
+    y0 = np.array([r0, 0, 0, 0, circular_speed(r0), 0])
+    _, yd = integrate(orbit_rhs(j2=True, ballistic=0.02), y0, 0.0, 5400.0, 10.0)
+    _, yv = integrate(orbit_rhs(j2=True), y0, 0.0, 5400.0, 10.0)
+    e_d = specific_energy(yd[:, :3], yd[:, 3:]) + j2_potential_energy(yd[:, :3])
+    assert np.all(np.diff(e_d) <= 1e-6)                # monotone energy loss
+    _, yv2 = integrate(orbit_rhs(j2=True, ballistic=None), y0, 0.0, 5400.0, 10.0)
+    assert np.array_equal(yv, yv2)
