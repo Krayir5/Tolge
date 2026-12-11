@@ -1,0 +1,13 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "space_weather",
+  "name": "solar_particle_event",
+  "label": "Solar particle event",
+  "description": "Proton event degrading the arrays by 4 %, Ap 80, aphelion (1.017 AU), low albedo / IR (clear oceans).",
+  "f107": 200.0,
+  "ap": 80.0,
+  "array_degradation": 0.04,
+  "sun_distance_au": 1.017,
+  "albedo": 0.25,
+  "earth_ir_wm2": 220.0
+}

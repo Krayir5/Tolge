@@ -13,8 +13,18 @@ tabanlı tasarım hatası teşhisi.
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # birim testleri (~45 sn)
-.venv/bin/python -m ui                 # arayüz: http://127.0.0.1:8050
+.venv/bin/python -m pytest -q -m "not slow"   # hızlı birim testleri (~60 sn)
+.venv/bin/python -m pytest -q                # tümü, uçtan uca teşhisler dahil (~2 dk)
+.venv/bin/python -m ui                 # arayüz: http://127.0.0.1:8050 (fırlatma)
+                                       #         http://127.0.0.1:8050/station (istasyon)
+```
+
+İstasyonu tarayıcı olmadan çalıştırmak (telemetri CSV + teşhis metni):
+
+```bash
+.venv/bin/python -m ui.station_cli --orbits 1 --set radiator_area=45 \
+    --event '{"type": "reboost", "t": 600, "duration": 900}' \
+    --event '{"type": "mmod", "t": 2700, "part": "array_p2"}' --csv telemetri.csv
 ```
 
 `python -m ui` seçenekleri: `--port 8050`, `--host 127.0.0.1`, `--cpu` (GPU
@@ -38,6 +48,9 @@ physics/            çekirdek fizik motoru
   vehicle.py        6 serbestlik dereceli değişken kütleli dinamik; her denklem terimi ayrı raporlanır
   simulator.py      adım adım ilerleyen olay güdümlü RK4: çarpma → kırılma → kopma, canlı olay ekleme
   scenario.py       tasarım parametreleri, referans roket, rampa fırlatışı, senaryo olayları
+  crew.py           mürettebat: hissedilen G, G dozu, darbe atımı, yakınlık / çarpışma / iniş, paraşüt
+  environment.py    dış ortam: rüzgâr / kesme / hamle / türbülans, standart dışı atmosfer, yağmur,
+                    buzlanma, fırlatma rayı, aerodinamik aşırı yük; uzay havası (F10.7, Ap, akı)
   telemetry.py      türetilmiş telemetri (irtifa, hücum açısı, ENU konumu, nominal sapma)
   guard.py          acil durdurma: 30 sn hesaplama süresi, bellek sınırı, NaN/ıraksama → logs/
   backend.py        varsa CuPy, yoksa NumPy (CPU'yu zorlamak için MERGEN_FORCE_CPU=1)
@@ -53,14 +66,370 @@ physics/            çekirdek fizik motoru
     optics.py       Ritchey–Chrétien odak kayması, odak derinliği, Maréchal/titreşim Strehl oranı
     campaign.py     doğrulama kampanyası (4 yörünge ısıl/güç + yönelme + optik + limit kontrolleri),
                     yörüngede enkaz çarpması/kopma ve sonuç kütle özelliklerinin aktarımı
+  station/          uzay istasyonu simülasyonu (~120 t, LVLH'de tutulan)
+    config.py       tasarım parametreleri, modüller/kafes/paneller/radyatörler, kenetlenme portları, limitler
+    state.py        durum vektörü: r, v, q, ω, h (CMG momentumu), m, batarya, karşılanamayan yük, 3 sıcaklık
+    orbit.py        kalan yüzeylere göre sürükleme ve aerodinamik tork, yörünge yükseltme itkisi
+    attitude.py     LVLH hedef çerçevesi, CMG/tekerlek kontrolü (tork ve momentum doyumu),
+                    yerçekimi gradyanı torku
+    power_thermal.py tutulma, hasarlı/kopan panellere göre güç, batarya, 3 düğümlü ısıl ağ
+    events.py       mikrometeoroid/enkaz çarpması ve sıyırma, kopma, kenetlenme/ayrılma, yörünge yükseltme
+    sim.py          bağlı RK4 modeli, adım adım simülasyon, telemetri, yörünge sapması
 diagnostics/        artık tabanlı tasarım hatası teşhisi
   residuals.py      nominal ve gerçek uçuş arasındaki kanal artıkları, eşik aşımı (başlangıç anı)
   attribution.py    denklem terimi, tasarım parametresi ve olay bazlı kök neden atfı
   report.py         uçuş evreleri ve kısa nicel kök neden raporu
   subsystems.py     uydu testi artıkları, alt sistem kök nedeni, fırlatma/uçuş ↔ uydu alanı ayrımı
+  station.py        istasyon artıkları, belirtiler, olay / denklem terimi / parametre atfı
+  crew.py           mürettebat hayatta kalma teşhisi: karşı-olgusal olay / parametre atfı
+  weather.py        hava etkisi: dış hava şiddeti ↔ tasarım marjı ayrımı (sakin hava karşı-olgusu)
+  fitting.py        ortak doğrusal olmayan tek parametre oturtma (uydu ve istasyon)
 ui/                 hafif web arayüzü + canlı telemetri (SSE)
+  server.py         REST + SSE sunucusu (fırlatma ve istasyon modları)
+  station.py        istasyon oturumu: arka plan RK4 döngüsü, kareler, olay özetleri
+  station_cli.py    tarayıcısız istasyon çalıştırma (CSV + teşhis)
+  static/           index.html / app.js (fırlatma), station.html / station.js, plot.js (ortak grafik)
+config/             tasarım dosyası şeması, doğrulayıcı ve yükleyici
+  schema.py         mergen.design/1 şeması + açık hata mesajları
+  loader.py         ön ayar / özel dosya arama, extends birleştirme, önbellek
+  miniyaml.py       bağımlılıksız YAML alt kümesi okuyucu (PyYAML varsa o kullanılır)
+designs/
+  presets/          yerleşik tasarımlar (JSON): sounding_rocket, high_school_rocket,
+                    university_rocket, crewed_hop, hst_satellite, space_station
+  custom/           kendi tasarımlarınız (JSON/YAML); iki örnek dosya
+  weather/          hava ve uzay havası ön ayarları (mergen.weather/1)
+    custom/         örnek özel havalar + _template.yaml (kopyalayıp düzenleyin)
 tests/              pytest birim testleri
 ```
+
+## Tasarım dosyaları (ön ayarlar ve özel tasarımlar)
+
+Araçlar, uydular ve istasyonlar artık kodda değil, taşınabilir JSON/YAML
+dosyalarında tanımlanır. Fizik kodu dosyayı okur ve hata enjeksiyonu ile
+parametre oturtma aynen çalışır. Her tasarım sınıfı (`DesignParams`,
+`SatDesign`, `StationDesign`) dosyanın adını `preset` alanında taşır.
+
+```bash
+.venv/bin/python -m ui.station_cli --design station_third_radiator --orbits 1
+.venv/bin/python -m ui.station_cli --design yol/benim_istasyonum.yaml
+```
+
+```python
+from config import load_design, list_designs
+from physics.scenario import DesignParams, Scenario
+from physics.station import StationDesign, run_station
+
+p = DesignParams.from_preset("university_rocket")       # adıyla
+s = StationDesign.from_preset("designs/custom/station_third_radiator.yaml")   # yoluyla
+sonuc = Scenario(p.with_(fin_cant_deg=0.5), t_end=40).run()
+```
+
+Eski kullanım değişmedi: `DesignParams()`, `SatDesign()`, `StationDesign()`
+yerleşik ön ayarlara eşittir. `FINS`, `ARRAYS`, `PORTS`, `XT` gibi sabitler de
+çalışır. Üç eski tasarım dosyadan bit düzeyinde aynı kütle özelliklerini ve
+uçuşu verir (testlerde sabitlenmiştir).
+
+**Ön ayarlar** (`designs/presets/`):
+
+| ad | tür | not |
+|---|---|---|
+| `sounding_rocket` | roket | 2,9 t, 60 kN, Isp 250 s, RCS sönümleyici (varsayılan) |
+| `high_school_rocket` | roket | 3,2 kg, 150 N I sınıfı motor, kontrolsüz; tepe ≈ 1,2 km |
+| `university_rocket` | roket | 24 kg, 2 kN M sınıfı motor, kontrolsüz; tepe ≈ 4,9 km |
+| `crewed_hop` | roket | 2,1 t, 2 yolcu, 55 kN; tepe ≈ 7,8 km, sürüklenme + ana paraşüt, 6,9 m/s iniş |
+| `hst_satellite` | uydu | HST benzeri gözlemevi (≈ 10 t) |
+| `space_station` | istasyon | ≈ 120 t, 4 panel kanadı, 2 radyatör, 3 kenetlenme portu |
+
+Lise ve üniversite roketleri temsili değerlerdir (yarışma sınıfı). Kendi
+ölçülerinizle güncelleyin.
+
+**Şema** (`mergen.design/1`, SI birimleri):
+- **Üst düzey:** `schema`, `kind` (rocket/satellite/station), `name`, `label`,
+  `description`, `extends`, `params` (tasarım parametreleri; bilinmeyen ad
+  hatadır), `ui_ranges` (`[min, max, adım]`), `components`.
+- **Bileşen:**
+  - zorunlu: `name`, `mass`, `position` (yerel koordinat, m), `inertia`;
+  - `inertia` biçimleri: `{shape: cylinder, radius, length}`, `box`, `sphere`,
+    `point` veya `{tensor: 3×3}`;
+  - isteğe bağlı: `type`, `joint_strength` (kopma eşiği, N; yoksa kaynaklı).
+- **Türe özgü alanlar:**
+  - roket: `engine {thrust, isp, nozzle, direction}`, `aero {ref_area, cd, cp}`,
+    `geometry {nose_x, length}`, kanatçıkta `fin {normal, chord, span,
+    cn_alpha, cant_sign}`;
+  - uydu: `sun_area`, `reflectivity`;
+  - istasyon: `drag_area`, `ports`, `thruster {x}`.
+- **Parametre bağı:** bir sayı yerine parametre adı yazılabilir
+  (`joint_strength: fin_strength` veya `{param: array_area, scale: 0.6366}`).
+  Böylece değer hata enjeksiyonunu ve oturtmayı izler.
+
+**Özel tasarım:** bir ön ayardan başlayıp yalnızca farkı yazın:
+
+```yaml
+schema: mergen.design/1
+name: benim_istasyonum
+extends: space_station
+params: {radiator_area: 45.0}
+components:
+  - name: radiator_z            # yeni ad → eklenir
+    type: radiator
+    mass: 800.0
+    position: [-5.43, 0.0, -5.5]
+    inertia: {shape: box, size: [0.2, 12.0, 4.0]}
+    joint_strength: radiator_joint_strength
+    drag_area: 8.0
+  - name: truss                 # var olan ad → yazılan alanlar değişir
+    mass: 30500.0
+  - name: radiator_s            # remove: true → çıkarılır
+    remove: true
+```
+
+Dosyayı `designs/custom/` içine koyun (ya da `MERGEN_DESIGN_PATH` ile başka
+klasörler ekleyin). Arayüzde "Design" listesinde görünür. "load JSON/YAML
+file…" ile tarayıcıdan da yüklenebilir; yüklenen tasarım yalnızca bellekte
+tutulur ve dosya yoluna `extends` veremez. Özel tasarım bir ön ayarın adını
+kullanamaz.
+
+**Doğrulama** yükleme anında yapılır. Tüm sorunlar tek seferde, yol bilgisiyle
+listelenir:
+- zorunlu alanlar;
+- pozitif fiziksel değerler (kütle, itki, Isp, alanlar, dayanım);
+- 0–1 aralığındaki oranlar;
+- NaN/sonsuz sayılar;
+- 3 elemanlı vektörler ve fiziksel atalet tensörü (simetrik, pozitif yarı
+  tanımlı, üçgen eşitsizliği);
+- yinelenen adlar, türe uygun bileşen tipleri, roket için tek `core` ve en az
+  bir yakıt, istasyon için panel/radyatör/yakıt;
+- yazım hatalarında "did you mean …?" önerisi.
+
+Örnek:
+
+```
+benim.yaml: invalid design (2 problems)
+  - params.radiator_aera: unknown design parameter for a station — did you mean radiator_area, …?
+  - components[1] (lab).mass: must be finite (got nan)
+```
+
+Ayrıştırma yalnızca standart kütüphaneyle yapılır (json + YAML alt kümesi);
+1 MiB üstü dosyalar reddedilir. YAML alt kümesi şunları destekler:
+- girintili eşlemler ve listeler;
+- satır içi `[..]` / `{..}`;
+- tırnaklı ve düz metin;
+- sayılar ve yorumlar.
+
+Çapa, etiket ve çok satırlı metin desteklenmez; bunlar için satır numaralı
+hata verilir.
+
+## Mürettebatlı roketler (yolcu, G yükü, yakınlık)
+
+Bir roket tasarımına `crew` bölümü eklenince yolcular gövdeye birer parça olarak
+eklenir. Toplam kütle m, kütle merkezi r_cm ve atalet tensörü I paralel eksen
+teoremiyle güncellenir. Her yolcu varsayılan olarak 0,5 × 0,45 × 0,9 m'lik
+oturan insan kutusudur.
+
+```yaml
+crew:
+  crew_mode: crewed              # uncrewed → yolcular tamamen yok sayılır
+  impact_injury_mps: 9.0         # iniş / çarpışma hızı eşikleri
+  impact_fatal_mps: 15.0
+  passengers:
+    - {name: commander, mass_kg: 85, pos_m: [3.0, 0.25, 0.0], g_tol_max: 15, g_dose_limit: 150}
+recovery:
+  stages:
+    - {name: drogue, cd_area_m2: 15, deploy: apogee, inflation_s: 1.5}
+    - {name: main, cd_area_m2: 700, deploy: {altitude_m: 1500}, inflation_s: 6}
+mission:
+  dt: 0.05
+  hazards:
+    - {name: tethered_aerostat, center_enu: [700, 10, 1830], radius_m: 40, near_miss_m: 150}
+```
+
+Yolcu alanları: `g_injury` ve `dose_injury` (varsayılan: ölümcül eşiğin %70'i),
+`g_pulse_max` (darbe atımı, varsayılan 40 g) ve `inertia`.
+
+**Her RK4 adımında ek sağ taraf hesabı yapılmaz.** Adımın kendi sonucu
+kullanılır ve izleyicinin maliyeti adım başına yaklaşık %19'dur.
+
+- **Hissedilen yük** (koltuk ivmeölçeri):
+  - formül: `a = Cᵀ(Δv/Δt − ḡ) + ω̇×ρ + ω×(ω×ρ)`, `ρ = r_koltuk − r_cm`;
+  - büyüklük `n_G = |a|/g₀`, eksenel `n_x` (+ göğüsten sırta), yanal `n_⊥`;
+  - adım ortalaması kullanılır.
+- **Doz:** `D = ∫ max(0, n_G − 1) dt` (g·s).
+- **Eşik geçişleri:** sınır aşılınca yaralanma, ardından ölüm kaydedilir. Kayıtta
+  adım içine enterpolasyonla bulunan tam an ve neden (`g_peak`, `g_dose`)
+  bulunur.
+- **Darbe atımı:** çarpma itkisi adımlar arasında uygulanır. Koltuğun hız
+  değişimi `Δv + Δω×ρ` temas süresine bölünür (`impact_pulse`).
+- **Yakınlık:** engeller rampa ENU çerçevesinde küre olarak tanımlanır; sabit
+  hızla hareket edebilirler. İki adım arasındaki doğru parçasına en yakın mesafe
+  tam olarak hesaplandığı için hızlı bir geçiş kaçırılmaz.
+  - `near_miss` < `near_miss_m`;
+  - kürenin içine girilirse `collision`: uçuş durur ve çarpışma hızı mürettebat
+    eşikleriyle karşılaştırılır.
+- **Yer:** iniş hızı ≤ 9 m/s ise iniş, ≤ 15 m/s ise sert iniş (yaralanma),
+  üstü kaza sayılır. Uçuş temas anında durur.
+- **Paraşüt:** C_D·A hava hızına karşı CM'den uygulanır ve açılma süresince
+  doğrusal artar; açılma şoku buradan gelir. Bir sonraki kademe öncekinin yerini
+  alır. Açılma tepe noktasında ya da tepe noktasından sonra verilen irtifada
+  olur.
+- **Tasarım parametreleri:**
+  - `crew_mass_kg`: kişi başı ek kütle;
+  - `chute_area_scale`, `chute_inflation_scale`: paraşüt alanı ve açılma süresi
+    çarpanları.
+  - Bunlar yalnızca mürettebatlı ya da paraşütlü tasarımlarda kaydırıcı olarak
+    görünür.
+
+**Mürettebat teşhisi** (`diagnostics/crew.py`, `diagnose()` raporuna otomatik
+eklenir):
+1. **Bulgu:** en ağır ve en erken kayıt alınır (ölüm > yaralanma > çarpışma >
+   yakın geçiş).
+2. **Mekanizma:** tepe anındaki yük denklem terimlerine ayrılır: itki,
+   aerodinamik, paraşüt, dönme. Örnek: "11,1 g = paraşüt +11,1 g; ana paraşüt
+   1500 m'de 51 m/s ile açıldı".
+3. **Kök neden:** uçuş, şüphelilerden biri olmadan yeniden simüle edilir:
+   - her enjekte edilmiş olay kaldırılır;
+   - tasarım dosyasından farklı olan her parametre nominale döndürülür.
+   Sonucu hafifleten şüpheli nedendir. Böylece zincirleme durumlar ayrılır;
+   örneğin itki sapması → yörünge kaybı → paraşütün yüksek hızda açılması →
+   43 g. Bu durumda neden itki sapmasıdır, kanatçık açısı değildir.
+4. **Tasarım sınırı:** hiçbir şüpheli açıklamıyorsa nominal tasarım sınırı
+   aşıyordur. Yöneten parametrede (itki, açılma süresi, paraşüt alanı, eğim
+   tekmesi) ≤ 6 koşuluk ikiye bölme ile gereken değer önerilir. Sert inişte
+   gereken C_D·A ayrıca `√(2mg/ρC_DA)` ile hesaplanır.
+
+```
+CREW FATAL (passenger): felt G-load above the tolerance at t=169.01s (13.1 g vs limit 12 g, mostly axial).
+ROOT CAUSE: design parameter 'Parachute inflation time scale' = 0.05 (nominal 1): resetting it makes the flight safe (margin -9% → +235%).
+```
+
+Arayüzde mürettebatlı tasarım seçilince üst çubukta canlı "crew g · g·s" göstergesi
+çıkar. Olay günlüğünde paraşüt, yakın geçiş, çarpışma, iniş ve mürettebat
+kayıtları görünür; teşhis panelinde mürettebat bölümü yer alır.
+
+Mevcut roketler mürettebatsız kalır: izleyici takılmaz ve sonuçları bit düzeyinde
+aynıdır.
+
+## Dış ortam: hava ve uzay havası
+
+`physics/environment.py` kapalı formlu, ızgarasız modellerden oluşur. RK4'ün her
+aşamasında çağrılabilecek kadar ucuz ve sürekli olduğundan integratörün
+mertebesi korunur. Fırtınada adım başına ek maliyet yaklaşık %12'dir.
+
+**Hava (`Weather`)**, yerel Doğu/Kuzey/Yukarı çerçevesinde; yönler meteorolojik
+"geldiği yön" olarak verilir:
+- **Ortalama rüzgâr:** sınır tabakasında üs yasası `U(h) = U₁₀ (h/10)^α`, üstünde
+  sabit.
+- **Jet akımı:** Gauss biçimli, `U_j exp(−((h−h_j)/w)²)`.
+- **Kesme katmanları:** `ΔU · ½(1 + tanh(2(h−h_k)/δ))`.
+- **Ayrık hamleler:** yükseklikte `1−cos` biçimli.
+- **Türbülans:** von Kármán spektrumlu altı sinüs; yükseklikte donmuş
+  (Taylor), RMS = σ, düşey bileşen 0,6σ.
+- **Atmosfer:** ISA + ΔT, basınç × `pressure_scale`, yoğunluk × `density_scale`.
+- **Bulut ve yağmur:**
+  - yağmur suyu Marshall–Palmer ile `W = 0,072 R^0,88` g/m³;
+  - araç damlaların momentumunu süpürür: `F = −W A |v| v`;
+  - ıslak yüzey sürüklemesi `ΔC_D = k R`.
+- **Buzlanma:** aşırı soğumuş su (233 K < T < 273 K) ön yüzeylerde
+  `ṁ = E W |v| A` ile birikir:
+  - burun ve kanatçık hücum kenarına `ice_*` parçaları eklenir, böylece kütle,
+    CM ve atalet paralel eksen teoremiyle güncellenir;
+  - damla momentumu esnek olmayan çarpışma olarak aktarılır (Δv, Δω);
+  - kanatçık taşıma eğimi buz kalınlığıyla en fazla %40 düşer.
+- **Aerodinamik aşırı yük:** her adımda kanatçık normal kuvveti bağlantı
+  dayanımıyla karşılaştırılır. Hamle kanatçığı koparırsa çarpma kırılmasındaki
+  gibi parça ayrılır.
+- **Fırlatma rayı:** hava sakin değilse ilk `geometry.rail_m` metrede dönme ve
+  yanal hareket yoktur. Raydan çıkış hızı ve hücum açısı kaydedilir; statik
+  kararlı roket rüzgâra döner (weathercocking). Sakin havada eski serbest
+  fırlatma modeli korunur ve sonuçlar bit düzeyinde aynıdır.
+- **Mürettebat:** hissedilen G, Δv/Δt'den hesaplandığı için rüzgâr, hamle ve
+  paraşüt yükleri otomatik olarak doza girer. Paraşütle inişte rüzgâr
+  sürüklenmesi temas hızına eklenir.
+
+Ön ayarlar (`designs/weather/`): `calm`, `moderate_crosswind`, `crosswind`,
+`wind_shear`, `storm_gusts`, `icing`, `hot_day`, `cold_dense_day`.
+
+**Uzay havası (`SpaceWeather`)**:
+- **Ekzosfer sıcaklığı:** `T∞ = 379 + 3,24 F10.7 + 1,3 Ap`.
+- **Yoğunluk:** 120 km üstünde ölçek yüksekliği T∞ ile orantılıdır, bu yüzden
+  `ρ/ρ_ref = exp((h − 120 km)(1/H_ref − 1/H))`.
+- **Diğer girdiler:** güneş akısı (TSI ve Güneş uzaklığı), albedo, Dünya IR,
+  panel bozulması (parçacık olayı).
+- **Uydu** (`run_verification(..., space_weather=...)`): ısıl ağ, güç ve yeni
+  "orbit decay rate" kontrolü (sürüklemeden `ȧ = −ρ√(μa) C_D A/m`).
+- **İstasyon** (`run_station(..., space_weather=...)`, CLI
+  `--space-weather`): yoğunluk ve akı ölçekleri.
+
+Ön ayarlar: `quiet`, `solar_max`, `geomagnetic_storm`, `solar_particle_event`.
+
+**Seçim:** öncelik sırası senaryo, ardından tasarım dosyası, en son sakin
+havadır.
+
+```python
+Scenario.for_design(DesignParams.from_preset("crewed_hop"), weather="storm_gusts")
+run_verification(space_weather="geomagnetic_storm")
+```
+
+```yaml
+environment:                        # tasarım dosyası (her tür)
+  weather: crosswind                # ad, dosya yolu ya da satır içi eşlem
+  weather_limits: {max_wind_mps: 15, max_gust_mps: 8, icing: false}
+  space_weather_limits: {max_density_scale: 4, max_ap: 150}
+```
+
+### Kendi havanızı tanımlama
+
+Üç yol vardır:
+
+1. **Arayüzden.** Weather (istasyonda Space wx) listesinden bir hava seçin ve
+   **customize…** düğmesine tıklayın. Rüzgâr, jet ve kesme, hamleler,
+   atmosfer, bulut, yağmur ve buzlanma (uzay havasında F10.7, Ap, Güneş
+   uzaklığı, albedo, panel bozulması) için kaydırıcılar açılır. Üstteki satır
+   değişikliğin etkisini hemen gösterir: birkaç yükseklikteki ortalama rüzgâr
+   ya da istasyon yüksekliğindeki sürükleme yoğunluğu çarpanı. Yalnızca
+   değiştirdiğiniz alanlar `{"extends": <seçili hava>, ...}` olarak koşuya
+   gönderilir. **save as file…** bunu bir JSON dosyası olarak indirir,
+   **load file…** bir JSON/YAML hava dosyasını yükler (sunucu doğrular).
+2. **Dosyayla.** `designs/weather/custom/_template.yaml` dosyasını kopyalayın.
+   Bütün anahtarlar açıklamalarıyla oradadır. `extends` ile bir ön ayarı temel
+   alıp yalnızca değişen anahtarları yazın; listeler (kesme katmanları,
+   hamleler) bütünüyle değiştirilir. Dosya listede ★ ile görünür.
+3. **Koddan ya da tasarım dosyasından:**
+   `weather={"extends": "storm_gusts", "surface_wind_mps": 20}` veya
+   `environment: {weather: {extends: crosswind, surface_wind_mps: 9}}`.
+
+Örnek özel havalar (`designs/weather/custom/`):
+
+| Dosya | Ne sınar |
+|---|---|
+| `sea_breeze_afternoon` | sıradan sahil öğleden sonrası; zarf içinde, sağlamlık kontrolü |
+| `gust_front_downburst` | fırtına çıkış akımı: 200 m'de 35 m/s hamle, şiddetli yağmur |
+| `freezing_drizzle` | alçak stratus, aşırı soğumuş çisenti; kalkıştan hemen sonra buzlanma |
+| `desert_dust_wind` | yüksek çöl: ISA +30 K, %86 basınç (ince hava), derin türbülans |
+| `winter_jet_core` | 10 km'de 90 m/s jet, tırmanışta iki keskin kesme katmanı |
+| `carrington_class_storm` | uzay havası: Ap 400, F10.7 300; yoğunluk ×20, panel hasarı |
+| `solar_minimum_aphelion` | uzay havası: Güneş minimumu, Temmuz; az sürükleme, %3 az ışık |
+
+Hava dosyaları da tasarım dosyaları gibi doğrulanır. `extends` zinciri birleştirildikten sonra kontrol edilir; döngü olursa raporlanır. Aralık dışı, NaN,
+bilinmeyen anahtar ("did you mean …?"), bulutsuz sıvı su ve ters bulut
+katmanı satır yoluyla raporlanır.
+
+**Teşhis: dış hava şiddeti mi, tasarım marjı mı?** (`diagnostics/weather.py`)
+1. Aynı senaryo aynı olaylar, parametreler ve rayla sakin havada (uzayda
+   referans ortamda) yeniden koşulur. Kaybolan etkiler havadan kaynaklıdır:
+   tepe noktası kaybı, kopan kanatçık, mürettebat durumu, iniş hızı, buz.
+2. Karşılaşılan hava tasarımın zarfıyla (`weather_limits`) karşılaştırılır:
+   - zarf dışıysa → **dış hava şiddeti** (tasarım hatası değil; fırlatma
+     kriteri önerilir);
+   - zarf içindeyse → **tasarım marjı** (örnek: "rayın çıkışında 25° hücum
+     açısı: rüzgâr ağırlıklandırması, daha uzun ray ya da aktif yönelim
+     kontrolü gerekli").
+3. Mürettebat teşhisinde hava da bir şüphelidir. Örnek: orta yan rüzgârda
+   mürettebatlı roket rüzgâra döner, sürüklenme paraşütü 362 m/s'de açılır ve
+   mürettebat ölür. Bu zarf içinde olduğu için tasarım marjı sorunudur.
+4. Uydu ve istasyonda ortam alanları nominalden farklıysa referans ortamla
+   yeniden koşulur ve aynı zarf kararı verilir. Örnek: fırtınada HST benzeri
+   uydunun yörünge bozunumu 17 → 193 m/gün olur; yoğunluk ×11,4 > zarf ×3,
+   yani dış uzay havası.
 
 ## Tasarım hatası teşhisi nasıl çalışır?
 
@@ -134,6 +503,86 @@ print(classify_mission(None, diagnose_verification(nominal, gercek)).text())
 # → kopan +y güneş paneli (olay) + 'Bench heater capacity' −90 W (ısıl tasarım)
 ```
 
+## Uzay istasyonu simülasyonu
+
+Yörünge (iki cisim + J2 + irtifaya bağlı yoğunlukla sürükleme + yörünge yükseltme),
+6 serbestlik dereceli yönelim (CMG/tekerlek kontrolü ve momentum doyumu), olaylar
+ve güç/ısıl denge tek bir durum vektöründe RK4 ile birlikte entegre edilir.
+Tek yörünge (~92 dk, dt = 2 s) düşük donanımda yaklaşık 1 sn sürer.
+
+- **Yönelim:** gövde `I ω̇ = τ_gg + τ_aero + τ_itki + u − ω × (I ω + h)`, `ḣ = −u`.
+  Toplam açısal momentum `I ω + h` yalnızca dış torklarla değişir (testte doğrulanır).
+  Kontrolcü *nominal* atalete göre tasarlanır; `|u| ≤ τ_max`, `|h| ≤ h_max`
+  (son %10'da yumuşak doyum). Doyumdan sonra yönelim kaybedilir.
+- **Kopma:** kalan gövde ω'yı korur; `r' = r + C Δr_cm`, `v' = v + C (ω × Δr_cm)`.
+  İsteğe bağlı ayrılma itkisi etkin kütleyle tam olarak `Δv_sep` verir.
+- **Kenetlenme:** tam plastik çarpışma. Doğrusal ve açısal momentum korunur,
+  `ω' = I'⁻¹ H`; port yükü, yutulan enerji ve port aşırı yükü raporlanır.
+- **Çarpma:** itki `resolve_impact` ile hesaplanır. Bağlantı yükü
+  `(π/2)|J|/τ_s` (esnek eklentinin ilk mod yarım periyodu). Kırılırsa parça kopar;
+  kırılmazsa panelden/radyatörden bir dizi (1/80) kaybedilir.
+- **Doğrulanan değerler:** bir yörüngede sürükleme bozunumu analitik hıza göre %4 içinde;
+  yörünge yükseltmede Δa, roket denklemine göre %3 içinde; tutulma oranı analitik
+  değere 0,01 içinde; kopma ve kenetlenmede momentum makine hassasiyetinde korunur.
+
+```python
+from physics.station import StationDesign, run_station, Impact, Reboost, Dock, Detach
+
+sonuc = run_station(StationDesign(), t_end=11200.0, events=[
+    Impact(600.0, "array_p2", mass=0.005, speed=10e3),   # MMOD: bir dizi kaybı
+    Reboost(1500.0, 900.0),                              # 600 N, 15 dk
+    Dock(3000.0, mass=7000.0, port="fwd"),
+    Detach(4000.0, "radiator_s"),
+])
+tel = sonuc.telemetry()   # irtifa, yönelim hatası, CMG doluluğu, SOC, sıcaklıklar, güç
+```
+
+## İstasyon tasarım hatası teşhisi
+
+`diagnose_station(nominal, gercek)` irtifa kaybının, yönelim/işaretleme kaybının,
+güç açığının veya ısıl limit ihlalinin nedenini bulur:
+
+1. **Artıklar:** LVLH konum sapması (radyal/yörünge boyunca/yanal), kütle, yönelim
+   hatası, CMG momentumu, SOC, karşılanamayan enerji ve 3 sıcaklık; her biri
+   algılama eşiğine bölünür.
+2. **Belirtiler:** minimum irtifa, yönelim hatası, CMG doluluğu, deşarj derinliği,
+   karşılanamayan yük, kabin/radyatör/kabuk sıcaklık limitleri.
+3. **Olaylar:** nominal çalıştırmada olmayan olaylar, nominal tasarım üzerinde yeniden
+   çalıştırılır; açıklanan pay olaya atanır (çarpma, kopma, kenetlenme).
+4. **Denklem terimi:** gerçek ve nominal model *aynı* gerçek durumda değerlendirilir.
+   Değişen terim (sürükleme, aerodinamik tork, itki kuvveti/torku, yakıt debisi,
+   kontrol yasası, CMG doyumu, panel gücü, elektrik yükü, radyatör ışınımı, soğutma
+   döngüsü, ısıtıcı) hangi denklemin bozulduğunu söyler ve aday parametreleri seçer.
+5. **Parametre:** kalan artık tek parametreyle oturtulur (`diagnostics/fitting.py`):
+   - çift yönlü sonda;
+   - kapasite türü parametrelerde (CMG) log tarama ve telemetriden tohum
+     (doyum platosu = kapasite);
+   - sınırlı sekant/Gauss–Newton.
+
+   Güç/ısıl parametreleri kayıtlı yörünge üzerinde yeniden oynatılır (yörünge ve
+   yönelime geri besleme yoktur, ~30× hızlı). Yönelim kaybından sonra hareket kaotik
+   olduğundan, oturtma CMG doyumundan / 0,2° hatadan önceki pencerede yapılır.
+
+Sonuç alanları:
+- `station <alt sistem> design`
+- `environment` (yoğunluk, β açısı)
+- `within tolerance` (≤3σ)
+- `station design margin`: tolerans içinde olduğu hâlde belirtiye yol açıyorsa
+  (ör. 1 cm itki hattı kayması CMG'leri doyuruyor)
+- `orbital event`, `orbital event + …`
+- `ambiguous`: ör. C_d ve yoğunluk denklemlere yalnızca çarpım olarak girer; ikisi de
+  z değerleriyle birlikte raporlanır
+
+```python
+from physics.station import StationDesign, run_station, Reboost
+from diagnostics import diagnose_station
+
+nominal = run_station(events=[Reboost(600.0, 900.0)])
+gercek = run_station(StationDesign(thruster_offset_z=0.1), events=[Reboost(600.0, 900.0)])
+print(diagnose_station(nominal, gercek).text())
+# → propulsion design fault: 'Thrust-line offset from CM' +0.1 m (15σ); equation: thrust torque
+```
+
 ## Arayüz
 
 - **Tasarım parametreleri:** itki, Isp, kanatçık eğim hatası, yanal ağırlık
@@ -148,6 +597,32 @@ print(classify_mission(None, diagnose_verification(nominal, gercek)).text())
 - **Düşük güç modu:** daha seyrek telemetri (4 Hz), 1× piksel yoğunluğu,
   10 fps çizim. Hesaplama tek iş parçacığında çalışır; GPU yoksa otomatik CPU.
 
+### İstasyon sayfası (`/station`)
+
+- **Çalıştırma:** 0,25–4 yörünge, hız 60× / 300× / 1000× / en hızlı. Fizik
+  sunucuda arka planda (RK4, dt = 2 s) koşar; tarayıcı her 20 s'lik (düşük güç
+  modunda 60 s) simülasyon karesini yalnızca çizer. Çizim hızı fizik adımından
+  bağımsızdır.
+- **Zamanlanmış olaylar:** reboost, kenetlenme (port: fwd/aft/nadir),
+  ayrılma, MMOD, enkaz çarpması, parça kopması. Reboost/kenetlenme/ayrılma
+  *planlı* işlemlerdir; nominal referans da bunları uçar. Çarpma ve kopma ise
+  teşhisin açıklaması gereken anomalilerdir.
+- **Canlı tetikleyiciler:** "MMOD now / Debris now / Detach now / Reboost 5 min"
+  bir sonraki adım sınırında uygulanır ve teşhiste olay olarak sayılır.
+- **Tasarım parametreleri:** alt sisteme göre gruplanmış 16 parametre
+  (aero, itki, ADCS, güç, ısıl, çevre).
+- **Görseller:**
+  - üstten istasyon görünümü (sapmaya göre döner; hasarlı panel şeridi,
+    kopan parça ve ayrılan araç animasyonu, ziyaretçi araçlar, reboost alevi,
+    ×100 büyütülmüş ağırlık merkezi kayması);
+  - yunuslama yan görünümü ve CMG momentum çubukları (%90 limit işaretli);
+  - sürüklenerek döndürülen ECI yörünge görünümü (Güneş yönü, gölge
+    bölümleri) veya yer izi;
+  - irtifa, LVLH sapması, yönelim (hata/yuvarlanma/yunuslama/sapma), CMG
+    doluluğu, güç + SOC ve sıcaklık grafikleri (limit çizgileriyle);
+  - olay günlüğü ve limit tablosu, denklem terimleri ve parametre uyumunu
+    gösteren kök neden raporu.
+
 ## Modelleme notları / mevcut sınırlar
 
 - Referans araç tek kademeli bir sonda roketidir (2,9 t, 60 kN, Isp 250 s);
@@ -161,6 +636,19 @@ print(classify_mission(None, diagnose_verification(nominal, gercek)).text())
   Euler denklemlerinin analitik doğrulaması, ±3σ dağılım tablosu. Türbülans,
   rüzgâr kesmesi ve aerodinamik ısınma kapsam dışında bırakıldı.
 - Çarpmadan sonra çarpan cismin kütlesi araca eklenmez.
+- Hava: rüzgâr yalnızca yüksekliğe bağlıdır (yatay değişim, cephe ve mikro
+  patlama yok). Türbülans yükseklikte donmuş bir alandır. Rüzgâr ağırlıklandırması
+  ve itki vektörü kontrolü yok, bu yüzden pasif kararlı roketler rüzgâra güçlü
+  döner. Buz yalnızca burun ve kanatçık hücum kenarında birikir, süblimleşmez.
+  Uzay havası tek bir ekzosfer sıcaklığı ölçeklemesidir (NRLMSISE yerine).
+- Mürettebat: G toleransı tek bir büyüklük eşiğidir. Yöne bağlı (göğüs-sırt ve
+  baş-ayak) tolerans eğrileri ve süre-büyüklük (Eiband) diyagramı yerine basit
+  doz ölçüsü kullanılır. Paraşüt kuvveti CM'den geçer (askı momenti yok).
+  Kapsül ayrılmaz; tüm araç paraşütle iner. Rüzgâr yoktur.
+- İstasyon: momentum boşaltma (RCS ile desatürasyon) ve tork denge yönelimi (TEA)
+  henüz yok, bu yüzden CMG doyumu yönelim kaybıyla sonuçlanır. Güneş yönü simülasyon
+  boyunca sabittir. Sürükleme alanları LVLH tutuşuna göre sabittir (paneller
+  ortalama izdüşümle alınır).
 - Uydu ısıl modeli düğüm sayısı düşük (4) bir yaklaşımdır; görüş faktörleri sabit,
   Güneş yönü test süresince ataletsel olarak sabit, panel sıcaklığı ve verim
   bağımlılığı ihmal edilmiştir. Tekerlek titreşimi yalnızca katı cisim kapalı çevrim

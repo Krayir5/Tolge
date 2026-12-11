@@ -14,8 +14,8 @@ ETA_CHARGE = 0.90
 ETA_DISCHARGE = 0.95
 
 
-def array_power(illum, area, eff, cos_inc):
-    return SOLAR_FLUX * area * eff * cos_inc * illum
+def array_power(illum, area, eff, cos_inc, flux: float = SOLAR_FLUX):
+    return flux * area * eff * cos_inc * illum
 
 
 def battery_rates(E, E_cap, p_gen, p_load):

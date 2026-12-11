@@ -23,7 +23,7 @@ from physics.vehicle import M
 
 from .residuals import compute_residuals
 
-TRANS_TERMS = ("gravity", "aero", "thrust")
+TRANS_TERMS = ("gravity", "aero", "thrust", "weather")       # weather: rain momentum / roughness drag
 ROT_TERMS = ("aero", "thrust", "control", "gyroscopic")
 AXES = ("roll", "pitch", "yaw")
 

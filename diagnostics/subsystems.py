@@ -18,8 +18,6 @@ normalised by a detection threshold. Then:
 """
 from __future__ import annotations
 
-import math
-import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -27,6 +25,8 @@ import numpy as np
 from physics.satellite.campaign import rerun
 from physics.satellite.model import SAT_PARAM_BOUNDS, SAT_PARAM_INVERSE, SAT_PARAM_SPECS
 from physics.satellite.thermal import despace, truss_tilt
+
+from .fitting import Candidate, fit_parameters, strip_internal
 
 # channel -> (group, unit, threshold)
 SAT_CHANNELS = {
@@ -86,100 +86,15 @@ def deviating_groups(res: dict) -> list:
 
 
 def _regress(base, r, candidates, budget_s, refine_top=6, max_iter=10):
-    t0 = time.perf_counter()
-    rr = float(r @ r)
-    over = lambda: time.perf_counter() - t0 > budget_s
+    cands = [Candidate(name, *SAT_PARAM_SPECS[name][:5], nominal=getattr(base.design, name),
+                       lo=SAT_PARAM_BOUNDS[name][0], hi=SAT_PARAM_BOUNDS[name][1],
+                       inverse=name in SAT_PARAM_INVERSE, scan=name in SAT_PARAM_INVERSE) for name in candidates]
 
-    def response(name, delta):
-        lo, hi = SAT_PARAM_BOUNDS[name]
-        val = min(max(getattr(base.design, name) + delta, lo), hi)
-        g = stack(residuals(base, rerun(base, base.design.with_(**{name: val}))))
-        return val - getattr(base.design, name), g
+    def response(c, value):
+        return stack(residuals(base, rerun(base, base.design.with_(**{c.name: value}))))
 
-    def r2_of(g):
-        e = r - g
-        return 1 - float(e @ e) / rr
-
-    ranking, skipped = [], []
-    for name in candidates:
-        if over():
-            skipped.append(name)
-            continue
-        label, sub, unit, step, tol3 = SAT_PARAM_SPECS[name]
-        h = max(step, tol3)
-        best = None
-        for sgn in (1.0, -1.0):
-            for grow in (1.0, 4.0, 16.0):             # widen past dead bands (thermostat, saturation)
-                d, g = response(name, sgn * h * grow)
-                if d == 0.0 or float(np.max(np.abs(g))) > 0.5:
-                    break
-            if d == 0.0:
-                continue
-            gg = float(g @ g)
-            a = float(g @ r) / gg if gg > 0 else 0.0
-            if a <= 0:
-                continue
-            fit = {"delta": a * d, "r2": 1 - float((r - a * g) @ (r - a * g)) / rr, "pts": [(0.0, 0 * g), (d, g)]}
-            if best is None or fit["r2"] > best["r2"]:
-                best = fit
-        if best is None:
-            continue
-        ranking.append({"param": name, "label": label, "subsystem": sub, "unit": unit,
-                        "estimated_delta": best["delta"], "nominal": getattr(base.design, name),
-                        "r2": best["r2"], "sigma": tol3 / 3.0, "refined": False, "_pts": best["pts"]})
-    ranking.sort(key=lambda d: -d["r2"])
-
-    # Linear R² only measures the SHAPE of the response; magnitudes of large faults
-    # are nonlinear, so the best candidates are re-simulated and only simulated
-    # (bound-clipped) points may define the estimate.
-    for b in ranking[:refine_top]:
-        if b["r2"] < 0.1 or over() or any(c.get("refined") and c["r2"] > 0.999 for c in ranking):
-            break
-        pts = b["_pts"]
-        x = b["estimated_delta"]
-        p0 = b["nominal"]
-        inv = b["param"] in SAT_PARAM_INVERSE
-        to_u = (lambda dx: 1.0 / (p0 + dx)) if inv else (lambda dx: dx)
-        from_u = (lambda u: 1.0 / u - p0 if u > 0 else SAT_PARAM_BOUNDS[b["param"]][1] - p0) if inv else (lambda u: u)
-        best_x, best_r2 = None, -math.inf
-        last_du = 0.0
-        for _ in range(max_iter):
-            if over():
-                break
-            x, g = response(b["param"], x)
-            r2 = r2_of(g)
-            pts.append((x, g))
-            if r2 > best_r2:
-                best_x, best_r2 = x, r2
-            if best_r2 > 0.9999:
-                break
-            if r2 < best_r2:                                # overshoot: bisect toward the best point
-                u_new = 0.5 * (to_u(x) + to_u(best_x))
-            else:
-                (xa, ga), (xb, gb) = pts[-2], pts[-1]       # Gauss–Newton with a secant Jacobian in u
-                ua, ub = to_u(xa), to_u(xb)
-                if ua == ub:
-                    break
-                J = (gb - ga) / (ub - ua)
-                jj = float(J @ J)
-                if jj == 0:
-                    break
-                du = float(J @ (r - g)) / jj
-                if last_du and du * last_du > 0 and abs(du) < 2 * abs(last_du):
-                    du = 2 * last_du * (1 if du * last_du > 0 else -1) * math.copysign(1, du) * math.copysign(1, last_du)
-                u_new = ub + du
-            last_du = u_new - to_u(x)
-            x_new = from_u(u_new)
-            if abs(x_new - x) <= 1e-4 * max(abs(x), b["sigma"]):
-                break
-            x = x_new
-        if best_x is not None:
-            b.update(estimated_delta=best_x, r2=best_r2, refined=True)
-    ranking.sort(key=lambda d: -d["r2"])
-    for b in ranking:
-        b.pop("_pts", None)
-        b["z"] = b["estimated_delta"] / b["sigma"] if b["sigma"] > 0 else math.inf
-    return ranking, skipped, time.perf_counter() - t0
+    ranking, skipped, elapsed = fit_parameters(response, r, cands, budget_s, refine_top, max_iter)
+    return strip_internal(ranking), skipped, elapsed
 
 
 @dataclass
@@ -232,6 +147,27 @@ def diagnose_verification(nominal, actual, *, parametric: bool = True, budget_s:
                                [], None, [], peaks)
 
     recs = []
+    # space weather: the actual run's environment differs from the reference → calm-space counterfactual
+    from .weather import SAT_ENV_FIELDS, space_weather_verdict
+    env_changed = {k: getattr(nominal.design, k) for k in SAT_ENV_FIELDS
+                   if getattr(actual.design, k) != getattr(nominal.design, k)}
+    if env_changed:
+        ref = rerun(actual, design=actual.design.with_(**env_changed))
+        r_ref = stack(residuals(nominal, ref))
+        share = max(0.0, 1.0 - float(r_ref @ r_ref) / float(r @ r)) if float(r @ r) > 0 else 1.0
+        limits = actual.design.design.section("environment").get("space_weather_limits")
+        sw = space_weather_verdict(nominal.design, actual.design, SAT_ENV_FIELDS,
+                                   [c.name for c in actual.failed()], [c.name for c in ref.failed()], share, limits)
+        if sw and sw["kind"] != "tolerated" and (sw["failures_caused"] or share >= EVENT_SHARE):
+            if sw["kind"] == "weather":
+                recs.append("Operational: plan reboost / power margins for the forecast space weather; "
+                            "the design is not at fault.")
+            else:
+                recs.append("Design margin: size the failing subsystem for the declared space-weather envelope "
+                            f"({', '.join(sw['failures_caused']) or 'see residual'}).")
+            cause = {"kind": "environment" if sw["kind"] == "weather" else "margin", "design_parameter": None,
+                     "space_weather": sw, "summary": sw["summary"]}
+            return SubsystemReport(True, sw["domain"], cause, actual.failed(), new_fail, groups, None, [], peaks, recs)
     config_changed = (actual.parts != nominal.parts) or float(np.linalg.norm(actual.initial_rates)) > 0
     event_share, base, r_rem = None, nominal, r
     if config_changed:

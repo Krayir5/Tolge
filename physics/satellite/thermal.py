@@ -41,7 +41,8 @@ class ThermalNode:
 
 
 class ThermalNetwork:
-    def __init__(self, nodes, conductances: dict, heater_gain: float = 200.0):
+    def __init__(self, nodes, conductances: dict, heater_gain: float = 200.0, *, solar_flux: float = SOLAR_FLUX,
+                 albedo: float = ALBEDO, earth_ir: float = EARTH_IR):
         self.nodes = tuple(nodes)
         self.names = [n.name for n in self.nodes]
         n = len(self.nodes)
@@ -60,7 +61,8 @@ class ThermalNetwork:
         self.q_int, self.h_max, self.t_set = arr("q_int"), arr("heater_max"), arr("setpoint")
         self.gain = heater_gain
         self._rad = self.eps * SIGMA_SB * self.a_rad
-        self._ir = self.eps * EARTH_IR * self.f_e * self.a_rad
+        self.solar_flux, self.albedo = solar_flux, albedo         # environment (space weather)
+        self._ir = self.eps * earth_ir * self.f_e * self.a_rad
 
     def index(self, name):
         return self.names.index(name)
@@ -71,8 +73,9 @@ class ThermalNetwork:
     def heat_flow(self, T, illum: float, cos_es: float):
         """Return (net heat into each node [W], heater power [W] per node)."""
         ph = self.heaters(T)
-        q = (self.alpha * SOLAR_FLUX * self.a_sun * illum
-             + self.alpha * ALBEDO * SOLAR_FLUX * self.f_e * self.a_rad * max(cos_es, 0.0)
+        S = self.solar_flux
+        q = (self.alpha * S * self.a_sun * illum
+             + self.alpha * self.albedo * S * self.f_e * self.a_rad * max(cos_es, 0.0)
              + self._ir - self._rad * T**4 - self.L @ T + self.q_int + ph)
         return q, ph
 
@@ -116,7 +119,8 @@ def hst_network(d) -> ThermalNetwork:
              ThermalNode("bench_anti", **bench)]
     g = {("shell_sun", "bench_sun"): d.mli_conductance, ("shell_anti", "bench_anti"): d.mli_conductance,
          ("bench_sun", "bench_anti"): d.bench_conductance, ("shell_sun", "shell_anti"): 5.0}
-    return ThermalNetwork(nodes, g, heater_gain=d.heater_gain)
+    return ThermalNetwork(nodes, g, heater_gain=d.heater_gain, solar_flux=SOLAR_FLUX * d.solar_flux_scale,
+                          albedo=d.albedo, earth_ir=d.earth_ir_wm2)
 
 
 def despace(T_bench_mean, T_ref, cte, length=TRUSS_L):

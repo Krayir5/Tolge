@@ -1,0 +1,7 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "space_weather",
+  "name": "quiet",
+  "label": "Quiet sun (reference)",
+  "description": "F10.7 150, Ap 15, 1 AU."
+}

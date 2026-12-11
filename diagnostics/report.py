@@ -56,15 +56,23 @@ class DiagnosisReport:
     phase_share: dict
     root_cause: dict
     recommendations: list = field(default_factory=list)
+    crew: object = None             # diagnostics.crew.CrewReport for crewed / hazard / recovery designs
+    weather: object = None          # diagnostics.weather.WeatherReport when the weather was not calm
 
     def to_dict(self):
         t = {k: v for k, v in self.terms.items() if k != "series"}
         return {"anomaly": self.anomaly, "onset_t": self.onset_t, "onset_channel": self.onset_channel,
                 "onset_phase": self.onset_phase, "final": self.final, "residuals": self.residual_summary,
                 "events": self.events, "terms": t, "params": self.params, "phase_share": self.phase_share,
-                "root_cause": self.root_cause, "recommendations": self.recommendations, "text": self.text()}
+                "root_cause": self.root_cause, "recommendations": self.recommendations, "text": self.text(),
+                "crew": self.crew.to_dict() if self.crew is not None else None,
+                "weather": self.weather.to_dict() if self.weather is not None else None}
 
     def text(self):
+        parts = [x.text() for x in (self.crew, self.weather) if x is not None]
+        return "\n\n".join(parts + [self._text()])
+
+    def _text(self):
         if not self.anomaly:
             return "NO ANOMALY: all residual channels stayed below detection thresholds."
         f = self.final
@@ -100,7 +108,24 @@ class DiagnosisReport:
 
 
 def diagnose(nominal, actual, scenario=None, *, parametric: bool = True, sample_dt: float = 0.2,
-             param_dt: float = 0.05, budget_s: float = 25.0) -> DiagnosisReport:
+             param_dt: float = 0.05, budget_s: float = 25.0, crew: bool = True) -> DiagnosisReport:
+    """Residual diagnosis of ``actual`` against ``nominal``; for designs with a crew,
+    hazards or recovery stages a crew survival diagnosis is attached (``report.crew``)."""
+    rep = _diagnose(nominal, actual, scenario, parametric=parametric, sample_dt=sample_dt,
+                    param_dt=param_dt, budget_s=budget_s)
+    calm = None
+    if scenario is not None and actual.environment is not None:
+        from .weather import diagnose_weather
+        calm = scenario.calm().run()
+        rep.weather = diagnose_weather(scenario, actual, calm)
+    if crew and scenario is not None and actual.crew is not None:
+        from .crew import diagnose_crew
+        rep.crew = diagnose_crew(scenario, actual, budget_s=budget_s, calm=calm)
+    return rep
+
+
+def _diagnose(nominal, actual, scenario=None, *, parametric: bool = True, sample_dt: float = 0.2,
+              param_dt: float = 0.05, budget_s: float = 25.0) -> DiagnosisReport:
     res = compute_residuals(nominal, actual, sample_dt)
     onset_t, onset_ch = res.onset()
     labels = phase_labels(res.nominal_tel)

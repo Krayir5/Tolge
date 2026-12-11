@@ -1,0 +1,11 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "space_weather",
+  "name": "carrington_class_storm",
+  "label": "Extreme geomagnetic storm (Carrington class)",
+  "description": "Ap at the top of the scale with very high solar flux: thermospheric density rises by more than an order of magnitude; heavy particle damage to the solar arrays.",
+  "extends": "geomagnetic_storm",
+  "f107": 300.0,
+  "ap": 400.0,
+  "array_degradation": 0.08
+}

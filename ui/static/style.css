@@ -70,3 +70,34 @@ canvas { display: block; width: 100%; }
   .views, .bottom { grid-template-columns: 1fr; }
   .charts { grid-template-columns: 1fr 1fr; }
 }
+
+/* mode switch + station page */
+.modes { display: flex; gap: 2px; }
+.modes a { color: #9ca3af; text-decoration: none; padding: 2px 10px; border-radius: 4px; font-size: 12px; }
+.modes a.on { background: #374151; color: #fff; }
+.chip.eclipse b { color: #93c5fd; }
+.chip.alarm { background: #7f1d1d; }
+.chip.alarm b { color: #fecaca; }
+.ev.st { grid-template-columns: 1fr 58px 86px 20px; }
+.group { margin: 10px 0 4px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+#checks { display: grid; grid-template-columns: 1fr auto auto; gap: 1px 10px; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+#checks .bad { color: var(--bad); font-weight: 600; }
+#checks .ok { color: var(--ok); }
+#report .cause.env { border-color: var(--accent); background: #eff6ff; }
+/* crew */
+#log .warn { color: var(--warn); font-weight: 600; }
+#report .cause.bad { border-color: var(--bad); background: #fef2f2; }
+.chip.warn { background: #78350f; }
+.chip.bad { background: #7f1d1d; }
+.chip.bad b { color: #fecaca; }
+
+/* weather editor */
+.wx-status { margin-left: auto; font-size: 11px; color: var(--accent); }
+.wx-panel { border: 1px solid var(--line, #2a3340); border-radius: 6px; padding: 6px 8px; margin: 0 0 8px; }
+.wx-panel summary { cursor: pointer; color: var(--muted); margin: 4px 0; font-size: 12px; }
+.wx-derived { font-size: 11px; margin-bottom: 4px; }
+.wx-row { display: grid; grid-template-columns: 1fr 80px 58px 34px; gap: 4px; align-items: center; font-size: 11px; margin: 2px 0; }
+.wx-row input[type=number] { width: 58px; font-size: 11px; }
+.wx-row input[type=range] { width: 80px; }
+.wx-row.changed .wx-l { color: var(--accent); }
+.wx-u { font-size: 10px; }

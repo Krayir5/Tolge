@@ -89,8 +89,9 @@ def _thermal_power(design: SatDesign, assembly, n_orbits, dt, window, guard):
     ecl = env.eclipse_fraction_analytic(design.altitude, design.beta_deg)
     T0 = net.steady_state(1.0 - ecl, math.cos(math.radians(design.beta_deg)) / math.pi)
     E_cap = design.battery_wh * WH
-    area = design.array_area * array_count(assembly)
+    area = design.array_area * array_count(assembly, design)
     nT = len(net.nodes)
+    flux = env.SOLAR_FLUX * design.solar_flux_scale
 
     def loads(t, T):
         ph = net.heaters(T)
@@ -104,7 +105,7 @@ def _thermal_power(design: SatDesign, assembly, n_orbits, dt, window, guard):
         cos_es = float(r @ sun) / math.sqrt(float(r @ r))
         dT, _ = net.rates(T, nu, cos_es)
         _, p_load = loads(t, T)
-        p_gen = array_power(nu, area, design.array_eff, design.array_cos)
+        p_gen = array_power(nu, area, design.array_eff * (1.0 - design.array_degradation), design.array_cos, flux)
         dE, unmet = battery_rates(y[6 + nT], E_cap, p_gen, p_load)
         dy = np.empty_like(y)
         dy[0:3] = y[3:6]
@@ -129,13 +130,31 @@ def _thermal_power(design: SatDesign, assembly, n_orbits, dt, window, guard):
     return net, ts, Y[:, 6:6 + nT], Y[:, 6 + nT] / E_cap, Y[-1, 7 + nT] / WH, heat, illum, period
 
 
+def orbit_decay_rate(design: SatDesign, assembly) -> float:
+    """Circular-orbit decay from drag [m/day]: ȧ = −ρ √(μ a) C_D A / m, with A the mean
+    projected area (half the summed sun-facing component areas) and C_D = 2.2."""
+    from ..atmosphere import density
+    from ..constants import MU_EARTH, R_EARTH
+    a = R_EARTH + design.altitude
+    area = 0.5 * sum(A for A, _, _ in sun_surfaces(assembly, design))
+    m = assembly.properties().mass
+    rho = density(design.altitude) * design.density_scale
+    return rho * math.sqrt(MU_EARTH * a) * 2.2 * area / m * 86400.0
+
+
 def run_verification(design: SatDesign = SatDesign(), assembly=None, initial_rates=(0.0, 0.0, 0.0),
                      limits: TestLimits = TestLimits(), *, n_orbits: float = 4.0, dt_thermal: float = 30.0,
                      test_window=None, point_duration: float = 400.0, dt_point: float = 0.1,
-                     guard: RunGuard | None = None, reuse: "VerificationResult | None" = None) -> VerificationResult:
+                     guard: RunGuard | None = None, reuse: "VerificationResult | None" = None,
+                     space_weather=None) -> VerificationResult:
     """`reuse`: a previous result with the same settings, assembly and initial rates;
     the thermal/power or pointing sub-campaign is copied from it when no design field
-    it reads has changed (diagnostics re-run one parameter at a time)."""
+    it reads has changed (diagnostics re-run one parameter at a time).
+    `space_weather`: a physics.environment.SpaceWeather, preset name or file; its flux, albedo,
+    Earth IR, array degradation and thermospheric density are applied to ``design``."""
+    if space_weather is not None:
+        from ..environment import load
+        design = load(space_weather, "space_weather").apply_satellite(design)
     t_start = time.perf_counter()
     guard = (guard or RunGuard(max_wall_s=30.0)).start()
     assembly = assembly if assembly is not None else build_assembly(design)
@@ -166,7 +185,7 @@ def run_verification(design: SatDesign = SatDesign(), assembly=None, initial_rat
     else:
         pr = simulate_pointing(mp, ctrl, surfaces=sun_surfaces(assembly, design), n_orbit=2 * math.pi / period,
                                sun_I=[0.0, 0.0, 1.0], w0=initial_rates, acq_error_deg=design.acq_error_deg,
-                               snap_torque=design.snap_torque, n_arrays=array_count(assembly),
+                               snap_torque=design.snap_torque, n_arrays=array_count(assembly, design),
                                duration=point_duration, dt=dt_point, settle_tol_arcsec=limits.settle_tol_arcsec,
                                I_feedforward=I_nominal, guard=guard)
 
@@ -185,7 +204,8 @@ def run_verification(design: SatDesign = SatDesign(), assembly=None, initial_rat
          "settle_time_s": pr.settle_time, "snap_recovery_s": pr.snap_recovery, "jitter_rms_arcsec": pr.jitter_rms_arcsec,
          "jitter_peak_arcsec": pr.jitter_peak_arcsec, "bias_arcsec": pr.bias_arcsec,
          "wheel_jitter_arcsec": pr.wheel_jitter_arcsec, "saturation_frac": float(pr.saturated.mean()),
-         "mass": mp.mass, "cm": mp.cm, "inertia_diag": np.diag(mp.inertia).copy(), **opt}
+         "mass": mp.mass, "cm": mp.cm, "inertia_diag": np.diag(mp.inertia).copy(),
+         "decay_m_per_day": orbit_decay_rate(design, assembly), **opt}
 
     L = limits
     chk = [
@@ -206,6 +226,8 @@ def run_verification(design: SatDesign = SatDesign(), assembly=None, initial_rat
         Check("focus within depth of focus", "optics", m["focus_margin"], "≥ 0", m["focus_margin"] >= 0),
         Check("Strehl ratio", "optics", m["strehl"], f"≥ {L.min_strehl}", m["strehl"] >= L.min_strehl),
         Check("secondary tilt", "optics", m["tilt_urad"], f"≤ {L.max_tilt_urad}", abs(m["tilt_urad"]) <= L.max_tilt_urad, "µrad"),
+        Check("orbit decay rate", "orbit", m["decay_m_per_day"], f"≤ {L.max_decay_m_per_day}",
+              m["decay_m_per_day"] <= L.max_decay_m_per_day, "m/day"),
     ]
     settings = dict(limits=limits, n_orbits=n_orbits, dt_thermal=dt_thermal, test_window=window,
                     point_duration=point_duration, dt_point=dt_point)

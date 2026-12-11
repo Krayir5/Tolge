@@ -142,3 +142,14 @@ class Assembly:
         after = remaining.properties(propellant_mass)
         return remaining, part, MassDelta(after.mass - before.mass, after.cm - before.cm,
                                           after.inertia - before.inertia)
+
+    def attach(self, part: Part, propellant_mass: float | None = None):
+        """Add a part (docking / berthing). Returns (new Assembly, MassDelta)."""
+        if part.propellant:
+            raise ValueError("attaching a propellant part is not supported; model it as dry mass")
+        if any(p.name == part.name for p in self.parts):
+            raise ValueError(f"part {part.name!r} already attached")
+        new = Assembly(self.parts + (part,))
+        before = self.properties(propellant_mass)
+        after = new.properties(propellant_mass)
+        return new, MassDelta(after.mass - before.mass, after.cm - before.cm, after.inertia - before.inertia)

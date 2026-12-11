@@ -1,0 +1,186 @@
+{
+  "schema": "mergen.design/1",
+  "kind": "station",
+  "name": "space_station",
+  "label": "Space station (≈120 t, ISS-like)",
+  "description": "Reference station: node, lab, habitat and service modules along x (ram), truss along y with four sun-tracking array wings and two radiators. The truss x-position puts it over the module CM so I_xz ≈ 0 in LVLH hold.",
+  "params": {
+    "altitude": 420000.0,
+    "inclination_deg": 51.6,
+    "beta_deg": 20.0,
+    "density_scale": 1.0,
+    "cd": 2.2,
+    "array_joint_strength": 4000.0,
+    "radiator_joint_strength": 4000.0,
+    "port_strength": 20000.0,
+    "appendage_mode_hz": 0.2,
+    "reboost_thrust": 600.0,
+    "reboost_isp": 300.0,
+    "thruster_offset_z": 0.0,
+    "wheel_torque_max": 250.0,
+    "wheel_h_max": 6000.0,
+    "ctrl_bandwidth": 0.03,
+    "ctrl_damping": 0.8,
+    "array_area": 80.0,
+    "array_eff": 0.14,
+    "array_cos": 0.9,
+    "battery_kwh": 80.0,
+    "base_load_w": 30000.0,
+    "radiator_area": 60.0,
+    "radiator_eps": 0.88,
+    "radiator_alpha": 0.2,
+    "loop_conductance": 1500.0,
+    "cabin_setpoint": 293.15,
+    "cabin_heater_max_w": 6000.0
+  },
+  "ports": {
+    "fwd": {
+      "point": [12.75, 0.0, 0.0],
+      "normal": [1.0, 0.0, 0.0]
+    },
+    "aft": {
+      "point": [-20.0, 0.0, 0.0],
+      "normal": [-1.0, 0.0, 0.0]
+    },
+    "nadir": {
+      "point": [0.0, 0.0, 2.2],
+      "normal": [0.0, 0.0, 1.0]
+    }
+  },
+  "thruster": {"x": -20.0},
+  "components": [
+    {
+      "name": "node",
+      "type": "module",
+      "mass": 22000.0,
+      "position": [0.0, 0.0, 0.0],
+      "inertia": {"shape": "cylinder", "radius": 2.2, "length": 7.0},
+      "drag_area": 15.0,
+      "draw": {"lx": 7.0, "ly": 4.4}
+    },
+    {
+      "name": "lab",
+      "type": "module",
+      "mass": 16000.0,
+      "position": [8.5, 0.0, 0.0],
+      "inertia": {"shape": "cylinder", "radius": 2.2, "length": 8.5},
+      "drag_area": 15.0,
+      "draw": {"lx": 8.5, "ly": 4.4}
+    },
+    {
+      "name": "hab",
+      "type": "module",
+      "mass": 18000.0,
+      "position": [-8.0, 0.0, 0.0],
+      "inertia": {"shape": "cylinder", "radius": 2.2, "length": 9.0},
+      "drag_area": 15.0,
+      "draw": {"lx": 9.0, "ly": 4.4}
+    },
+    {
+      "name": "service",
+      "type": "module",
+      "mass": 24000.0,
+      "position": [-16.0, 0.0, 0.0],
+      "inertia": {"shape": "cylinder", "radius": 2.0, "length": 8.0},
+      "drag_area": 13.0,
+      "draw": {"lx": 8.0, "ly": 4.0}
+    },
+    {
+      "name": "propellant",
+      "type": "propellant",
+      "mass": 4000.0,
+      "position": [-16.0, 0.0, 0.0],
+      "inertia": {"shape": "cylinder", "radius": 1.0, "length": 3.0}
+    },
+    {
+      "name": "truss",
+      "type": "truss",
+      "mass": 30000.0,
+      "position": [-5.428571428571429, 0.0, -3.0],
+      "inertia": {
+        "shape": "box",
+        "size": [2.5, 60.0, 2.5]
+      },
+      "drag_area": 40.0,
+      "draw": {"lx": 1.6, "ly": 60.0}
+    },
+    {
+      "name": "array_p1",
+      "type": "array",
+      "mass": 1100.0,
+      "position": [-5.428571428571429, 14.0, -3.0],
+      "inertia": {
+        "shape": "box",
+        "size": [0.3, 30.0, 2.7]
+      },
+      "joint_strength": "array_joint_strength",
+      "drag_area": {"param": "array_area", "scale": 0.6366197723675814},
+      "draw": {"lx": 4.5, "ly": 12.0}
+    },
+    {
+      "name": "array_p2",
+      "type": "array",
+      "mass": 1100.0,
+      "position": [-5.428571428571429, 27.0, -3.0],
+      "inertia": {
+        "shape": "box",
+        "size": [0.3, 30.0, 2.7]
+      },
+      "joint_strength": "array_joint_strength",
+      "drag_area": {"param": "array_area", "scale": 0.6366197723675814},
+      "draw": {"lx": 4.5, "ly": 12.0}
+    },
+    {
+      "name": "array_s1",
+      "type": "array",
+      "mass": 1100.0,
+      "position": [-5.428571428571429, -14.0, -3.0],
+      "inertia": {
+        "shape": "box",
+        "size": [0.3, 30.0, 2.7]
+      },
+      "joint_strength": "array_joint_strength",
+      "drag_area": {"param": "array_area", "scale": 0.6366197723675814},
+      "draw": {"lx": 4.5, "ly": 12.0}
+    },
+    {
+      "name": "array_s2",
+      "type": "array",
+      "mass": 1100.0,
+      "position": [-5.428571428571429, -27.0, -3.0],
+      "inertia": {
+        "shape": "box",
+        "size": [0.3, 30.0, 2.7]
+      },
+      "joint_strength": "array_joint_strength",
+      "drag_area": {"param": "array_area", "scale": 0.6366197723675814},
+      "draw": {"lx": 4.5, "ly": 12.0}
+    },
+    {
+      "name": "radiator_p",
+      "type": "radiator",
+      "mass": 800.0,
+      "position": [-5.428571428571429, 7.0, -3.0],
+      "inertia": {
+        "shape": "box",
+        "size": [0.2, 12.0, 4.0]
+      },
+      "joint_strength": "radiator_joint_strength",
+      "drag_area": 8.0,
+      "draw": {"lx": 9.0, "ly": 3.0}
+    },
+    {
+      "name": "radiator_s",
+      "type": "radiator",
+      "mass": 800.0,
+      "position": [-5.428571428571429, -7.0, -3.0],
+      "inertia": {
+        "shape": "box",
+        "size": [0.2, 12.0, 4.0]
+      },
+      "joint_strength": "radiator_joint_strength",
+      "drag_area": 8.0,
+      "draw": {"lx": 9.0, "ly": 3.0}
+    }
+  ]
+}
