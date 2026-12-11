@@ -350,3 +350,29 @@ test('surface patch: centred under the camera, outward winding, reaches past the
   assert.equal(patchIsStale(p, c, 4000, R), true);
   assert.equal(patchIsStale(p, [0.31, 0.5, 0.81], 2000, R), true);
 });
+
+test('surface patch near the ground on a hill: fine rings, mesh stays below an eye 5 m up', () => {
+  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const T = createEarthTerrain({ seed: 7 }, tex.meta.thresholds);
+  const R = 6371000;
+  // A hill: first land point above 300 m on a coarse lat/lon scan.
+  let c = null, h = 0;
+  for (let la = -50; la <= 50 && !c; la += 2) {
+    for (let lo = -180; lo < 180 && !c; lo += 2) {
+      const d = [Math.cos(la * Math.PI / 180) * Math.sin(lo * Math.PI / 180), Math.sin(la * Math.PI / 180), Math.cos(la * Math.PI / 180) * Math.cos(lo * Math.PI / 180)];
+      const s = T.sample(...d);
+      if (!s.water && s.heightM > 300) [c, h] = [d, s.heightM];
+    }
+  }
+  assert.ok(c, 'found a hill');
+  const p = buildPatch(T, c, h + 5, R, 56, 96, 5);
+  assert.ok(p.positions[3] !== undefined);
+  // Vertices within 10 m of the centre are below the eye (h + 5 m above sea level).
+  for (let k = 0; k < p.positions.length / 3; k++) {
+    const v = [p.positions[k * 3], p.positions[k * 3 + 1], p.positions[k * 3 + 2]];
+    const up = vdot(v, p.center), side = Math.hypot(v[0] - p.center[0] * up, v[1] - p.center[1] * up, v[2] - p.center[2] * up);
+    if (side < 10) assert.ok(up < h + 5, `vertex ${k} at ${up.toFixed(1)} m is above the eye`);
+  }
+  assert.equal(patchIsStale(p, c, h + 5, R, 5), false);
+  assert.equal(patchIsStale(p, c, h + 5, R, 50), true); // climbed well above the hill: rebuild
+});

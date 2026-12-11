@@ -149,8 +149,10 @@ export class Renderer {
       const altM = length(local) / upm - Rm;
       if (altM > cfg.terrain.maxAltitudeKm * 1000) continue;
       let p = this.patches.get(id);
-      if (!p || patchIsStale(p.data, local, altM, Rm)) {
-        const data = buildPatch(terrain, local, Math.max(altM, 1), Rm);
+      const below = normalize(local);
+      const aglM = Math.max(altM - Math.max(terrain.sample(below[0], below[1], below[2]).heightM, 0), 1);
+      if (!p || patchIsStale(p.data, local, altM, Rm, aglM)) {
+        const data = buildPatch(terrain, local, Math.max(altM, 1), Rm, 56, 96, aglM);
         if (p) for (const buf of [p.gpu.pos, p.gpu.nrm, p.gpu.col, p.gpu.idx]) gl.deleteBuffer(buf);
         const gpu = uploadMesh(gl, { positions: data.positions, normals: data.normals, indices: data.indices });
         gpu.col = uploadMesh(gl, { positions: data.colors }).pos;

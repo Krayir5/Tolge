@@ -19,12 +19,14 @@ export function patchAngle(R, h, maxTerrainM) {
 }
 
 // terrain: { sample(x,y,z) -> { heightM, color, water }, maxHeightM }
-// center: unit direction below the camera (body frame); altitudeM: camera height above sea level.
-export function buildPatch(terrain, center, altitudeM, R, rings = 56, segments = 96) {
+// center: unit direction below the camera (body frame); altitudeM: camera height above sea level;
+// aglM: height above the ground under it (sets the finest ring: a camera 5 m above a 500 m hill
+// needs metre-sized triangles, or the mesh rises above the eye).
+export function buildPatch(terrain, center, altitudeM, R, rings = 56, segments = 96, aglM = altitudeM) {
   const c = normalize(center);
   const ref = Math.abs(c[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0];
   const east = normalize(cross(ref, c)), north = cross(c, east); // east x north = up: CCW from above
-  const thMin = Math.max(altitudeM * 0.04, 1.5) / R;
+  const thMin = Math.max(aglM * 0.04, 1.5) / R;
   const thMax = Math.max(patchAngle(R, altitudeM, terrain.maxHeightM), thMin * 4);
   const origin = scale(c, R); // sea level below the camera; vertices are stored relative to it
 
@@ -82,13 +84,14 @@ export function buildPatch(terrain, center, altitudeM, R, rings = 56, segments =
       n += 6;
     }
   }
-  return { positions, normals, colors, indices, origin, center: c, altitudeM, angle: thMax };
+  return { positions, normals, colors, indices, origin, center: c, altitudeM, aglM, angle: thMax };
 }
 
-// Rebuild when the camera has moved a good part of its altitude sideways, or climbed/descended a lot.
-export function patchIsStale(patch, center, altitudeM, R) {
+// Rebuild when the camera has moved a good part of its height above the ground sideways, or
+// climbed/descended a lot (aglM: height above the ground, defaults to the sea-level altitude).
+export function patchIsStale(patch, center, altitudeM, R, aglM = altitudeM) {
   if (!patch) return true;
   const moved = Math.acos(Math.min(1, dot(patch.center, normalize(center)))) * R;
-  const ratio = Math.max(altitudeM, 1) / Math.max(patch.altitudeM, 1);
-  return moved > Math.max(altitudeM, 20) * 0.25 || ratio > 1.4 || ratio < 0.7;
+  const ratio = Math.max(aglM, 1) / Math.max(patch.aglM, 1);
+  return moved > Math.max(aglM, 20) * 0.25 || ratio > 1.4 || ratio < 0.7;
 }

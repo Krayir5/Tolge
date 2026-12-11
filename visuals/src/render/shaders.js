@@ -15,8 +15,13 @@ precision mediump float;
 export const LOG_C = 1e6;
 const LOG_DEPTH = `
 uniform float uLogDepth;
+// Depth d = z/w starts at -1 + 1e-3 (not -1) and is held there behind the camera (w <= 0). Then
+// z + w = 1e-3 * w near the eye on both sides, so the GPU's near-plane clip cuts triangles that
+// pass beside the camera at w ~ 0. Without it, vertices behind the eye got z > -w, escaped the
+// clip and projected inverted across the whole screen (ground seen from a few metres up).
 vec4 logDepth(vec4 p) {
-  p.z = (log2(max(1e-6, 1.0 + ${LOG_C.toFixed(1)} * p.w)) * uLogDepth - 1.0) * p.w;
+  float d = log2(1.0 + ${LOG_C.toFixed(1)} * max(p.w, 0.0)) * uLogDepth;
+  p.z = (d * 0.999 - 0.999) * p.w;
   return p;
 }
 `;

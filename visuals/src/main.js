@@ -229,6 +229,18 @@ function flyViewPose(view) {
 // Body-frame unit direction for latitude/longitude (same layout as core/geometry.js createSphere).
 const latLonDir = (lat, lon) => [Math.cos(lat * DEG) * Math.sin(lon * DEG), Math.sin(lat * DEG), Math.cos(lat * DEG) * Math.cos(lon * DEG)];
 
+// Skip time forward to local mid-morning at a surface direction (body frame) of a spinning body,
+// so the ground there is lit: the Sun stands morningDeg of rotation past dawn.
+function toLocalMorning(node, dir, morningDeg) {
+  const sunNode = scene.nodes.find((n) => n.cfg.kind === 'star');
+  if (!sunNode || !node.cfg.spin || !node.cfg.spin.periodDays) return;
+  const sb = quatRotate(quatConjugate(node.rotation), sub(sunNode.position, node.position));
+  let dTheta = Math.atan2(sb[0], sb[2]) - Math.atan2(dir[0], dir[2]) - morningDeg * DEG;
+  dTheta = ((dTheta % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  state.tDays += (dTheta / (2 * Math.PI)) * node.cfg.spin.periodDays;
+  updateScene(scene, state.tDays, bridge.resolve(scene));
+}
+
 // Ground view pose above the launch site. The planet is procedural, so the site may fall on sea:
 // step outward in rings until hilly land (> 400 m) is found, so the view shows relief.
 function groundViewPose(view) {
@@ -248,15 +260,8 @@ function groundViewPose(view) {
       }
     }
   }
-  // Skip time forward to local mid-morning so the ground is lit (sun ~45° of rotation past dawn).
   const sunNode = scene.nodes.find((n) => n.cfg.kind === 'star');
-  if (sunNode && node.cfg.spin && node.cfg.spin.periodDays) {
-    const sb = quatRotate(quatConjugate(node.rotation), sub(sunNode.position, node.position));
-    let dTheta = Math.atan2(sb[0], sb[2]) - Math.atan2(dir[0], dir[2]) - view.morningDeg * DEG;
-    dTheta = ((dTheta % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
-    state.tDays += (dTheta / (2 * Math.PI)) * node.cfg.spin.periodDays;
-    updateScene(scene, state.tDays, bridge.resolve(scene));
-  }
+  toLocalMorning(node, dir, view.morningDeg);
   const R = node.cfg.realRadiusKm * 1000, upm = node.cfg.radius / R;
   const upWorld = quatRotate(node.rotation, dir);
   const eye = add(node.position, scale(upWorld, node.cfg.radius + (Math.max(h.heightM, 0) + view.altitudeM) * upm));
@@ -288,12 +293,27 @@ function setView(id, snap = false) {
   const toSun = sun && node.cfg.kind !== 'vehicle' ? [sun.position[0] - node.position[0], sun.position[2] - node.position[2]] : [0, 0];
   const sunYawDeg = (Math.atan2(toSun[0], toSun[1]) * 180) / Math.PI;
   const radius = node.cfg.radius || node.cfg.size || 0.05;
-  const distance = view.distanceRadii ? view.distanceRadii * radius : view.distance;
+  let distance = view.distanceRadii ? view.distanceRadii * radius : view.distance;
+  let yawDeg = view.yawDeg, pitchDeg = view.pitchDeg;
+  if (node.cfg.ground) {
+    // Standing vehicle: morning light, camera on the sunny side, eye near the horizon so the
+    // whole rocket and the land behind it are in frame.
+    const g = node.cfg.ground, body = scene.byId.get(g.body);
+    toLocalMorning(body, g.dir, 50);
+    if (sun && node.cameraFrame) {
+      const s = quatRotate(quatConjugate(node.cameraFrame), sub(sun.position, node.position));
+      // OrbitCamera: dir = (cos p sin yaw, sin p, cos p cos yaw); eye on the Sun's side, 35° off.
+      yawDeg = Math.atan2(s[0], s[2]) / DEG + 35;
+    }
+    pitchDeg = 6;
+    distance = 4.2 * radius;
+    snap = true; // the time jump moved Earth along its orbit: easing from the old spot would fly through space
+  }
   // Terrain bodies: zoom down to the ground (limit follows the terrain, see orbitGround); others stop at 1.15 radii.
   const minDistance = node.cfg.terrain ? radius * (1 + 0.15 / node.cfg.realRadiusKm) : radius * 1.15;
   orbit.floor = node.cfg.kind === 'vehicle' ? 0 : radius;
   orbit.horizonTilt = 0;
-  orbit.setView({ ...view, distance, yawDeg: (view.yawDeg || 0) + sunYawDeg }, node.position, minDistance);
+  orbit.setView({ ...view, distance, pitchDeg, yawDeg: (yawDeg || 0) + sunYawDeg }, node.position, minDistance);
   if (snap) {
     orbit.offset = [0, 0, 0];
     orbit.distance = orbit.targetDistance;

@@ -39,7 +39,7 @@ URL parametreleri:
 
 Genel kısayollar: `1`–`9`, `0` görünümler · `C` kamera modu (serbest uçuş ↔ yörünge) ·
 `boşluk` duraklat · `L` etiketler · `O` yörüngeler · `T` tasarım panelini aç/kapat ·
-`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır).
+`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır) · `B` araç bırak (aşağıya bakın).
 Bir form alanına yazarken kısayollar çalışmaz.
 
 | Serbest uçuş | |
@@ -76,7 +76,7 @@ visuals/
 │   │   └── models.js           kutulardan uydu modelleri
 │   ├── core/                   math.js (vektör/matris/kuaterniyon), geometry.js (küre, kutu, çember)
 │   ├── textures/               noise.js (tohumlu gürültü), procedural.js (doku tarifleri)
-│   ├── terrain/                yeryüzü: earthTerrain.js (yükseklik/renk), surfacePatch.js (kamera altı arazi yaması)
+│   ├── terrain/                yeryüzü: earthTerrain.js (yükseklik/renk), surfacePatch.js (kamera altı arazi yaması), pick.js (tıklanan nokta)
 │   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş), starfield.js (yıldız katmanları, toz)
 │   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
 │   ├── bridge/simBridge.js     simülasyon → görsel tek giriş noktası
@@ -107,6 +107,8 @@ visuals/
   birkaç km kala yavaş, gezegenler arasında hızlı uçulur. Tekerlek ve `Shift` bunu çarpar.
 - **Çapa (anchor)**: kamera konumu en yakın cisme göre tutulur. Ay, Dünya çevresinde dönerken
   kamera onunla birlikte taşınır ve yanında asılı kalır. Başka cisim yaklaşınca çapa değişir.
+- **Dünya ile dönme**: yere yakın (500 km altı tam, 3000 km üstü hiç) kamera Dünya'nın kendi
+  dönüşüyle birlikte taşınır. Yoksa varsayılan zaman ölçeğinde zemin saniyede yüzlerce km kayar.
 - **Çarpışma**: kamera yüzeye girmez; yarıçap + ince bir kabukta (Ay için ≈3,5 km) durdurulur.
 - HUD: en yakın cisim, gerçek irtifa (km) ve hız (km/s). Birim dönüşümü `realRadiusKm` ile yapılır.
 - Ayarlar `new FlyCamera(canvas, { lookSensitivity, rollSpeed, damping, speedFactor })` ile verilir.
@@ -119,6 +121,9 @@ Bu yüzden **logaritmik derinlik tamponu** kullanılır (`shaders.js` → `logDe
 (26 m ≈ 1,5·10⁻⁵ birim) birkaç metre uzaktan bile doğru derinlikle çizilir. Tek bir 24-bit tampon,
 santimetre ölçeğinden `FAR = 100000` birime kadar z-çakışması olmadan çalışır. Yakın düzlem
 değeri derinlik hassasiyetini etkilemez; ayrı yakın/uzak ayarı gerekmez.
+`logDepth` derinliği `-1` yerine `-0,999`'dan başlatır ve gözün arkasında orada tutar. Böylece
+GPU'nun yakın düzlem kırpması gözün yanından geçen üçgenleri keser. Bu olmadan, yerden birkaç
+metre yukarıdaki kamerada arkadaki köşeler ters izdüşüp tüm ekranı kaplıyordu.
 Kamera-göreli çizim (konumlar CPU'da göz konumundan çıkarılır) Float32 titremesini önler.
 
 ### Görsel hiyerarşi (çizim sırası)
@@ -267,8 +272,9 @@ altına inince kameranın altına bir arazi yaması eklenir:
 - `surfacePatch.js`: kameranın tam altında merkezli kutupsal ızgara (56 halka × 96 dilim).
   Halka aralığı geometrik büyür: ayak altında metreler, ufukta yüzlerce km. Yama en yüksek dağın
   ufkunu da kapsar. Köşeler, kameranın altındaki deniz seviyesi noktasına göre **metre** cinsinden
-  tutulur. Float32'de bile santimetre hassasiyeti kalır. Kamera irtifasının ¼'ü kadar yana kayınca
-  ya da irtifa %30–40 değişince yama yeniden kurulur (~8 ms).
+  tutulur. Float32'de bile santimetre hassasiyeti kalır. İlk halka ve yeniden kurma, kameranın
+  zeminden yüksekliğine göre ayarlanır (500 m'lik tepede 5 m yukarıdaki göz için metrelik üçgenler).
+  Bu yüksekliğin ¼'ü kadar yana kayınca ya da yükseklik %30–40 değişince yama yeniden kurulur (~8 ms).
 - Gölgelendirici (`terrainFrag`): güneş ışığı, deniz parlaması, gökyüzü yansıması, mesafeyle
   artan pus. 6 m – 1,6 km arası değer gürültüsü zemin dokusunu verir. Her oktav titremeden önce
   mesafeyle söner.
@@ -281,6 +287,24 @@ atmosphere: { scattering: { …, groundExposure: 3.5 } }, // yerden bakınca gö
 ```
 
 `terrain` olmayan cisimler (Ay, Mars) eskisi gibi çizilir.
+
+### Araç bırakma (`B` / "Araç bırak")
+
+Tasarlanan ya da hazır bir aracı Dünya'nın istediğin noktasına dik olarak koyar.
+
+1. `B` ya da alt çubuktaki "Araç bırak": üstte seçim çubuğu açılır, imleç artı olur.
+2. Listeden aracı seç ("Mevcut tasarım" ya da bir hazır araç; hazır araç tasarım panelini de doldurur).
+3. Herhangi bir görünümde Dünya'da bir kara noktasına tıkla (sürükleme tıklama sayılmaz).
+   Denize ya da boşluğa tıklanırsa araç bırakılmaz, ipucu gösterilir.
+4. Araç o noktaya, motor çıkışı zeminde olacak şekilde dik konur. Görünüm araca geçer: kamera
+   Güneş tarafında, ufka yakın; saat yerel sabaha ilerler.
+
+- Görevin üssü "Bırakılan nokta" olur (enlem, boylam, rakım). Başlangıç ekranı ve özet güncellenir.
+- Konum `localStorage` → `mergen.ground.v1` (`{dir, heightM}`) olarak saklanır, sayfa yenilenince kalır.
+- "Yörüngeye al" aracı yeniden yörüngeye koyar ve kaydı siler. `Esc` ya da "Kapat" çubuğu kapatır.
+- Yerdeki araçta yörünge kamerası zeminin altına inmez. Bilgi panelinde "Yerde: X m rakım" yazar.
+- Tıklama noktası `pick.js` → `pickTerrain` ile bulunur: ışın arazi yüksekliğine karşı adımlanır,
+  sonra ikiye bölme ile metre hassasiyetine indirilir.
 
 ### Kalite
 
