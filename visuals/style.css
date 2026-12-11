@@ -208,7 +208,7 @@ body.design-open #hud .flight { right: 424px; top: 56px; max-height: calc(100% -
 #hud .flight header .who { flex: 1; min-width: 0; color: #8a90a0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #hud .flight .close { padding: 0 8px; }
 #hud .flight .dot { width: 8px; height: 8px; border-radius: 50%; background: #4a5060; flex: none; }
-#hud .flight .dot.on { background: #6fe08f; box-shadow: 0 0 8px #6fe08f; }
+#hud .flight .dot.on { background: #6fe08f; }
 #hud .flight .setup label { display: grid; grid-template-columns: 52px 1fr; align-items: center; gap: 8px; margin-bottom: 6px; color: #b9c2d6; }
 #hud .flight .setup select, #hud .flight .events select { width: 100%; min-width: 0; }
 #hud .flight .muted { color: #8a90a0; font-size: 12px; margin: 4px 0 8px; }
