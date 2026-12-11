@@ -1,0 +1,90 @@
+// HTML overlay: view buttons, time controls, toggles and body labels. No framework.
+
+export function createHud(root, { views, state, onView }) {
+  root.innerHTML = `
+    <nav class="views" aria-label="Kamera görünümleri"></nav>
+    <div class="controls">
+      <button type="button" data-act="pause" aria-pressed="false">Duraklat</button>
+      <label>Zaman <input type="range" min="-3" max="3" step="0.1" value="0" data-act="speed" aria-label="Zaman hızı (log)"></label>
+      <output data-out="speed"></output>
+      <label><input type="checkbox" data-act="labels"> Etiketler</label>
+      <label><input type="checkbox" data-act="orbits"> Yörüngeler</label>
+    </div>
+    <div class="info" aria-live="polite"></div>
+    <div class="labels" aria-hidden="true"></div>`;
+  const nav = root.querySelector('.views');
+  const buttons = views.map((v, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = `${i + 1} · ${v.label}`;
+    b.addEventListener('click', () => onView(v.id));
+    nav.appendChild(b);
+    return [v.id, b];
+  });
+  const $ = (sel) => root.querySelector(sel);
+  const pause = $('[data-act=pause]');
+  const speed = $('[data-act=speed]');
+  const speedOut = $('[data-out=speed]');
+  const labelsBox = $('[data-act=labels]');
+  const orbitsBox = $('[data-act=orbits]');
+  const labelLayer = $('.labels');
+  const info = $('.info');
+  labelsBox.checked = state.showLabels;
+  orbitsBox.checked = state.showOrbits;
+
+  const baseSpeed = state.timeScale;
+  const syncSpeed = () => {
+    state.timeScale = baseSpeed * 10 ** Number(speed.value);
+    speedOut.textContent = `${state.timeScale.toPrecision(2)} gün/s`;
+  };
+  const syncPause = () => {
+    pause.textContent = state.paused ? 'Devam' : 'Duraklat';
+    pause.setAttribute('aria-pressed', String(state.paused));
+  };
+  syncSpeed();
+  pause.addEventListener('click', () => {
+    state.paused = !state.paused;
+    syncPause();
+  });
+  speed.addEventListener('input', syncSpeed);
+  labelsBox.addEventListener('change', () => (state.showLabels = labelsBox.checked));
+  orbitsBox.addEventListener('change', () => (state.showOrbits = orbitsBox.checked));
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target instanceof HTMLInputElement && e.target.type === 'range') return;
+    const n = Number(e.key);
+    if (n >= 1 && n <= views.length) onView(views[n - 1].id);
+    else if (e.key === ' ') {
+      e.preventDefault();
+      state.paused = !state.paused;
+      syncPause();
+    } else if (e.key === 'l' || e.key === 'L') labelsBox.click();
+    else if (e.key === 'o' || e.key === 'O') orbitsBox.click();
+  });
+
+  const labelEls = new Map();
+  return {
+    setActive(viewId) {
+      for (const [id, b] of buttons) b.classList.toggle('active', id === viewId);
+    },
+    setInfo(html) {
+      info.innerHTML = html;
+    },
+    // items: [{ id, name, screen: [x, y] | null }]
+    updateLabels(items) {
+      labelLayer.hidden = !state.showLabels;
+      if (!state.showLabels) return;
+      for (const it of items) {
+        let el = labelEls.get(it.id);
+        if (!el) {
+          el = document.createElement('span');
+          el.textContent = it.name;
+          labelLayer.appendChild(el);
+          labelEls.set(it.id, el);
+        }
+        el.hidden = !it.screen;
+        if (it.screen) el.style.transform = `translate(${it.screen[0] + 8}px, ${it.screen[1] - 8}px)`;
+      }
+    },
+  };
+}

@@ -6,6 +6,12 @@
       "runtimeExecutable": ".venv/bin/python",
       "runtimeArgs": ["-m", "ui", "--port", "8050"],
       "port": 8050
+    },
+    {
+      "name": "mergen-uzay",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "8060", "--directory", "visuals"],
+      "port": 8060
     }
   ]
 }

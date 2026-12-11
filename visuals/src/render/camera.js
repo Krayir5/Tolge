@@ -1,0 +1,93 @@
+// Orbit camera that follows a (moving) target body. Drag to rotate, wheel / pinch to zoom.
+// Switching views eases position and distance instead of jumping.
+
+import { DEG, add, scale } from '../core/math.js';
+
+const PITCH_LIMIT = 89 * DEG;
+
+export class OrbitCamera {
+  constructor(element) {
+    this.yaw = 0;
+    this.pitch = 0.2;
+    this.distance = 5;
+    this.targetDistance = 5;
+    this.minDistance = 0.01;
+    this.followId = null;
+    this.offset = [0, 0, 0]; // eases to zero after a view switch
+    this.target = [0, 0, 0];
+    this.eye = [0, 0, 5];
+    this._angleGoal = null;
+    this._attach(element);
+  }
+
+  // view: { target, distance, yawDeg?, pitchDeg? }; currentTarget: world pos of the new target.
+  setView(view, currentTarget, minDistance) {
+    this.offset = [
+      this.target[0] - currentTarget[0],
+      this.target[1] - currentTarget[1],
+      this.target[2] - currentTarget[2],
+    ];
+    this.followId = view.target;
+    this.minDistance = minDistance;
+    this.targetDistance = Math.max(view.distance, minDistance);
+    this._angleGoal = view.yawDeg === undefined ? null : [view.yawDeg * DEG, (view.pitchDeg || 0) * DEG];
+  }
+
+  update(dt, followPosition) {
+    const k = 1 - Math.exp(-dt * 4);
+    this.offset = scale(this.offset, 1 - k);
+    this.target = add(followPosition, this.offset);
+    this.distance = Math.exp(Math.log(this.distance) + (Math.log(this.targetDistance) - Math.log(this.distance)) * k);
+    if (this._angleGoal) {
+      const dy = Math.atan2(Math.sin(this._angleGoal[0] - this.yaw), Math.cos(this._angleGoal[0] - this.yaw));
+      this.yaw += dy * k;
+      this.pitch += (this._angleGoal[1] - this.pitch) * k;
+      if (Math.abs(dy) < 1e-3 && Math.abs(this._angleGoal[1] - this.pitch) < 1e-3) this._angleGoal = null;
+    }
+    const cp = Math.cos(this.pitch);
+    this.eye = add(this.target, scale([cp * Math.sin(this.yaw), Math.sin(this.pitch), cp * Math.cos(this.yaw)], this.distance));
+  }
+
+  _zoom(factor) {
+    this.targetDistance = Math.min(Math.max(this.targetDistance * factor, this.minDistance), 20000);
+  }
+
+  _attach(el) {
+    const pointers = new Map();
+    let pinch = 0;
+    el.addEventListener('pointerdown', (e) => {
+      el.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, [e.clientX, e.clientY]);
+    });
+    const end = (e) => {
+      pointers.delete(e.pointerId);
+      pinch = 0;
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('pointermove', (e) => {
+      const prev = pointers.get(e.pointerId);
+      if (!prev) return;
+      pointers.set(e.pointerId, [e.clientX, e.clientY]);
+      if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        if (pinch) this._zoom(pinch / d);
+        pinch = d;
+        return;
+      }
+      this._angleGoal = null;
+      this.yaw -= (e.clientX - prev[0]) * 0.005;
+      this.pitch = Math.min(Math.max(this.pitch + (e.clientY - prev[1]) * 0.005, -PITCH_LIMIT), PITCH_LIMIT);
+    });
+    el.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        this._zoom(Math.exp(e.deltaY * 0.0012));
+      },
+      { passive: false },
+    );
+  }
+}
+

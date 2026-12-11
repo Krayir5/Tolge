@@ -88,6 +88,13 @@ print(rapor.text())   # → 'Fin cant misalignment' +0.5 deg (R²=1.00), aero mo
 - **Düşük güç modu:** daha seyrek telemetri (4 Hz), 1× piksel yoğunluğu,
   10 fps çizim. Hesaplama tek iş parçacığında çalışır; GPU yoksa otomatik CPU.
 
+## Uzay sahnesi (görsel katman)
+
+Ay merkezli 3B uzay sahnesi (Dünya, Venüs, Mars ve uyduları, yörünge araçları,
+yıldız alanı) `visuals/` klasöründedir. Yalnızca görseldir: fizik koduna ve
+`ui/` arayüzüne dokunmaz. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.
+Çalıştırma ve özelleştirme: [visuals/README.md](visuals/README.md).
+
 ## Modelleme notları / mevcut sınırlar
 
 - Referans araç tek kademeli bir sonda roketidir (2,9 t, 60 kN, Isp 250 s);
