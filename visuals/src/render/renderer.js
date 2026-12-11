@@ -2,7 +2,10 @@
 // the eye on the CPU (doubles) before upload, so the Moon stays jitter-free even though it sits
 // ~1260 units from the origin.
 //
-// Draw order: stars -> opaque bodies + craft -> orbit lines -> clouds -> atmospheres -> sun glow.
+// Depth is logarithmic (see shaders.js), so one pass covers 0.002 .. 100000 units.
+//
+// Draw order: sky stars -> star shell -> opaque bodies + craft -> dust -> orbit lines -> clouds
+// -> atmospheres -> sun glow.
 
 import { createProgram, uploadMesh, uploadTexture, drawMesh, bindAttrib } from './gl.js';
 import * as S from './shaders.js';
@@ -11,12 +14,16 @@ import {
   DEG, sub, scale, normalize, mat4Multiply, mat4Perspective, mat4LookAt, mat4Compose, mat3Normal,
   transformPoint, quatMultiply, quatFromAxisAngle, length,
 } from '../core/math.js';
-import { bakeTexture } from '../textures/procedural.js';
-import { createStarfield } from '../scene/starfield.js';
+import { bakeTexture, bakeDetailTile } from '../textures/procedural.js';
+import { createStarfield, createDust } from '../scene/starfield.js';
 import { orbitFrame } from '../scene/scene.js';
 import { models } from '../config/models.js';
 
 const DETAIL = { high: 1, normal: 0.6, low: 0.35 };
+// Far plane for the logarithmic depth buffer (visual units). The projection's own near/far only
+// affect z, which the shaders replace, so near can be tiny without hurting precision.
+export const FAR = 100000;
+const LOG_DEPTH = 2 / Math.log2(FAR + 1);
 const nextFrame = () => new Promise((r) => setTimeout(r, 0));
 
 async function loadImage(url) {
@@ -51,13 +58,13 @@ export class Renderer {
       line: p(S.lineVert, S.lineFrag),
     };
     this.white = uploadTexture(gl, { width: 1, height: 1, data: new Uint8Array([255, 255, 255, 255]) });
+    this.detailTile = uploadTexture(gl, bakeDetailTile(256), gl.REPEAT);
     this.quad = uploadMesh(gl, { positions: new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), indices: new Uint16Array([0, 1, 2, 0, 2, 3]) });
     this.circle = uploadMesh(gl, { positions: createCircle(256) });
-    const stars = createStarfield(sceneConfig.stars);
-    this.stars = {
-      pos: this._buf(stars.positions), col: this._buf(stars.colors), size: this._buf(stars.sizes),
-      count: stars.sizes.length,
-    };
+    const layer = (d) => ({ pos: this._buf(d.positions), col: this._buf(d.colors), size: this._buf(d.sizes), count: d.sizes.length });
+    this.stars = layer(createStarfield(sceneConfig.stars));
+    this.nearStars = sceneConfig.nearStars ? layer(createStarfield(sceneConfig.nearStars)) : null;
+    this.dust = sceneConfig.dust ? layer(createDust(sceneConfig.dust)) : null;
     this.maxTex = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) / 2, 4096);
   }
 
@@ -136,9 +143,9 @@ export class Renderer {
     this.eye = eye;
     const rel = (p) => sub(p, eye);
     const aspect = gl.canvas.width / gl.canvas.height;
-    const near = Math.min(Math.max(camera.distance * 0.01, 0.0005), 5);
-    const proj = mat4Perspective(this.config.fovDeg * DEG, aspect, near, 20000);
-    const view = mat4LookAt([0, 0, 0], rel(camera.target), [0, 1, 0]);
+    // camera: { eye, forward, up, scaleHint } (OrbitCamera and FlyCamera both provide it).
+    const proj = mat4Perspective(this.config.fovDeg * DEG, aspect, 0.0001, FAR);
+    const view = mat4LookAt([0, 0, 0], camera.forward, camera.up);
     this.viewProj = mat4Multiply(proj, view);
     const vp = this.viewProj;
 
@@ -150,23 +157,31 @@ export class Renderer {
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    // Stars: rotation only (view has no translation in camera-relative space).
+    // Background: sky stars at infinity, then the world-fixed star shell (parallax).
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
     const st = this.prog.stars;
-    st.use();
-    st.set('uViewRotProj', vp);
-    st.set('uPointScale', this.pixelRatio * (this.quality.starScale || 1));
-    bindAttrib(gl, 0, this.stars.pos, 3);
-    bindAttrib(gl, 1, null);
-    bindAttrib(gl, 2, null);
-    bindAttrib(gl, 3, this.stars.col, 3);
-    bindAttrib(gl, 4, this.stars.size, 1);
-    gl.drawArrays(gl.POINTS, 0, this.stars.count);
-    bindAttrib(gl, 3, null);
-    bindAttrib(gl, 4, null);
+    const drawPoints = (pts, mode, cell = 1) => {
+      st.use();
+      st.set('uViewProj', vp);
+      st.set('uLogDepth', LOG_DEPTH);
+      st.set('uPointScale', this.pixelRatio * (this.quality.starScale || 1));
+      st.set('uMode', mode);
+      st.set('uEye', eye);
+      st.set('uCell', cell);
+      bindAttrib(gl, 0, pts.pos, 3);
+      bindAttrib(gl, 1, null);
+      bindAttrib(gl, 2, null);
+      bindAttrib(gl, 3, pts.col, 3);
+      bindAttrib(gl, 4, pts.size, 1);
+      gl.drawArrays(gl.POINTS, 0, pts.count);
+      bindAttrib(gl, 3, null);
+      bindAttrib(gl, 4, null);
+    };
+    drawPoints(this.stars, 0);
+    if (this.nearStars) drawPoints(this.nearStars, 1);
 
     // Opaque bodies and craft.
     gl.enable(gl.DEPTH_TEST);
@@ -177,7 +192,11 @@ export class Renderer {
     gl.cullFace(gl.BACK);
     const b = this.prog.body;
     b.use();
+    b.set('uLogDepth', LOG_DEPTH);
     b.setInt('uTex', 0);
+    b.setInt('uDetail', 1);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.detailTile);
     b.set('uViewProj', vp);
     b.set('uCamPos', [0, 0, 0]);
     b.set('uLightPos', lightPos);
@@ -195,6 +214,10 @@ export class Renderer {
       b.set('uSeaLevel', mat.seaLevel === undefined ? -1 : mat.seaLevel);
       b.set('uEmissive', mat.emissive || 0);
       b.set('uAlphaMode', alphaMode);
+      // material.detail: { scale: tiles per v-span, strength, bump, fade (in body radii) }
+      const d = mat.detail;
+      b.set('uDetailParams', d ? [d.scale || 64, d.strength ?? 0.3, d.bump ?? 1] : [0, 0, 0]);
+      b.set('uDetailFade', d ? (d.fade || 0.6) * (mat.radius || 1) : 1);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       drawMesh(gl, mesh);
     };
@@ -222,7 +245,7 @@ export class Renderer {
         }
         continue;
       }
-      const mat = { ...cfg.material, seaLevel: item.surface.meta.seaLevel };
+      const mat = { ...cfg.material, seaLevel: item.surface.meta.seaLevel, radius: cfg.radius };
       drawBody(mat4Compose(t, node.rotation, shapeScale(cfg)), item.mesh, item.surface.tex, item.surface.texel, mat, 0);
     }
 
@@ -230,17 +253,24 @@ export class Renderer {
     gl.depthMask(false);
     gl.enable(gl.BLEND);
 
+    // Space dust wraps around the eye: it streams past while flying and gives near-field depth.
+    if (this.dust && options.showDust) {
+      gl.blendFunc(gl.ONE, gl.ONE);
+      drawPoints(this.dust, 2, this.config.dust.cell);
+    }
+
     if (options.showOrbits) {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       const l = this.prog.line;
       l.use();
+      l.set('uLogDepth', LOG_DEPTH);
       l.set('uViewProj', vp);
       l.set('uColor', this.config.orbitColor);
       for (const node of scene.nodes) {
         const { cfg } = node;
         if (!cfg.orbit || !cfg.parent || node.external) continue;
         // Huge orbits passing through a close-up view only draw stray lines across the screen.
-        if (cfg.orbit.radius > camera.distance * 40) continue;
+        if (cfg.orbit.radius > camera.scaleHint * 40) continue;
         const parent = scene.byId.get(cfg.parent);
         l.set('uModel', mat4Compose(rel(parent.position), orbitFrame(cfg.orbit), cfg.orbit.radius));
         drawMesh(gl, this.circle, gl.LINE_LOOP);
@@ -265,6 +295,7 @@ export class Renderer {
     gl.blendFunc(gl.ONE, gl.ONE);
     const a = this.prog.atmo;
     a.use();
+    a.set('uLogDepth', LOG_DEPTH);
     a.set('uViewProj', vp);
     a.set('uCamPos', [0, 0, 0]);
     a.set('uLightPos', lightPos);
@@ -286,6 +317,7 @@ export class Renderer {
       gl.disable(gl.CULL_FACE);
       const g = this.prog.glow;
       g.use();
+      g.set('uLogDepth', LOG_DEPTH);
       const center = rel(sun.position);
       const fwd = normalize(center);
       const right = normalize([fwd[2], 0, -fwd[0]]);

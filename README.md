@@ -90,7 +90,7 @@ print(rapor.text())   # → 'Fin cant misalignment' +0.5 deg (R²=1.00), aero mo
 
 ## Uzay sahnesi (görsel katman)
 
-Ay merkezli 3B uzay sahnesi (Dünya, Venüs, Mars ve uyduları, yörünge araçları,
+Ay merkezli 3B uzay sahnesi (serbest uçuş kamerası; Dünya, Venüs, Mars ve uyduları, yörünge araçları,
 yıldız alanı) `visuals/` klasöründedir. Yalnızca görseldir: fizik koduna ve
 `ui/` arayüzüne dokunmaz. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.
 Çalıştırma ve özelleştirme: [visuals/README.md](visuals/README.md).

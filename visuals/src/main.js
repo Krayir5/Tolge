@@ -1,4 +1,5 @@
-// Entry point: picks quality, builds the scene, starts the WebGL renderer (or the 2D fallback).
+// Entry point: picks quality, builds the scene, starts the WebGL renderer (or the 2D fallback)
+// and switches between the two cameras: orbit (circle a body) and fly (first-person, free flight).
 
 import { bodies } from './config/bodies.js';
 import { sceneConfig, qualityPresets, cameraViews } from './config/scene.js';
@@ -7,8 +8,10 @@ import { SimBridge } from './bridge/simBridge.js';
 import { createContext } from './render/gl.js';
 import { Renderer } from './render/renderer.js';
 import { OrbitCamera } from './render/camera.js';
+import { FlyCamera } from './render/flyCamera.js';
 import { createHud } from './ui/hud.js';
 import { startFallback2d } from './fallback2d.js';
+import { add, sub, scale, dot, cross, normalize, length } from './core/math.js';
 
 const params = new URLSearchParams(location.search);
 
@@ -32,34 +35,100 @@ const state = {
   timeScale: sceneConfig.timeScaleDaysPerSecond,
   showLabels: sceneConfig.showLabels,
   showOrbits: sceneConfig.showOrbits,
+  showDust: false,
+  mode: 'orbit',
   tDays: Number(params.get('day')) || sceneConfig.startDay,
   viewId: params.get('view') || sceneConfig.initialView,
 };
 
 const qualityName = pickQuality();
 const gl = params.get('renderer') === '2d' ? null : createContext(canvas);
-const camera = new OrbitCamera(canvas);
+const orbit = new OrbitCamera(canvas);
+const fly = new FlyCamera(canvas);
+const activeCamera = () => (state.mode === 'fly' ? fly : orbit);
 let renderer = null;
 let fallbackDraw = null;
+const qualityNote = `<small>Kalite: ${qualityName}${gl ? '' : ' · 2D yedek görünüm'}</small>`;
 
-function setView(id) {
+// Switch camera mode, carrying the current viewpoint across so the picture does not jump.
+function setMode(mode) {
+  if (mode === state.mode) return;
+  if (mode === 'fly') {
+    fly.setPose(scene, orbit.eye, add(orbit.eye, orbit.forward));
+  } else {
+    fly.release();
+    const anchor = scene.byId.get(fly.anchorId) || scene.nodes[0];
+    const d = sub(fly.eye, anchor.position), dist = length(d) || 1;
+    orbit.setView({ target: anchor.cfg.id, distance: dist }, anchor.position, (anchor.cfg.radius || 0.05) * 1.15);
+    orbit.offset = [0, 0, 0];
+    orbit.distance = orbit.targetDistance;
+    orbit.yaw = Math.atan2(d[0], d[2]);
+    orbit.pitch = Math.asin(Math.max(-0.99, Math.min(0.99, d[1] / dist)));
+  }
+  state.mode = mode;
+  state.showDust = mode === 'fly';
+  orbit.enabled = mode === 'orbit';
+  fly.enabled = mode === 'fly';
+  hud.setMode(mode);
+  if (mode === 'orbit') showOrbitInfo(scene.byId.get(orbit.followId));
+}
+
+function showOrbitInfo(node) {
+  const c = node.cfg;
+  hud.setInfo(`<strong>${c.name}</strong>` +
+    (c.realRadiusKm ? `<br>Yarıçap: ${c.realRadiusKm.toLocaleString('tr-TR')} km` : '') +
+    (c.parent ? `<br>Yörünge: ${scene.byId.get(c.parent).cfg.name}` : '') +
+    `<br>${qualityNote}`);
+}
+
+// Fly view pose: eye = anchor - f*back + r*side + u*up, looking toward `lookAt` (blended by `aim`).
+function flyViewPose(view) {
+  const anchor = scene.byId.get(view.anchor), look = scene.byId.get(view.lookAt);
+  const f = normalize(sub(look.position, anchor.position));
+  let r = normalize(cross(f, [0, 1, 0]));
+  const sun = scene.nodes.find((n) => n.cfg.kind === 'star');
+  if (view.sideTowardSun && sun && dot(r, sub(sun.position, anchor.position)) < 0) r = scale(r, -1);
+  const u = cross(r, f);
+  const eye = add(add(add(anchor.position, scale(f, -(view.back || 0))), scale(r, view.side || 0)), scale(u, view.up || 0));
+  // aim 0 looks straight at `lookAt`, 1 at the anchor's centre; in between frames both.
+  const toLook = normalize(sub(look.position, eye)), toAnchor = normalize(sub(anchor.position, eye));
+  const dir = normalize(add(scale(toLook, 1 - (view.aim || 0)), scale(toAnchor, view.aim || 0)));
+  const upHint = view.horizonUp ? normalize(sub(eye, anchor.position)) : [0, 1, 0];
+  return { eye, lookAt: add(eye, dir), upHint };
+}
+
+function setView(id, snap = false) {
   const view = cameraViews.find((v) => v.id === id) || cameraViews[0];
   state.viewId = view.id;
+  hud.setActive(view.id);
+  if (view.mode === 'fly') {
+    state.mode = 'orbit'; // force setMode to run its side effects
+    setMode('fly');
+    const pose = flyViewPose(view);
+    fly.setPose(scene, pose.eye, pose.lookAt, pose.upHint);
+    return;
+  }
+  setMode('orbit');
   const node = scene.byId.get(view.target);
   // yawDeg is measured from the target-to-Sun direction, so 0 = fully lit, 90 = half lit.
   const sun = scene.nodes.find((n) => n.cfg.kind === 'star');
   const toSun = sun ? [sun.position[0] - node.position[0], sun.position[2] - node.position[2]] : [0, 0];
   const sunYawDeg = (Math.atan2(toSun[0], toSun[1]) * 180) / Math.PI;
-  camera.setView({ ...view, yawDeg: (view.yawDeg || 0) + sunYawDeg }, node.position, (node.cfg.radius || node.cfg.size || 0.05) * 1.15);
-  hud.setActive(view.id);
-  const c = node.cfg;
-  hud.setInfo(`<strong>${c.name}</strong>` +
-    (c.realRadiusKm ? `<br>Yarıçap: ${c.realRadiusKm.toLocaleString('tr-TR')} km` : '') +
-    (c.parent ? `<br>Yörünge: ${scene.byId.get(c.parent).cfg.name}` : '') +
-    `<br><small>Kalite: ${qualityName}${gl ? '' : ' · 2D yedek görünüm'}</small>`);
+  orbit.setView({ ...view, yawDeg: (view.yawDeg || 0) + sunYawDeg }, node.position, (node.cfg.radius || node.cfg.size || 0.05) * 1.15);
+  if (snap) {
+    orbit.offset = [0, 0, 0];
+    orbit.distance = orbit.targetDistance;
+    if (orbit._angleGoal) [orbit.yaw, orbit.pitch] = orbit._angleGoal;
+  }
+  showOrbitInfo(node);
 }
 
-const hud = createHud(hudRoot, { views: cameraViews, state, onView: setView });
+const hud = createHud(hudRoot, {
+  views: cameraViews,
+  state,
+  onView: setView,
+  onToggleMode: () => setMode(state.mode === 'fly' ? 'orbit' : 'fly'),
+});
 
 function resize() {
   const ratio = Math.min(window.devicePixelRatio || 1, sceneConfig.maxPixelRatio);
@@ -67,22 +136,49 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 
+let infoTimer = 0;
+let helpOpen = false; // remember the <details> state across info refreshes
+hudRoot.addEventListener('toggle', (e) => (helpOpen = e.target.open), true);
+function updateFlyInfo(dt) {
+  infoTimer -= dt;
+  if (infoTimer > 0) return;
+  infoTimer = 0.25;
+  const anchor = scene.byId.get(fly.anchorId);
+  const kmPerUnit = anchor && anchor.cfg.realRadiusKm ? anchor.cfg.realRadiusKm / anchor.cfg.radius : null;
+  const km = (u) => (kmPerUnit ? `${Math.round(u * kmPerUnit).toLocaleString('tr-TR')} km` : `${u.toFixed(2)} br`);
+  const kms = kmPerUnit ? `${(length(fly.velocity) * kmPerUnit).toLocaleString('tr-TR', { maximumFractionDigits: 1 })} km/s` : '';
+  hud.setInfo(`<strong>Serbest uçuş</strong>` +
+    (anchor ? `<br>En yakın: ${anchor.cfg.name}<br>İrtifa: ${km(Math.max(fly.surfaceDistance, 0))}` : '') +
+    `<br>Hız: ${kms} <small>(×${fly.speedMul.toFixed(2)})</small>` +
+    `<br><small>${fly.locked ? 'Fare yakalandı · Esc bırakır' : 'Tıkla: fareyle 360° bakış'}</small>` +
+    `<details${helpOpen ? ' open' : ''}><summary>Kontroller</summary><small>W/S/A/D hareket · R/F yukarı/aşağı · Q/E yuvarlanma · ` +
+    `Shift hız · Tekerlek hız çarpanı · C mod · 1–0 görünümler</small></details>` +
+    `<br>${qualityNote}`);
+}
+
 let last = performance.now();
 function frame(now) {
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   if (!state.paused) state.tDays += dt * state.timeScale;
   updateScene(scene, state.tDays, bridge.resolve(scene));
-  const follow = scene.byId.get(camera.followId);
-  camera.update(dt, follow ? follow.position : [0, 0, 0]);
-  if (!camera.eye.every(Number.isFinite)) {
+  const cam = activeCamera();
+  if (cam === fly) {
+    fly.update(dt, scene);
+    updateFlyInfo(dt);
+  } else {
+    const follow = scene.byId.get(orbit.followId);
+    orbit.update(dt, follow ? follow.position : [0, 0, 0]);
+  }
+  if (!cam.eye.every(Number.isFinite) || !cam.forward.every(Number.isFinite)) {
     // Guard from CLAUDE.md: stop on NaN instead of drawing garbage, and log the last state.
-    console.error('NaN in camera state, rendering stopped', { tDays: state.tDays, camera });
+    console.error('NaN in camera state, rendering stopped', { tDays: state.tDays, mode: state.mode, cam });
     return;
   }
   if (renderer) {
-    renderer.render(scene, camera, state.tDays, state);
-    hud.updateLabels(scene.nodes.map((n) => ({ id: n.cfg.id, name: n.cfg.name, screen: n.cfg.id === camera.followId ? null : renderer.project(n.position) })));
+    renderer.render(scene, cam, state.tDays, state);
+    const hideId = cam === orbit ? orbit.followId : null;
+    hud.updateLabels(scene.nodes.map((n) => ({ id: n.cfg.id, name: n.cfg.name, screen: n.cfg.id === hideId ? null : renderer.project(n.position) })));
   } else fallbackDraw();
   requestAnimationFrame(frame);
 }
@@ -97,19 +193,18 @@ async function boot() {
       status.textContent = label ? `Doku hazırlanıyor: ${label}` : 'Hazır';
     });
   } else {
-    fallbackDraw = startFallback2d(canvas, scene, () => ({ focusId: camera.followId, zoom: camera.distance * 2 }));
+    fallbackDraw = startFallback2d(canvas, scene, () => ({
+      focusId: state.mode === 'fly' ? fly.anchorId : orbit.followId,
+      zoom: activeCamera().scaleHint * 2,
+    }));
   }
-  setView(state.viewId);
-  // Start already at the chosen view instead of easing in from the origin.
-  camera.offset = [0, 0, 0];
-  camera.distance = camera.targetDistance;
-  if (camera._angleGoal) [camera.yaw, camera.pitch] = camera._angleGoal;
+  setView(state.viewId, true);
   overlay.hidden = true;
   requestAnimationFrame(frame);
 }
 
 // Public hooks for other code on the page (simulation bridge, tests, console).
-window.mergenVisuals = { bridge, scene, state, setView, quality: qualityName };
+window.mergenVisuals = { bridge, scene, state, setView, setMode, orbit, fly, quality: qualityName };
 
 boot().catch((err) => {
   console.error(err);

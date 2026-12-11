@@ -1,7 +1,9 @@
 # Mergen · Uzay görsel katmanı (`visuals/`)
 
-Ay merkezli, bağımlılıksız 3B uzay sahnesi: Ay (ayrıntılı krater/maria dokusu, kabartma
-gölgeleme), Dünya (okyanus parlaması, bulut katmanı, atmosfer), Venüs, Mars, Phobos, Deimos,
+Ay merkezli, bağımlılıksız 3B uzay sahnesi. Açılışta **serbest uçuş (birinci şahıs)**
+kamerasıyla Ay'ın yanında uzayda süzülürsünüz: 360° bakış, 6 serbestlik dereceli hareket,
+yumuşak sönümleme. Sahnede Ay (ayrıntılı krater/maria dokusu, kabartma gölgeleme, yakında
+ince yüzey ayrıntısı), Dünya (okyanus parlaması, bulut katmanı, atmosfer), Venüs, Mars, Phobos, Deimos,
 iki uydu modeli, yıldız alanı (Samanyolu bandı) ve Güneş ışığı/halesi.
 
 **Bu klasör yalnızca görseldir.** `physics/`, `diagnostics/` ve `ui/` koduna dokunmaz, onları
@@ -23,12 +25,27 @@ URL parametreleri:
 | Parametre | Örnek | Açıklama |
 |---|---|---|
 | `quality` | `low` / `medium` / `high` | Doku ve küre çözünürlüğü. Verilmezse ≤4 çekirdek veya ≤4 GB bellekte `low` seçilir. |
-| `view` | `moon`, `earth`, `orbiter`, … | Açılış kamera görünümü (`src/config/scene.js`). |
+| `view` | `float`, `moon-horizon`, `moon`, `earth`, … | Açılış kamera görünümü (`src/config/scene.js`). Varsayılan `float`. |
 | `day` | `12.5` | Başlangıç zamanı (gün). |
 | `renderer` | `2d` | 2B yedek görünümü zorla. |
 
-Kısayollar: `1`–`8` görünümler, `boşluk` duraklat, `L` etiketler, `O` yörüngeler.
-Fare: sürükle = döndür, tekerlek/iki parmak = yakınlaş.
+Genel kısayollar: `1`–`9`, `0` görünümler · `C` kamera modu (serbest uçuş ↔ yörünge) ·
+`boşluk` duraklat · `L` etiketler · `O` yörüngeler.
+
+| Serbest uçuş | |
+|---|---|
+| Tıkla | Fareyi yakala (pointer lock), sınırsız 360° bakış. `Esc` bırakır. Yakalamadan sürüklemek de çalışır. |
+| `W` `S` / `↑` `↓` | İleri / geri |
+| `A` `D` / `←` `→` | Sola / sağa kay |
+| `R` `F` | Yukarı / aşağı |
+| `Q` `E` | Yuvarlanma (roll) |
+| `Shift` | ×6 hız |
+| Tekerlek | Hız çarpanı (×0,02 – ×50) |
+
+| Yörünge kamerası | |
+|---|---|
+| Sürükle | Hedefin çevresinde döndür |
+| Tekerlek / iki parmak | Yakınlaş / uzaklaş |
 
 Testler (Node 18+, ek paket gerekmez):
 
@@ -49,13 +66,59 @@ visuals/
 │   │   └── models.js           kutulardan uydu modelleri
 │   ├── core/                   math.js (vektör/matris/kuaterniyon), geometry.js (küre, kutu, çember)
 │   ├── textures/               noise.js (tohumlu gürültü), procedural.js (doku tarifleri)
-│   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş), starfield.js
-│   ├── render/                 gl.js, shaders.js, renderer.js, camera.js
+│   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş), starfield.js (yıldız katmanları, toz)
+│   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
 │   ├── bridge/simBridge.js     simülasyon → görsel tek giriş noktası
 │   ├── ui/hud.js               düğmeler, zaman kaydırıcısı, etiketler
 │   └── fallback2d.js           WebGL yoksa 2B canvas görünümü
 └── tests/visuals.test.mjs      node:test birim testleri
 ```
+
+## Uzayın içinde: kamera ve derinlik
+
+### Serbest uçuş kamerası (`src/render/flyCamera.js`)
+
+- **Yönelim** bir kuaterniyondur. Bakış yerel eksenlerde uygulanır, bu yüzden kutup/gimbal
+  kilidi yoktur, tam 360° döner. Fare hareketi birkaç karede yumuşatılır.
+- **Hareket** hedef hıza üstel sönümle yaklaşır (`damping`, varsayılan 4 1/s). Tuş bırakılınca
+  araç süzülerek durur.
+- **Hız en yakın yüzeye uzaklıkla ölçeklenir** (`speedFactor` × yüzey uzaklığı / s). Ay'a
+  birkaç km kala yavaş, gezegenler arasında hızlı uçulur. Tekerlek ve `Shift` bunu çarpar.
+- **Çapa (anchor)**: kamera konumu en yakın cisme göre tutulur. Ay, Dünya çevresinde dönerken
+  kamera onunla birlikte taşınır ve yanında asılı kalır. Başka cisim yaklaşınca çapa değişir.
+- **Çarpışma**: kamera yüzeye girmez; yarıçap + ince bir kabukta (Ay için ≈3,5 km) durdurulur.
+- HUD: en yakın cisim, gerçek irtifa (km) ve hız (km/s). Birim dönüşümü `realRadiusKm` ile yapılır.
+- Ayarlar `new FlyCamera(canvas, { lookSensitivity, rollSpeed, damping, speedFactor })` ile verilir.
+
+### Yakın / uzak kırpma ve derinlik
+
+Ölçek farkı çok büyüktür: Ay yüzeyinin metreler üstünden Mars'a kadar (≈0,002 → 3000 birim).
+Bu yüzden **logaritmik derinlik tamponu** kullanılır (`shaders.js` → `logDepth`). Tek bir
+24-bit tampon 0,002 ile `FAR = 100000` birim arasını z-çakışması olmadan kapsar. Yakın düzlem
+değeri derinlik hassasiyetini etkilemez; ayrı yakın/uzak ayarı gerekmez.
+Kamera-göreli çizim (konumlar CPU'da göz konumundan çıkarılır) Float32 titremesini önler.
+
+### Görsel hiyerarşi (çizim sırası)
+
+1. **Gökyüzü yıldızları** (`stars`): sonsuzda, yalnızca dönerler, paralaks yoktur (skybox).
+2. **Yıldız kabuğu** (`nearStars`): 6 000–30 000 birim uzakta sabit noktalar. Uzun uçuşlarda paralaks verir.
+3. **Opak cisimler**: Güneş (ışıyan), gezegenler, aylar, uydular.
+4. **Uzay tozu** (`dust`, yalnızca serbest uçuşta): göz çevresinde `cell` boyutunda tekrarlayan
+   sönük zerreler. Hareket edince yanınızdan akarlar ve yakın mesafe derinliği hissi verirler.
+5. Yörünge çizgileri → bulutlar → atmosfer kenarı → Güneş halesi (saydam katmanlar).
+
+Ebeveyn hiyerarşisi `bodies.js` içinde: Güneş → Dünya → Ay → Ay yörünge aracı;
+Dünya → alçak yörünge uydusu; Güneş → Venüs; Güneş → Mars → Phobos, Deimos.
+
+### Uzay ışığı
+
+- Tek güçlü yönlü kaynak Güneş'tir (nokta ışık, uzaklık sönümü yok).
+- `ambient` çok düşüktür ([0,006, 0,006, 0,009]); gece tarafları neredeyse siyahtır.
+- Ay için `wrap: 0` keskin bir gündüz/gece sınırı (terminatör) verir. Kabartma (bump)
+  terminatör yakınında krater gölgelerini belirginleştirir.
+- Başlangıçta Ay yeni-ay konumuna yakındır (`phaseDeg: 45`). Böylece Ay'ın arkasından bakınca
+  Dünya şişkin (gibbous) ve aydınlık görünür.
+- Bilinen sınır: cisimler birbirine gölge düşürmez (tutulma yok). Dünya ışığı (earthshine) yoktur.
 
 ## Birimler
 
@@ -99,18 +162,43 @@ Her kayıt bir cisimdir; alanlar dosyanın başında açıklanmıştır. Örnek,
 
 ### Malzeme ve ışık
 
+- `material.detail`: yakın plan yüzey ayrıntısı. Kesintisiz 256² bir karo
+  (`bakeDetailTile`) iki ölçekte tekrarlanır ve kamera yaklaştıkça belirir:
+  `{ scale: 48 (v boyunca karo sayısı, tam sayı), strength: 0.35 (renk), bump: 1.2, fade: 0.6 (yarıçap cinsinden görünme mesafesi) }`.
+  Ay'da açıktır; başka cisme aynı alanla eklenir.
 - `material`: `bump` (kabartma gücü), `wrap` (gölge sınırını yumuşatır; Ay için 0 = keskin
   terminatör), `spec` / `specPower` (Dünya'da yalnızca okyanusta parlama), `tint`, `emissive`.
 - `atmosphere`: `color`, `scale` (kabuk yarıçapı çarpanı), `intensity`, `power` (kenar keskinliği).
 - Işık kaynağı `kind: 'star'` olan cisimdir; `light.color`, `light.intensity`. Gece tarafının
   dolgu ışığı `src/config/scene.js` → `ambient`.
-- Gölgelendiriciler `src/render/shaders.js` içindedir (gövde, atmosfer, yıldız, hale, çizgi).
+- Gölgelendiriciler `src/render/shaders.js` içindedir (gövde, atmosfer, yıldız/toz, hale, çizgi).
+- Yıldız ve toz katmanları: `scene.js` → `stars` (sayı, tohum, Samanyolu eğimi, parlaklık),
+  `nearStars` (`shell: [min, max]` uzaklık), `dust` (`count`, `cell` boyutu, `brightness`).
+  Bir katmanı kapatmak için alanı silin.
 
-### Kamera
+### Kamera görünümleri
 
-`src/config/scene.js` → `cameraViews`. `target` bir cisim kimliğidir. `distance` görsel birimdir.
+`src/config/scene.js` → `cameraViews`. Sırayla `1`–`9`, `0` tuşlarına bağlanır (en çok 10).
+
+**Serbest uçuş görünümü** (`mode: 'fly'`): göz `anchor` cismine göre, `lookAt` cismine
+yönelik bir çerçevede yerleştirilir. `f` = anchor → lookAt birim vektörü, `r` = yatay sağ, `u` = yukarı:
+
+```
+eye = anchor − f·back + r·side + u·up        (görsel birim)
+```
+
+```js
+{ id: 'float', label: 'Uzayda süzül', mode: 'fly', anchor: 'moon', lookAt: 'earth',
+  back: 5.5, side: 2.4, up: 0.7, aim: 0.5 }
+```
+
+- `aim` (0–1): 0 = doğrudan `lookAt`'a bakar, 1 = anchor'ın merkezine. Arası iki cismi kadraja sığdırır.
+- `sideTowardSun: true`: `r`'yi Güneş'in olduğu tarafa çevirir (aydınlık kenar).
+- `horizonUp: true`: kameranın yukarısı anchor'dan dışarıdır, ufuk düz durur (`moon-horizon`).
+
+**Yörünge görünümü** (`mode` yok): `target` bir cisim kimliğidir. `target` bir cisim kimliğidir. `distance` görsel birimdir.
 `yawDeg` **Güneş yönünden** ölçülür: 0 = tam aydınlık yüz, 90 = yarım, 180 = gece tarafı.
-`pitchDeg` yörünge düzleminden yükseklik. Görünümler sırayla `1`–`9` tuşlarına bağlanır.
+`pitchDeg` yörünge düzleminden yükseklik.
 Kamera hedefi izler, görünüm değişiminde yumuşak geçiş yapar, cisme `yarıçap × 1,15`'ten fazla
 yaklaşmaz. Konumlar kameraya göre çizilir; Ay orijinden ≈1260 birim uzakta olsa da titreme olmaz.
 
@@ -156,4 +244,7 @@ dönüşümünü köprüye vermeden önce yapın (ECI `[x, y, z]` → sahne `[x,
 - Her karede yalnızca matris güncellenir. Ek tampon yükleme yapılmaz.
 - `?quality=low` ile 512 px doku ve 48 dilim kullanılır.
 - WebGL yoksa veya `?renderer=2d` verilirse 2B görünüm devreye girer.
+- Logaritmik derinlik yalnızca köşe gölgelendiricisinde hesaplanır (`EXT_frag_depth` gerekmez).
+  Çok büyük üçgenlerde küçük derinlik hataları olabilir; küreler yeterince ince bölündüğü için görünmez.
+- Yakın plan ayrıntısı tek bir 256² karodur; kamera uzaktayken GPU'da örneklenmez.
 - Kamera durumunda NaN oluşursa döngü durur ve son durum konsola yazılır (CLAUDE.md kuralı).

@@ -1,12 +1,15 @@
 // Orbit camera that follows a (moving) target body. Drag to rotate, wheel / pinch to zoom.
 // Switching views eases position and distance instead of jumping.
 
-import { DEG, add, scale } from '../core/math.js';
+import { DEG, add, sub, scale, normalize } from '../core/math.js';
 
 const PITCH_LIMIT = 89 * DEG;
 
 export class OrbitCamera {
   constructor(element) {
+    this.enabled = true;
+    this.forward = [0, 0, -1];
+    this.up = [0, 1, 0];
     this.yaw = 0;
     this.pitch = 0.2;
     this.distance = 5;
@@ -46,6 +49,8 @@ export class OrbitCamera {
     }
     const cp = Math.cos(this.pitch);
     this.eye = add(this.target, scale([cp * Math.sin(this.yaw), Math.sin(this.pitch), cp * Math.cos(this.yaw)], this.distance));
+    this.forward = normalize(sub(this.target, this.eye));
+    this.scaleHint = this.distance;
   }
 
   _zoom(factor) {
@@ -56,6 +61,7 @@ export class OrbitCamera {
     const pointers = new Map();
     let pinch = 0;
     el.addEventListener('pointerdown', (e) => {
+      if (!this.enabled) return;
       el.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, [e.clientX, e.clientY]);
     });
@@ -83,6 +89,7 @@ export class OrbitCamera {
     el.addEventListener(
       'wheel',
       (e) => {
+        if (!this.enabled) return;
         e.preventDefault();
         this._zoom(Math.exp(e.deltaY * 0.0012));
       },

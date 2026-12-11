@@ -8,6 +8,7 @@ html, body { margin: 0; height: 100%; background: #000; color: #e6e8ee; font: 13
 #hud .controls { bottom: 12px; left: 12px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 #hud .info { top: 12px; right: 12px; min-width: 180px; padding: 8px 10px; }
 #hud .info small { color: #8a90a0; }
+#hud .info summary { cursor: pointer; color: #b9c2d6; }
 #hud button { font: inherit; color: inherit; background: rgba(255, 255, 255, 0.06); border: 1px solid transparent; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
 #hud button:hover { background: rgba(255, 255, 255, 0.12); }
 #hud button.active { border-color: #7aa7ff; background: rgba(122, 167, 255, 0.18); }
@@ -21,5 +22,5 @@ html, body { margin: 0; height: 100%; background: #000; color: #e6e8ee; font: 13
 
 @media (max-width: 640px) {
   #hud .views { max-width: calc(100% - 24px); }
-  #hud .info { top: auto; bottom: 64px; }
+  #hud .info { top: auto; bottom: 140px; right: 12px; left: 12px; }
 }

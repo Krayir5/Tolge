@@ -1,9 +1,10 @@
 // HTML overlay: view buttons, time controls, toggles and body labels. No framework.
 
-export function createHud(root, { views, state, onView }) {
+export function createHud(root, { views, state, onView, onToggleMode }) {
   root.innerHTML = `
     <nav class="views" aria-label="Kamera görünümleri"></nav>
     <div class="controls">
+      <button type="button" data-act="mode" aria-pressed="false" title="Kamera modu (C)">Serbest uçuş</button>
       <button type="button" data-act="pause" aria-pressed="false">Duraklat</button>
       <label>Zaman <input type="range" min="-3" max="3" step="0.1" value="0" data-act="speed" aria-label="Zaman hızı (log)"></label>
       <output data-out="speed"></output>
@@ -16,13 +17,15 @@ export function createHud(root, { views, state, onView }) {
   const buttons = views.map((v, i) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = `${i + 1} · ${v.label}`;
+    b.textContent = `${(i + 1) % 10} · ${v.label}`;
     b.addEventListener('click', () => onView(v.id));
     nav.appendChild(b);
     return [v.id, b];
   });
   const $ = (sel) => root.querySelector(sel);
   const pause = $('[data-act=pause]');
+  const modeBtn = $('[data-act=mode]');
+  modeBtn.addEventListener('click', () => onToggleMode());
   const speed = $('[data-act=speed]');
   const speedOut = $('[data-out=speed]');
   const labelsBox = $('[data-act=labels]');
@@ -52,7 +55,7 @@ export function createHud(root, { views, state, onView }) {
 
   window.addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement && e.target.type === 'range') return;
-    const n = Number(e.key);
+    const n = e.key === '0' ? 10 : Number(e.key);
     if (n >= 1 && n <= views.length) onView(views[n - 1].id);
     else if (e.key === ' ') {
       e.preventDefault();
@@ -60,10 +63,16 @@ export function createHud(root, { views, state, onView }) {
       syncPause();
     } else if (e.key === 'l' || e.key === 'L') labelsBox.click();
     else if (e.key === 'o' || e.key === 'O') orbitsBox.click();
+    else if (e.code === 'KeyC') onToggleMode();
   });
 
   const labelEls = new Map();
   return {
+    setMode(mode) {
+      modeBtn.setAttribute('aria-pressed', String(mode === 'fly'));
+      modeBtn.classList.toggle('active', mode === 'fly');
+      modeBtn.textContent = mode === 'fly' ? 'Yörünge kamerası' : 'Serbest uçuş';
+    },
     setActive(viewId) {
       for (const [id, b] of buttons) b.classList.toggle('active', id === viewId);
     },

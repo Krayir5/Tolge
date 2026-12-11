@@ -15,7 +15,7 @@
 //   spin              { periodDays, tiltDeg, phaseDeg } or { lockedToParent: true } (tidal lock)
 //   texture           { type: 'moon' | 'earth' | 'mars' | 'venus' | 'rocky', seed, ...recipe params }
 //                     or { url: 'assets/textures/x.jpg' } for an image (see README)
-//   material          { bump, wrap, spec, specPower, tint, emissive }
+//   material          { bump, wrap, spec, specPower, tint, emissive, detail }
 //   clouds            { seed, coverage, scale, speed } extra transparent shell (texture type 'clouds')
 //   atmosphere        { color, scale, intensity, power } additive rim glow shell
 //   detail            'high' | 'normal' | 'low' mesh density relative to the quality preset
@@ -42,8 +42,8 @@ export const bodies = [
     orbit: { radius: 1200, periodDays: 365.25, phaseDeg: 200 },
     spin: { periodDays: 0.997, tiltDeg: 23.44 },
     texture: { type: 'earth', seed: 7, oceanFraction: 0.68 },
-    material: { bump: 0.6, wrap: 0.12, spec: 0.55, specPower: 36 },
-    clouds: { seed: 11, coverage: 0.45, scale: 1.012, speed: 1.2 },
+    material: { bump: 0.6, wrap: 0.04, spec: 0.55, specPower: 36 },
+    clouds: { seed: 11, coverage: 0.52, scale: 1.012, speed: 1.2 },
     atmosphere: { color: [0.35, 0.62, 1.0], scale: 1.04, intensity: 1.5, power: 2.6 },
     detail: 'high',
   },
@@ -53,10 +53,11 @@ export const bodies = [
     parent: 'earth',
     radius: 1.0,
     realRadiusKm: 1737.4,
-    orbit: { radius: 60, periodDays: 27.32, phaseDeg: 230, inclinationDeg: 5.14 },
+    orbit: { radius: 60, periodDays: 27.32, phaseDeg: 45, inclinationDeg: 5.14 }, // near new moon at day 0: Earth gibbous from the Moon
     spin: { lockedToParent: true },
     texture: { type: 'moon', seed: 3, craters: 1600, mariaAmount: 0.3, craterDepth: 1.6 },
-    material: { bump: 2.2, wrap: 0.0 },
+    // detail: close-up tile (see README); fade is in Moon radii from the camera.
+    material: { bump: 2.2, wrap: 0.0, detail: { scale: 48, strength: 0.35, bump: 1.2, fade: 0.6 } },
     detail: 'high',
   },
   {

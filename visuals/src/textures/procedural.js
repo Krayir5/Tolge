@@ -281,3 +281,45 @@ export function bakeTexture(spec, height) {
   const { data, meta } = recipe(width, height, spec);
   return { width, height, data, meta };
 }
+
+// Seamless square detail tile (RGBA, A = height) repeated many times over a body when the
+// camera is close, so the surface stays sharp below the resolution of the global texture.
+// Value noise on a lattice that wraps every `cells`, plus small craters, both periodic.
+export function bakeDetailTile(size = 256, seed = 31) {
+  const rand = mulberry32(seed);
+  const height = new Float32Array(size * size);
+  for (let o = 0, cells = 8, amp = 1; o < 5; o++, cells *= 2, amp *= 0.5) {
+    const lattice = Float32Array.from({ length: cells * cells }, () => rand());
+    const at = (x, y) => lattice[((y % cells) * cells) + (x % cells)];
+    for (let j = 0; j < size; j++) {
+      for (let i = 0; i < size; i++) {
+        const fx = (i / size) * cells, fy = (j / size) * cells;
+        const x0 = Math.floor(fx), y0 = Math.floor(fy);
+        const tx = smoothstep(0, 1, fx - x0), ty = smoothstep(0, 1, fy - y0);
+        const a = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * tx;
+        const b = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * tx;
+        height[j * size + i] += (a + (b - a) * ty) * amp;
+      }
+    }
+  }
+  for (let n = 0; n < 40; n++) {
+    const cx = rand() * size, cy = rand() * size, r = size * (0.01 + 0.06 * rand() ** 2);
+    const depth = r / size * 6;
+    for (let dy = -2 * r; dy <= 2 * r; dy++) {
+      for (let dx = -2 * r; dx <= 2 * r; dx++) {
+        const x = Math.hypot(dx, dy) / r;
+        if (x > 2) continue;
+        const i = ((Math.round(cx + dx) % size) + size) % size, j = ((Math.round(cy + dy) % size) + size) % size;
+        height[j * size + i] += (x < 1 ? x * x - 1 : 0) * depth + 0.4 * depth * Math.exp(-(((x - 1) / 0.25) ** 2));
+      }
+    }
+  }
+  normalizeInPlace(height);
+  const data = new Uint8Array(size * size * 4);
+  for (let p = 0; p < size * size; p++) {
+    const v = 0.85 + 0.3 * height[p]; // albedo multiplier around 1 (stored / 2 so 1.0 = 128)
+    data[p * 4] = data[p * 4 + 1] = data[p * 4 + 2] = clamp01(v / 2) * 255;
+    data[p * 4 + 3] = height[p] * 255;
+  }
+  return { width: size, height: size, data };
+}

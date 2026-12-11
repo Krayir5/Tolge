@@ -116,3 +116,37 @@ export function quatRotate(q, v) {
     m[2] * v[0] + m[6] * v[1] + m[10] * v[2],
   ];
 }
+
+export const quatNormalize = (q) => {
+  const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+};
+
+// Orientation whose local -z points along `forward` and local +y leans toward `upHint`.
+export function quatLookRotation(forward, upHint = [0, 1, 0]) {
+  const back = normalize(scale(forward, -1));
+  let right = cross(upHint, back);
+  if (length(right) < 1e-6) right = cross([0, 0, 1], back); // forward parallel to upHint
+  right = normalize(right);
+  const up = cross(back, right);
+  // Rotation matrix columns are right, up, back.
+  const m00 = right[0], m01 = up[0], m02 = back[0];
+  const m10 = right[1], m11 = up[1], m12 = back[1];
+  const m20 = right[2], m21 = up[2], m22 = back[2];
+  const tr = m00 + m11 + m22;
+  let q;
+  if (tr > 0) {
+    const s = 0.5 / Math.sqrt(tr + 1);
+    q = [(m21 - m12) * s, (m02 - m20) * s, (m10 - m01) * s, 0.25 / s];
+  } else if (m00 > m11 && m00 > m22) {
+    const s = 2 * Math.sqrt(1 + m00 - m11 - m22);
+    q = [0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s];
+  } else if (m11 > m22) {
+    const s = 2 * Math.sqrt(1 + m11 - m00 - m22);
+    q = [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s];
+  } else {
+    const s = 2 * Math.sqrt(1 + m22 - m00 - m11);
+    q = [(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s];
+  }
+  return quatNormalize(q);
+}

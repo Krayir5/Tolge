@@ -9,8 +9,18 @@ precision mediump float;
 #endif
 `;
 
+// Logarithmic depth: keeps precision from metres above the Moon to the far planets in one
+// 24-bit depth buffer, so no near/far juggling is needed. uLogDepth = 2 / log2(far + 1).
+const LOG_DEPTH = `
+uniform float uLogDepth;
+vec4 logDepth(vec4 p) {
+  p.z = (log2(max(1e-6, 1.0 + p.w)) * uLogDepth - 1.0) * p.w;
+  return p;
+}
+`;
+
 // Shared by solid bodies, clouds and atmosphere shells.
-export const bodyVert = `
+export const bodyVert = `${LOG_DEPTH}
 attribute vec3 aPos;
 attribute vec3 aNormal;
 attribute vec2 aUv;
@@ -29,7 +39,7 @@ void main() {
   vec3 east = vec3(aPos.z, 0.0, -aPos.x);
   vTangent = normalize(uNormalMat * (length(east) > 1e-4 ? east : vec3(1.0, 0.0, 0.0)));
   vUv = aUv;
-  gl_Position = uViewProj * wp;
+  gl_Position = logDepth(uViewProj * wp);
 }
 `;
 
@@ -46,6 +56,9 @@ uniform float uSpecPower;
 uniform float uSeaLevel;
 uniform float uEmissive;
 uniform float uAlphaMode;
+uniform sampler2D uDetail;
+uniform vec3 uDetailParams; // tiles per v-span, albedo strength, bump strength (0 = off)
+uniform float uDetailFade;  // camera distance where the detail layer has faded out
 uniform vec3 uLightPos;
 uniform vec3 uLightColor;
 uniform vec3 uAmbient;
@@ -57,14 +70,31 @@ varying vec2 vUv;
 void main() {
   vec4 tex = texture2D(uTex, vUv);
   vec3 n = normalize(vNormal);
+  vec3 t = normalize(vTangent - n * dot(vTangent, n));
+  vec3 b = cross(n, t);
+  float cosLat = max(sin(vUv.y * 3.14159265), 0.08);
+  vec3 bumped = n;
   if (uBump > 0.0) {
-    vec3 t = normalize(vTangent - n * dot(vTangent, n));
-    vec3 b = cross(n, t);
-    float cosLat = max(sin(vUv.y * 3.14159265), 0.08);
     float hu = texture2D(uTex, vUv + vec2(uTexel.x, 0.0)).a - texture2D(uTex, vUv - vec2(uTexel.x, 0.0)).a;
     float hv = texture2D(uTex, vUv + vec2(0.0, uTexel.y)).a - texture2D(uTex, vUv - vec2(0.0, uTexel.y)).a;
-    n = normalize(n - uBump * (hu / cosLat * t + hv * b));
+    bumped -= uBump * (hu / cosLat * t + hv * b);
   }
+  // Close-up detail: a seamless tile at two scales, faded in as the camera approaches.
+  float detail = 1.0;
+  float df = uDetailParams.y > 0.0 ? clamp(1.0 - length(uCamPos - vWorldPos) / uDetailFade, 0.0, 1.0) : 0.0;
+  if (df > 0.0) {
+    vec2 duv = vec2(vUv.x * 2.0, vUv.y) * uDetailParams.x; // integer tiles -> seamless at u = 0|1
+    const float e = 1.0 / 256.0;
+    float h1u = texture2D(uDetail, duv + vec2(e, 0.0)).a - texture2D(uDetail, duv - vec2(e, 0.0)).a;
+    float h1v = texture2D(uDetail, duv + vec2(0.0, e)).a - texture2D(uDetail, duv - vec2(0.0, e)).a;
+    vec2 duv2 = duv * 7.3;
+    float h2u = texture2D(uDetail, duv2 + vec2(e, 0.0)).a - texture2D(uDetail, duv2 - vec2(e, 0.0)).a;
+    float h2v = texture2D(uDetail, duv2 + vec2(0.0, e)).a - texture2D(uDetail, duv2 - vec2(0.0, e)).a;
+    bumped -= df * uDetailParams.z * ((h1u + 0.5 * h2u) * t + (h1v + 0.5 * h2v) * b);
+    float a1 = texture2D(uDetail, duv).r * 2.0, a2 = texture2D(uDetail, duv2).r * 2.0;
+    detail = mix(1.0, a1 * a2, df * uDetailParams.y);
+  }
+  n = normalize(bumped);
   vec3 L = normalize(uLightPos - vWorldPos);
   float ndl = dot(n, L);
   float diff = clamp((ndl + uWrap) / (1.0 + uWrap), 0.0, 1.0);
@@ -74,7 +104,7 @@ void main() {
     float mask = uSeaLevel >= 0.0 ? 1.0 - step(uSeaLevel + 0.001, tex.a) : 1.0;
     spec = uSpec * mask * pow(max(dot(n, normalize(L + V)), 0.0), uSpecPower);
   }
-  vec3 albedo = tex.rgb * uTint;
+  vec3 albedo = tex.rgb * uTint * detail;
   vec3 col = albedo * (uAmbient + uLightColor * diff) + uLightColor * spec + albedo * uEmissive;
   float alpha = uAlphaMode > 0.5 ? tex.a * clamp(diff * 1.5 + 0.1, 0.0, 1.0) : 1.0;
   gl_FragColor = vec4(col, alpha);
@@ -99,19 +129,32 @@ void main() {
 }
 `;
 
-// Stars live at infinity: rotate with the camera, never translate.
-export const starVert = `
+// Point layers. uMode 0: sky stars at infinity (rotate only, no parallax).
+// 1: world-fixed star shell (parallax on long flights). 2: space dust in a cell of size uCell
+// that wraps around the eye, so nearby specks always stream past while moving.
+export const starVert = `${LOG_DEPTH}
 attribute vec3 aPos;
 attribute vec3 aColor;
 attribute float aSize;
-uniform mat4 uViewRotProj;
+uniform mat4 uViewProj;
 uniform float uPointScale;
+uniform float uMode;
+uniform vec3 uEye;
+uniform float uCell;
 varying vec3 vColor;
 void main() {
-  vec4 p = uViewRotProj * vec4(aPos, 1.0);
-  gl_Position = p.xyww;
+  vec3 p = aPos;
+  float fade = 1.0;
+  if (uMode > 1.5) {
+    p = (fract(aPos - uEye / uCell) - 0.5) * uCell;
+    fade = 1.0 - smoothstep(0.2, 0.5, length(p) / uCell);
+  } else if (uMode > 0.5) {
+    p = aPos - uEye;
+  }
+  vec4 c = uViewProj * vec4(p, 1.0);
+  gl_Position = uMode < 0.5 ? c.xyww : logDepth(c);
   gl_PointSize = aSize * uPointScale;
-  vColor = aColor;
+  vColor = aColor * fade;
 }
 `;
 
@@ -125,7 +168,7 @@ void main() {
 `;
 
 // Camera-facing quad for the Sun's corona.
-export const glowVert = `
+export const glowVert = `${LOG_DEPTH}
 attribute vec3 aPos;
 uniform mat4 uViewProj;
 uniform vec3 uCenter;
@@ -136,7 +179,7 @@ varying vec2 vQuad;
 void main() {
   vQuad = aPos.xy;
   vec3 wp = uCenter + (uRight * aPos.x + uUp * aPos.y) * uSize;
-  gl_Position = uViewProj * vec4(wp, 1.0);
+  gl_Position = logDepth(uViewProj * vec4(wp, 1.0));
 }
 `;
 
@@ -150,11 +193,11 @@ void main() {
 }
 `;
 
-export const lineVert = `
+export const lineVert = `${LOG_DEPTH}
 attribute vec3 aPos;
 uniform mat4 uModel;
 uniform mat4 uViewProj;
-void main() { gl_Position = uViewProj * uModel * vec4(aPos, 1.0); }
+void main() { gl_Position = logDepth(uViewProj * uModel * vec4(aPos, 1.0)); }
 `;
 
 export const lineFrag = `${FRAG_PRECISION}

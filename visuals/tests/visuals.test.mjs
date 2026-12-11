@@ -78,7 +78,11 @@ test('config: parents first, unique ids, every view targets a real body', () => 
     if (b.parent) assert.ok(seen.has(b.parent));
     seen.add(b.id);
   }
-  for (const v of cameraViews) assert.ok(seen.has(v.target), v.id);
+  for (const v of cameraViews) {
+    const ids = v.mode === 'fly' ? [v.anchor, v.lookAt] : [v.target];
+    for (const id of ids) assert.ok(seen.has(id), `${v.id} -> ${id}`);
+  }
+  assert.ok(cameraViews.length <= 10, 'keys 1..9 and 0 reach at most 10 views');
 });
 
 test('tidally locked Moon keeps local +z pointed at Earth', () => {
@@ -103,4 +107,72 @@ test('bridge override places a craft in metres relative to the Moon', () => {
   const rel = M.sub(scene.byId.get('lunar-orbiter').position, scene.byId.get('moon').position);
   close(rel, [2, 0, 0], 1e-9);
   assert.throws(() => bridge.setState('nope', {}));
+});
+
+import { FlyCamera, nearestBody } from '../src/render/flyCamera.js';
+import { bakeDetailTile } from '../src/textures/procedural.js';
+import { createDust, createStarfield } from '../src/scene/starfield.js';
+
+test('quatLookRotation points local -z along forward and keeps up hint', () => {
+  for (const fwd of [[1, 0, 0], [0.3, -0.5, -0.8], [0, 0, 1]]) {
+    const q = M.quatLookRotation(fwd, [0, 1, 0]);
+    close(M.quatRotate(q, [0, 0, -1]), M.normalize(fwd));
+    assert.ok(M.quatRotate(q, [0, 1, 0])[1] > 0);
+  }
+  // Degenerate: forward parallel to the up hint must still give a valid rotation.
+  const q = M.quatLookRotation([0, 1, 0], [0, 1, 0]);
+  close(M.quatRotate(q, [0, 0, -1]), [0, 1, 0]);
+});
+
+test('fly camera moves forward with damping, rides its anchor and never enters a body', () => {
+  const scene = createScene(bodies);
+  updateScene(scene, 0);
+  const cam = new FlyCamera(null);
+  const moon = scene.byId.get('moon');
+  cam.setPose(scene, M.add(moon.position, [0, 0, 3]), moon.position);
+  assert.equal(cam.anchorId, 'moon');
+  cam.keys.add('KeyW');
+  let prevSpeed = 0;
+  for (let i = 0; i < 600; i++) {
+    cam.update(1 / 60, scene);
+    if (i === 2) assert.ok(cam.speed > 0 && M.length(cam.velocity) > prevSpeed);
+    prevSpeed = M.length(cam.velocity);
+  }
+  const d = M.length(M.sub(cam.eye, moon.position));
+  assert.ok(d >= 1 && d < 1.01, `distance ${d}`);
+  // Anchor follows the Moon's motion: same relative offset after time passes.
+  cam.keys.clear();
+  for (let i = 0; i < 120; i++) cam.update(1 / 60, scene); // let velocity decay
+  const rel = M.sub(cam.eye, moon.position);
+  updateScene(scene, 2);
+  cam.update(0, scene);
+  close(M.sub(cam.eye, scene.byId.get('moon').position), rel, 1e-6);
+  assert.ok(cam.eye.every(Number.isFinite));
+});
+
+test('nearestBody ignores craft and measures from the surface', () => {
+  const scene = createScene(bodies);
+  updateScene(scene, 0);
+  const earth = scene.byId.get('earth');
+  const { node, surfaceDistance } = nearestBody(scene, M.add(earth.position, [0, 5, 0]));
+  assert.equal(node.cfg.id, 'earth');
+  assert.ok(Math.abs(surfaceDistance - (5 - 3.67)) < 1e-6);
+});
+
+test('detail tile wraps seamlessly and point layers are well formed', () => {
+  const t = bakeDetailTile(64, 3);
+  const h = (i, j) => t.data[(j * 64 + i) * 4 + 3];
+  let edge = 0, inner = 0;
+  for (let j = 0; j < 64; j++) {
+    edge += Math.abs(h(0, j) - h(63, j));
+    inner += Math.abs(h(31, j) - h(32, j));
+  }
+  assert.ok(edge < inner * 3 + 64, `edge jump ${edge} vs inner ${inner}`);
+  const dust = createDust({ count: 100, seed: 1 });
+  assert.ok(dust.positions.every((v) => v >= 0 && v < 1));
+  const shell = createStarfield({ count: 100, seed: 2, shell: [10, 20] });
+  for (let i = 0; i < 100; i++) {
+    const r = M.length([...shell.positions.slice(i * 3, i * 3 + 3)]);
+    assert.ok(r >= 10 - 1e-3 && r <= 20 + 1e-3);
+  }
 });
