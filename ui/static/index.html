@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mergen · Mission Simulator</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">Mergen <span>mission simulator</span></div>
+  <div class="chips" id="chips">
+    <span class="chip">t <b id="c-t">0.0</b> s</span>
+    <span class="chip">alt <b id="c-alt">0.00</b> km</span>
+    <span class="chip">V <b id="c-v">0</b> m/s</span>
+    <span class="chip">q <b id="c-q">0.0</b> kPa</span>
+    <span class="chip">m <b id="c-m">0</b> kg</span>
+    <span class="chip">roll <b id="c-roll">0</b>°</span>
+    <span class="chip">dev <b id="c-dev">0.0</b> m</span>
+  </div>
+  <div class="backend" id="backend">…</div>
+</header>
+
+<div class="layout">
+  <aside>
+    <section>
+      <h2>Run</h2>
+      <div class="row"><label>Duration</label><input id="t_end" type="number" min="5" max="150" step="5" value="60"> s</div>
+      <div class="row"><label>Speed</label>
+        <select id="speed"><option value="1">1× real time</option><option value="4" selected>4×</option>
+          <option value="10">10×</option><option value="0">max</option></select></div>
+      <label class="check"><input id="parametric" type="checkbox" checked> Parametric root-cause (slower)</label>
+      <label class="check"><input id="lowpower" type="checkbox"> Low-power mode</label>
+      <div class="buttons"><button id="run" class="primary">Run</button><button id="stop" disabled>Stop</button></div>
+    </section>
+
+    <section>
+      <h2>Scheduled events</h2>
+      <div id="events"></div>
+      <div class="buttons small">
+        <button data-add="bird">+ Bird strike</button>
+        <button data-add="debris">+ Debris graze</button>
+        <button data-add="detach">+ Detach</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Live triggers</h2>
+      <div class="row"><label>Target</label><select id="live-part"></select></div>
+      <div class="buttons small">
+        <button data-live="bird" disabled>Bird now</button>
+        <button data-live="debris" disabled>Debris now</button>
+        <button data-live="detach" disabled>Detach now</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Design parameters <button id="reset" class="link">reset</button></h2>
+      <div id="params"></div>
+    </section>
+  </aside>
+
+  <main>
+    <div id="banner" class="banner hidden"></div>
+    <div class="views">
+      <div class="panel"><div class="ptitle">Vehicle — side (pitch plane) · rear (roll)</div><canvas id="geom" height="260"></canvas></div>
+      <div class="panel"><div class="ptitle">Trajectory (ENU from pad) · drag to rotate ·
+        deviation × <select id="exag"><option>1</option><option selected>10</option><option>100</option><option>1000</option></select></div>
+        <canvas id="traj" height="260"></canvas></div>
+    </div>
+    <div class="charts">
+      <div class="panel"><canvas id="ch-alt" height="150"></canvas></div>
+      <div class="panel"><canvas id="ch-dev" height="150"></canvas></div>
+      <div class="panel"><canvas id="ch-roll" height="150"></canvas></div>
+      <div class="panel"><canvas id="ch-rates" height="150"></canvas></div>
+      <div class="panel"><canvas id="ch-q" height="150"></canvas></div>
+      <div class="panel"><canvas id="ch-att" height="150"></canvas></div>
+    </div>
+    <div class="bottom">
+      <div class="panel"><div class="ptitle">Event log</div><ul id="log"></ul></div>
+      <div class="panel"><div class="ptitle">Design fault diagnosis</div><div id="report" class="muted">Run a scenario to get a root-cause report.</div></div>
+    </div>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
