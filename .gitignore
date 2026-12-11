@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 logs/
+
+# local assistant files (not part of the project)
+CLAUDE.md
+.claude/
