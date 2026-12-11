@@ -117,6 +117,8 @@ export function quatRotate(q, v) {
   ];
 }
 
+export const quatConjugate = (q) => [-q[0], -q[1], -q[2], q[3]];
+
 export const quatNormalize = (q) => {
   const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
   return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];

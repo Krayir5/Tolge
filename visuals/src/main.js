@@ -17,7 +17,7 @@ import { presets, defaultPreset } from './design/presets.js';
 import { analyzeDesign } from './design/analysis.js';
 import { buildRocketMesh } from './design/rocketMesh.js';
 import { startFallback2d } from './fallback2d.js';
-import { add, sub, scale, dot, cross, normalize, length } from './core/math.js';
+import { add, sub, scale, dot, cross, normalize, length, quatRotate, quatConjugate, DEG } from './core/math.js';
 
 const params = new URLSearchParams(location.search);
 
@@ -153,6 +153,13 @@ const qualityName = pickQuality();
 const gl = params.get('renderer') === '2d' ? null : createContext(canvas);
 const orbit = new OrbitCamera(canvas);
 const fly = new FlyCamera(canvas);
+// Terrain height under the fly camera (WebGL only; renderer owns the terrain samplers).
+fly.groundHeight = (node, dirWorld) => {
+  const t = renderer && renderer.terrains.get(node.cfg.id);
+  if (!t) return null;
+  const d = quatRotate(quatConjugate(node.rotation), dirWorld);
+  return t.sample(d[0], d[1], d[2]).heightM;
+};
 const activeCamera = () => (state.mode === 'fly' ? fly : orbit);
 let renderer = null;
 let fallbackDraw = null;
@@ -215,6 +222,48 @@ function flyViewPose(view) {
   return { eye, lookAt: add(eye, dir), upHint };
 }
 
+// Body-frame unit direction for latitude/longitude (same layout as core/geometry.js createSphere).
+const latLonDir = (lat, lon) => [Math.cos(lat * DEG) * Math.sin(lon * DEG), Math.sin(lat * DEG), Math.cos(lat * DEG) * Math.cos(lon * DEG)];
+
+// Ground view pose above the launch site. The planet is procedural, so the site may fall on sea:
+// step outward in rings until hilly land (> 400 m) is found, so the view shows relief.
+function groundViewPose(view) {
+  const node = scene.byId.get(view.ground), terrain = renderer && renderer.terrains.get(view.ground);
+  if (!node || !terrain) return null;
+  const site = siteOf(mission);
+  let dir = latLonDir(site.lat, site.lon), h = terrain.sample(...dir);
+  const hilly = (s) => !s.water && s.heightM > 400;
+  search: for (let ring = 1; !hilly(h) && ring <= 40; ring++) {
+    for (let k = 0; k < 8 * ring; k++) {
+      const a = (2 * Math.PI * k) / (8 * ring);
+      const d = latLonDir(site.lat + ring * 0.5 * Math.sin(a), site.lon + ring * 0.5 * Math.cos(a));
+      const s = terrain.sample(...d);
+      if (hilly(s)) {
+        [dir, h] = [d, s];
+        break search;
+      }
+    }
+  }
+  // Skip time forward to local mid-morning so the ground is lit (sun ~45° of rotation past dawn).
+  const sunNode = scene.nodes.find((n) => n.cfg.kind === 'star');
+  if (sunNode && node.cfg.spin && node.cfg.spin.periodDays) {
+    const sb = quatRotate(quatConjugate(node.rotation), sub(sunNode.position, node.position));
+    let dTheta = Math.atan2(sb[0], sb[2]) - Math.atan2(dir[0], dir[2]) - view.morningDeg * DEG;
+    dTheta = ((dTheta % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    state.tDays += (dTheta / (2 * Math.PI)) * node.cfg.spin.periodDays;
+    updateScene(scene, state.tDays, bridge.resolve(scene));
+  }
+  const R = node.cfg.realRadiusKm * 1000, upm = node.cfg.radius / R;
+  const upWorld = quatRotate(node.rotation, dir);
+  const eye = add(node.position, scale(upWorld, node.cfg.radius + (Math.max(h.heightM, 0) + view.altitudeM) * upm));
+  // Look along the horizon with the Sun to the side: relief shows best in cross light.
+  const toSun = sunNode ? normalize(sub(sunNode.position, eye)) : [1, 0, 0];
+  let fwd = cross(upWorld, toSun);
+  fwd = length(fwd) > 1e-6 ? normalize(fwd) : normalize(cross(upWorld, [0, 1, 0]));
+  const look = normalize(sub(scale(fwd, Math.cos(view.lookDownDeg * DEG)), scale(upWorld, Math.sin(view.lookDownDeg * DEG))));
+  return { eye, lookAt: add(eye, look), upHint: upWorld };
+}
+
 function setView(id, snap = false) {
   const view = cameraViews.find((v) => v.id === id) || cameraViews[0];
   state.viewId = view.id;
@@ -222,7 +271,8 @@ function setView(id, snap = false) {
   if (view.mode === 'fly') {
     state.mode = 'orbit'; // force setMode to run its side effects
     setMode('fly');
-    const pose = flyViewPose(view);
+    const pose = view.ground ? groundViewPose(view) : flyViewPose(view);
+    if (!pose) return setView('earth', snap); // 2D fallback: no terrain
     fly.setPose(scene, pose.eye, pose.lookAt, pose.upHint);
     return;
   }
@@ -235,7 +285,9 @@ function setView(id, snap = false) {
   const sunYawDeg = (Math.atan2(toSun[0], toSun[1]) * 180) / Math.PI;
   const radius = node.cfg.radius || node.cfg.size || 0.05;
   const distance = view.distanceRadii ? view.distanceRadii * radius : view.distance;
-  orbit.setView({ ...view, distance, yawDeg: (view.yawDeg || 0) + sunYawDeg }, node.position, radius * 1.15);
+  // Terrain bodies: zoom down to just above the highest peaks (12 km); others stop at 1.15 radii.
+  const minDistance = node.cfg.terrain ? radius * (1 + 12 / node.cfg.realRadiusKm) : radius * 1.15;
+  orbit.setView({ ...view, distance, yawDeg: (view.yawDeg || 0) + sunYawDeg }, node.position, minDistance);
   if (snap) {
     orbit.offset = [0, 0, 0];
     orbit.distance = orbit.targetDistance;
@@ -328,7 +380,7 @@ async function boot() {
 }
 
 // Public hooks for other code on the page (simulation bridge, tests, console).
-window.mergenVisuals = { bridge, scene, state, setView, setMode, orbit, fly, quality: qualityName, getDesign: () => design, getAnalysis: () => analysis };
+window.mergenVisuals = { bridge, scene, state, setView, setMode, orbit, fly, quality: qualityName, getRenderer: () => renderer, getDesign: () => design, getAnalysis: () => analysis };
 
 boot().catch((err) => {
   console.error(err);

@@ -46,6 +46,8 @@ export const bodies = [
     spin: { periodDays: 0.997, tiltDeg: 23.44 },
     texture: { type: 'earth', seed: 7, oceanFraction: 0.68 },
     material: { bump: 0.6, wrap: 0.04, spec: 0.55, specPower: 36 },
+    // Close-up ground (terrain/): heights in metres, drawn below maxAltitudeKm.
+    terrain: { maxHeightM: 6000, maxAltitudeKm: 400 },
     clouds: { seed: 11, coverage: 0.52, scale: 1.003, speed: 1.2 }, // ~19 km: below the 100 km scattering shell
     // Physically based single scattering (renderer scatter pass) instead of a rim glow.
     // Sea-level coefficients per km (Rayleigh for 680/550/440 nm), scale heights in km.
@@ -53,6 +55,7 @@ export const bodies = [
       scattering: {
         heightKm: 100, rayleigh: [0.0058, 0.0135, 0.0331], rayleighHeightKm: 8,
         mie: 0.021, mieHeightKm: 1.2, mieG: 0.76, sunPower: 13,
+        groundExposure: 3.5, // sunPower multiplier near the ground (sky seen from below)
       },
     },
     detail: 'high',

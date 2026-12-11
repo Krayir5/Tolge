@@ -29,7 +29,7 @@ URL parametreleri:
 | Parametre | Örnek | Açıklama |
 |---|---|---|
 | `quality` | `low` / `medium` / `high` | Doku ve küre çözünürlüğü. Verilmezse ≤4 çekirdek veya ≤4 GB bellekte `low` seçilir. |
-| `view` | `vehicle`, `vehicle-earth`, `float`, `moon`, `earth`, … | Açılış kamera görünümü (`src/config/scene.js`). Varsayılan `vehicle`. |
+| `view` | `vehicle`, `vehicle-earth`, `ground`, `float`, `moon`, `earth`, … | Açılış kamera görünümü (`src/config/scene.js`). Varsayılan `vehicle`. |
 | `day` | `12.5` | Başlangıç zamanı (gün). |
 | `renderer` | `2d` | 2B yedek görünümü zorla. |
 | `start` | `0` | Başlangıç ekranını (görev kurulumu) atla. |
@@ -73,6 +73,7 @@ visuals/
 │   │   └── models.js           kutulardan uydu modelleri
 │   ├── core/                   math.js (vektör/matris/kuaterniyon), geometry.js (küre, kutu, çember)
 │   ├── textures/               noise.js (tohumlu gürültü), procedural.js (doku tarifleri)
+│   ├── terrain/                yeryüzü: earthTerrain.js (yükseklik/renk), surfacePatch.js (kamera altı arazi yaması)
 │   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş), starfield.js (yıldız katmanları, toz)
 │   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
 │   ├── bridge/simBridge.js     simülasyon → görsel tek giriş noktası
@@ -229,9 +230,52 @@ Onun yerine `distanceRadii` verilirse uzaklık hedefin yarıçapının katı olu
 `yawDeg` **Güneş yönünden** ölçülür: 0 = tam aydınlık yüz, 90 = yarım, 180 = gece tarafı.
 `pitchDeg` yörünge düzleminden yükseklik.
 Kamera hedefi izler, görünüm değişiminde yumuşak geçiş yapar, cisme `yarıçap × 1,15`'ten fazla
-yaklaşmaz. **Araç görünümlerinde** (`vehicle`, `vehicle-earth`) yaw/pitch aracın kendi çerçevesinde
+yaklaşmaz (arazili cisimlerde, Dünya'da, en yüksek dağın üstüne, 12 km'ye kadar iner). **Araç görünümlerinde** (`vehicle`, `vehicle-earth`) yaw/pitch aracın kendi çerçevesinde
 ölçülür (+x burun, +y Dünya'dan dışarı). Böylece takip açısı yörünge boyunca korunur; `pitchDeg > 0`
 araca yukarıdan, Dünya'yı arka plana alarak bakar. Konumlar kameraya göre çizilir; Ay orijinden ≈1260 birim uzakta olsa da titreme olmaz.
+
+**Yeryüzü görünümü** (`ground`): serbest uçuş kamerasını görev üssünün `altitudeM` metre
+üstüne koyar, ufka `lookDownDeg` aşağı bakar. Gezegen prosedürel olduğundan üs denize düşebilir.
+Bu durumda halkalar hâlinde dışarı doğru aranır ve 400 m'den yüksek ilk kara noktası seçilir.
+Zaman, üssün sabahına (`morningDeg`: şafaktan bu kadar derece sonra) ilerletilir; Güneş yandan vurur,
+kabartı görünür.
+
+```js
+{ id: 'ground', label: 'Yeryüzü', mode: 'fly', ground: 'earth', altitudeM: 1800, lookDownDeg: 6, morningDeg: 45 }
+```
+
+## Yeryüzü (`src/terrain/`)
+
+Uzaydan yere kesintisiz yakınlaşma. Yörüngeden bakınca küre ve doku çizilir. `terrain.maxAltitudeKm`
+altına inince kameranın altına bir arazi yaması eklenir:
+
+| İrtifa | Görünen |
+|---|---|
+| > 400 km | doku kaplı küre, bulutlar, atmosfer saçılması |
+| 400 → 60 km | arazi yaması kürenin üstünde; bulut kabuğu 60 km'den 25 km'ye solar |
+| < 60 km | gökyüzü maviye döner (`groundExposure`), yıldızlar söner, arazi pusu başlar |
+| < 2 km | dağlar, kıyılar, 6 m'ye kadar zemin ayrıntısı; uçuş kamerası zeminin 2 m üstünde durur |
+
+- `earthTerrain.js`: yükseklik [m] ve renk. Büyük ölçek, doku ile **aynı gürültüdür**
+  (`procedural.js` → `earthFields`, `earthColor`). Yörüngeden görülen kıtalar yerde de aynı yerdedir.
+  Ek oktavlar kıyı çizgisini, sırtları ve ~30 m'ye kadar pürüzü ekler.
+- `surfacePatch.js`: kameranın tam altında merkezli kutupsal ızgara (56 halka × 96 dilim).
+  Halka aralığı geometrik büyür: ayak altında metreler, ufukta yüzlerce km. Yama en yüksek dağın
+  ufkunu da kapsar. Köşeler, kameranın altındaki deniz seviyesi noktasına göre **metre** cinsinden
+  tutulur. Float32'de bile santimetre hassasiyeti kalır. Kamera irtifasının ¼'ü kadar yana kayınca
+  ya da irtifa %30–40 değişince yama yeniden kurulur (~8 ms).
+- Gölgelendirici (`terrainFrag`): güneş ışığı, deniz parlaması, gökyüzü yansıması, mesafeyle
+  artan pus. 6 m – 1,6 km arası değer gürültüsü zemin dokusunu verir. Her oktav titremeden önce
+  mesafeyle söner.
+
+`bodies.js` → Dünya:
+
+```js
+terrain: { maxHeightM: 6000, maxAltitudeKm: 400 },   // dağ ölçeği [m], yamanın açıldığı irtifa
+atmosphere: { scattering: { …, groundExposure: 3.5 } }, // yerden bakınca gökyüzü pozlaması
+```
+
+`terrain` olmayan cisimler (Ay, Mars) eskisi gibi çizilir.
 
 ### Kalite
 

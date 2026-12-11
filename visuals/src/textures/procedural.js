@@ -154,49 +154,65 @@ function moon(w, h, o) {
   return { data: pack(w, h, rgb, height), meta: {} };
 }
 
+// Earth's large-scale fields at a unit direction: elevation and moisture noise (0..1).
+// Shared with terrain/earthTerrain.js so close-up terrain matches the baked texture.
+export function earthFields(N, x, y, z) {
+  const wx = N.fbm(x * 2 + 9, y * 2, z * 2, 3) - 0.5; // domain warp for less blobby continents
+  return {
+    elev: N.fbm(x * 1.6 + wx, y * 1.6 + wx, z * 1.6 - wx, 6),
+    moist: N.fbm(x * 2.3 + 3, y * 2.3 + 7, z * 2.3 + 1, 4),
+  };
+}
+
+export const EARTH_SEA_H = 0.3; // stored alpha at the coastline; the shader uses it as the ocean mask
+
+// Albedo and stored height for one point. t = { sea, top, bottom } elevation thresholds;
+// absLat in radians. Returns [r, g, b, height01].
+export function earthColor(e, moist, absLat, t, iceLat) {
+  const SEA_H = EARTH_SEA_H;
+  let c, hh;
+  if (e < t.sea) {
+    const d = clamp01((t.sea - e) / (t.sea - t.bottom));
+    c = mix3([0.07, 0.27, 0.42], [0.02, 0.06, 0.18], Math.sqrt(d));
+    hh = SEA_H * (1 - d);
+  } else {
+    const a = clamp01((e - t.sea) / (t.top - t.sea));
+    const dryBelt = Math.exp(-(((absLat - 0.42) / 0.16) ** 2)) * 0.12;
+    const wet = smoothstep(0.4, 0.6, moist - dryBelt + 0.05);
+    c = mix3([0.6, 0.5, 0.32], [0.14, 0.3, 0.11], wet);
+    c = mix3(c, [0.42, 0.36, 0.3], smoothstep(0.35, 0.7, a));
+    c = mix3(c, [0.92, 0.93, 0.95], smoothstep(0.78, 0.9, a));
+    hh = SEA_H + 0.02 + (1 - SEA_H - 0.02) * a;
+  }
+  const ice = smoothstep(iceLat - 0.05, iceLat + 0.05, absLat + (moist - 0.5) * 0.25);
+  if (ice > 0) {
+    c = mix3(c, [0.93, 0.95, 0.98], ice);
+    if (e < t.sea) hh = SEA_H + 0.01 * ice; // sea ice is not shiny
+  }
+  return [c[0], c[1], c[2], hh];
+}
+
 function earth(w, h, o) {
   const { seed = 7, oceanFraction = 0.68, iceLatitudeDeg = 68 } = o;
   const N = createNoise3(seed);
   const dirs = sphereDirections(w, h), n = w * h;
   const elev = new Float32Array(n), moist = new Float32Array(n);
   for (let p = 0; p < n; p++) {
-    const x = dirs[p * 3], y = dirs[p * 3 + 1], z = dirs[p * 3 + 2];
-    const wx = N.fbm(x * 2 + 9, y * 2, z * 2, 3) - 0.5; // domain warp for less blobby continents
-    elev[p] = N.fbm(x * 1.6 + wx, y * 1.6 + wx, z * 1.6 - wx, 6);
-    moist[p] = N.fbm(x * 2.3 + 3, y * 2.3 + 7, z * 2.3 + 1, 4);
+    const f = earthFields(N, dirs[p * 3], dirs[p * 3 + 1], dirs[p * 3 + 2]);
+    elev[p] = f.elev;
+    moist[p] = f.moist;
   }
-  const sea = quantile(elev, oceanFraction);
-  const top = quantile(elev, 0.999), bottom = quantile(elev, 0.001);
-  const SEA_H = 0.3; // stored alpha at the coastline; the shader uses it as the ocean mask
+  const thresholds = { sea: quantile(elev, oceanFraction), top: quantile(elev, 0.999), bottom: quantile(elev, 0.001) };
   const rgb = new Float32Array(n * 3), height = new Float32Array(n);
   const iceLat = (iceLatitudeDeg * Math.PI) / 180;
   for (let p = 0; p < n; p++) {
-    const y = dirs[p * 3 + 1];
-    const lat = Math.abs(Math.asin(y));
-    const e = elev[p];
-    let c, hh;
-    if (e < sea) {
-      const d = clamp01((sea - e) / (sea - bottom));
-      c = mix3([0.07, 0.27, 0.42], [0.02, 0.06, 0.18], Math.sqrt(d));
-      hh = SEA_H * (1 - d);
-    } else {
-      const a = clamp01((e - sea) / (top - sea));
-      const dryBelt = Math.exp(-(((lat - 0.42) / 0.16) ** 2)) * 0.12;
-      const wet = smoothstep(0.4, 0.6, moist[p] - dryBelt + 0.05);
-      c = mix3([0.6, 0.5, 0.32], [0.14, 0.3, 0.11], wet);
-      c = mix3(c, [0.42, 0.36, 0.3], smoothstep(0.35, 0.7, a));
-      c = mix3(c, [0.92, 0.93, 0.95], smoothstep(0.78, 0.9, a));
-      hh = SEA_H + 0.02 + (1 - SEA_H - 0.02) * a;
-    }
-    const ice = smoothstep(iceLat - 0.05, iceLat + 0.05, lat + (moist[p] - 0.5) * 0.25);
-    if (ice > 0) {
-      c = mix3(c, [0.93, 0.95, 0.98], ice);
-      if (e < sea) hh = SEA_H + 0.01 * ice; // sea ice is not shiny
-    }
-    rgb.set(c, p * 3);
-    height[p] = hh;
+    const c = earthColor(elev[p], moist[p], Math.abs(Math.asin(dirs[p * 3 + 1])), thresholds, iceLat);
+    rgb[p * 3] = c[0];
+    rgb[p * 3 + 1] = c[1];
+    rgb[p * 3 + 2] = c[2];
+    height[p] = c[3];
   }
-  return { data: pack(w, h, rgb, height), meta: { seaLevel: SEA_H } };
+  return { data: pack(w, h, rgb, height), meta: { seaLevel: EARTH_SEA_H, thresholds } };
 }
 
 function clouds(w, h, o) {

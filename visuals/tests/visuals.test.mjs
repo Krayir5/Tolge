@@ -79,7 +79,7 @@ test('config: parents first, unique ids, every view targets a real body', () => 
     seen.add(b.id);
   }
   for (const v of cameraViews) {
-    const ids = v.mode === 'fly' ? [v.anchor, v.lookAt] : [v.target];
+    const ids = v.ground ? [v.ground] : v.mode === 'fly' ? [v.anchor, v.lookAt] : [v.target];
     for (const id of ids) assert.ok(seen.has(id), `${v.id} -> ${id}`);
   }
   assert.ok(cameraViews.length <= 10, 'keys 1..9 and 0 reach at most 10 views');
@@ -306,4 +306,47 @@ test('mission assessment: default is go; gusts, low perigee and site corridor gi
   const sso = applyOrbitPreset({ ...structuredClone(m), siteId: 'vsfb' }, 'sso');
   assert.equal(assessMission(sso, siteOf(sso), v).checks.find((c) => c.label === 'Fırlatma yönü').status, 'go');
   for (const s of sites) assert.ok(Math.abs(s.lat) < 90 && Math.abs(s.lon) <= 180, s.id);
+});
+
+// ---- Earth surface (terrain/) ----
+import { createEarthTerrain } from '../src/terrain/earthTerrain.js';
+import { buildPatch, patchIsStale, patchAngle } from '../src/terrain/surfacePatch.js';
+import { cross as vcross, sub as vsub, dot as vdot } from '../src/core/math.js';
+import { sphereDirections } from '../src/textures/procedural.js';
+
+test('terrain matches the baked texture: same land/sea at texel centres, finite heights', () => {
+  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const T = createEarthTerrain({ seed: 7, detailOctaves: 4 }, tex.meta.thresholds);
+  const dirs = sphereDirections(tex.width, tex.height);
+  let agree = 0, n = 0, land = 0, area = 0; // land share weighted by cos(lat): the grid oversamples the poles
+  for (let p = 0; p < tex.width * tex.height; p += 7) {
+    const s = T.sample(dirs[p * 3], dirs[p * 3 + 1], dirs[p * 3 + 2]);
+    assert.ok(Number.isFinite(s.heightM) && s.heightM >= 0 && s.heightM < T.maxHeightM);
+    const texSea = tex.data[p * 4 + 3] / 255 < 0.3 - 1e-3;
+    if (texSea === s.water) agree++;
+    const w = Math.sqrt(1 - dirs[p * 3 + 1] ** 2);
+    if (!s.water && s.heightM > 0) land += w;
+    area += w;
+    n++;
+  }
+  assert.ok(agree / n > 0.9, `land/sea agreement ${agree / n}`);
+  assert.ok(land / area > 0.2 && land / area < 0.45, `land fraction ${land / area}`);
+});
+
+test('surface patch: centred under the camera, outward winding, reaches past the horizon, rebuilds on move', () => {
+  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const T = createEarthTerrain({ seed: 7, detailOctaves: 4 }, tex.meta.thresholds);
+  const R = 6371000, c = [0.3, 0.5, 0.81];
+  const p = buildPatch(T, c, 2000, R, 16, 24);
+  const P = (i) => [p.positions[i * 3], p.positions[i * 3 + 1], p.positions[i * 3 + 2]];
+  for (let k = 0; k < p.indices.length; k += 3) {
+    const [a, b, d] = [P(p.indices[k]), P(p.indices[k + 1]), P(p.indices[k + 2])];
+    const n = vcross(vsub(b, a), vsub(d, a));
+    assert.ok(vdot(n, p.center) > 0, `triangle ${k / 3} faces down`);
+  }
+  assert.ok(p.angle * R > Math.sqrt(2 * R * 2000), 'patch covers the horizon');
+  near(patchAngle(R, 2000, 0) * R, Math.sqrt(2 * R * 2000), 1e-6);
+  assert.equal(patchIsStale(p, c, 2000, R), false);
+  assert.equal(patchIsStale(p, c, 4000, R), true);
+  assert.equal(patchIsStale(p, [0.31, 0.5, 0.81], 2000, R), true);
 });

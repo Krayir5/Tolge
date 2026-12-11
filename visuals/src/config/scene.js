@@ -43,7 +43,8 @@ export const cameraViews = [
   { id: 'float', label: 'Uzayda süzül', mode: 'fly', anchor: 'moon', lookAt: 'earth', back: 5.5, side: 2.4, up: 0.7, aim: 0.5 },
   { id: 'moon-horizon', label: 'Ay ufku', mode: 'fly', anchor: 'moon', lookAt: 'earth', back: 0, side: 1.03, up: 0, aim: 0.1, sideTowardSun: true, horizonUp: true },
   { id: 'moon', label: 'Ay', target: 'moon', distance: 3.6, yawDeg: 65, pitchDeg: 8 },
-  { id: 'orbiter', label: 'Yörünge aracı', target: 'lunar-orbiter', distance: 0.35, yawDeg: -30, pitchDeg: 15 },
+  // Ground view: fly camera altitudeM above the mission's launch site (nearest land), looking at the horizon.
+  { id: 'ground', label: 'Yeryüzü', mode: 'fly', ground: 'earth', altitudeM: 1800, lookDownDeg: 6, morningDeg: 45 },
   { id: 'earth-moon', label: 'Dünya–Ay', target: 'earth', distance: 120, yawDeg: 50, pitchDeg: 28 },
   { id: 'earth', label: 'Dünya', target: 'earth', distance: 12, yawDeg: -45, pitchDeg: 12 },
   { id: 'mars', label: 'Mars', target: 'mars', distance: 9, yawDeg: 40, pitchDeg: 10 },

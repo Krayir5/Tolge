@@ -56,6 +56,8 @@ export class FlyCamera {
     this.surfaceDistance = Infinity;
     this.speed = 0;
     this.locked = false;
+    // Optional terrain: (node, unitDirWorld) -> ground height [m] above the body's radius, or null.
+    this.groundHeight = null;
     if (element) this._attach(element);
   }
 
@@ -89,6 +91,14 @@ export class FlyCamera {
       this.anchorId = near.node.cfg.id;
       this.rel = sub(world, near.node.position);
     }
+    // Terrain bodies: measure to the ground under the camera, not to the bare sphere.
+    let groundUnits = 0;
+    if (near.node && this.groundHeight && near.node.cfg.realRadiusKm) {
+      const rel = sub(world, near.node.position);
+      const h = this.groundHeight(near.node, normalize(rel));
+      if (h != null) groundUnits = (h / (near.node.cfg.realRadiusKm * 1000)) * bodyRadius(near.node.cfg);
+    }
+    near.surfaceDistance -= groundUnits;
     this.surfaceDistance = near.surfaceDistance;
 
     // Look: apply a share of the pending mouse movement each frame (smooth, no overshoot).
@@ -108,7 +118,7 @@ export class FlyCamera {
     let local = [0, 0, 0];
     for (const code of this.keys) if (MOVE_KEYS[code]) local = add(local, MOVE_KEYS[code]);
     const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 6 : 1;
-    const base = Math.min(Math.max(near.surfaceDistance * this.speedFactor, 0.002), 4000);
+    const base = Math.min(Math.max(near.surfaceDistance * this.speedFactor, 1e-6), 4000);
     this.speed = base * this.speedMul * boost;
     const target = length(local) > 0 ? scale(quatRotate(this.orientation, normalize(local)), this.speed) : [0, 0, 0];
     this.velocity = lerp(this.velocity, target, 1 - Math.exp(-dt * this.damping));
@@ -117,7 +127,10 @@ export class FlyCamera {
     // Never enter a body: push back out to a thin skin above the surface.
     if (near.node) {
       const r = bodyRadius(near.node.cfg);
-      const minD = r + Math.max(0.002, r * 0.002);
+      // Terrain bodies: stand ~2 m above the ground; others keep a thin skin above the sphere.
+      const minD = groundUnits || this.groundHeight && near.node.cfg.terrain
+        ? r + groundUnits + (2 / (near.node.cfg.realRadiusKm * 1000)) * r
+        : r + Math.max(0.002, r * 0.002);
       const d = length(this.rel);
       if (d < minD) {
         const n = normalize(this.rel);

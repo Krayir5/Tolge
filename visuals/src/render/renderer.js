@@ -11,10 +11,17 @@ import { createProgram, uploadMesh, uploadTexture, drawMesh, bindAttrib } from '
 import * as S from './shaders.js';
 import { createSphere, createBoxes, createCircle } from '../core/geometry.js';
 import {
-  DEG, sub, scale, normalize, mat4Multiply, mat4Perspective, mat4LookAt, mat4Compose, mat3Normal,
-  transformPoint, quatMultiply, quatFromAxisAngle, length,
+  DEG, add, sub, scale, dot, normalize, mat4Multiply, mat4Perspective, mat4LookAt, mat4Compose, mat3Normal,
+  transformPoint, quatMultiply, quatFromAxisAngle, quatRotate, quatConjugate, length,
 } from '../core/math.js';
 import { bakeTexture, bakeDetailTile } from '../textures/procedural.js';
+import { createEarthTerrain } from '../terrain/earthTerrain.js';
+import { buildPatch, patchIsStale } from '../terrain/surfacePatch.js';
+
+const smoothstep = (a, b, x) => {
+  const t = Math.min(Math.max((x - a) / (b - a), 0), 1);
+  return t * t * (3 - 2 * t);
+};
 import { createStarfield, createDust } from '../scene/starfield.js';
 import { orbitFrame } from '../scene/scene.js';
 import { models } from '../config/models.js';
@@ -48,12 +55,15 @@ export class Renderer {
     this.viewProj = null;
     this.eye = [0, 0, 0];
     this.items = new Map(); // node id -> GPU resources
+    this.terrains = new Map(); // node id -> terrain sampler (terrain/earthTerrain.js)
+    this.patches = new Map(); // node id -> { data, gpu } ground patch under the camera
     this.sphereCache = new Map();
     const p = (v, f) => createProgram(gl, v, f);
     this.prog = {
       body: p(S.bodyVert, S.bodyFrag),
       atmo: p(S.bodyVert, S.atmosphereFrag),
       scatter: p(S.bodyVert, S.scatterFrag),
+      terrain: p(S.terrainVert, S.terrainFrag),
       stars: p(S.starVert, S.starFrag),
       glow: p(S.glowVert, S.glowFrag),
       line: p(S.lineVert, S.lineFrag),
@@ -120,10 +130,66 @@ export class Renderer {
         item.mesh = this._sphere(cfg);
         item.surface = cfg.texture ? await this._texture(cfg.texture, cfg) : { tex: this.white, texel: [0, 0], meta: {} };
         if (cfg.clouds) item.clouds = await this._texture({ type: 'clouds', ...cfg.clouds }, cfg);
+        // Close-up terrain shares the texture's noise and elevation thresholds.
+        if (cfg.terrain && item.surface.meta.thresholds) {
+          this.terrains.set(cfg.id, createEarthTerrain({ ...cfg.texture, ...cfg.terrain }, item.surface.meta.thresholds));
+        }
       }
       this.items.set(cfg.id, item);
     }
     onProgress('', 1);
+  }
+
+  _drawTerrain(scene, eye, rel, vp, lightPos, lightColor, sun) {
+    const gl = this.gl;
+    for (const [id, terrain] of this.terrains) {
+      const node = scene.byId.get(id), cfg = node.cfg;
+      const Rm = cfg.realRadiusKm * 1000, upm = cfg.radius / Rm;
+      const local = quatRotate(quatConjugate(node.rotation), sub(eye, node.position));
+      const altM = length(local) / upm - Rm;
+      if (altM > cfg.terrain.maxAltitudeKm * 1000) continue;
+      let p = this.patches.get(id);
+      if (!p || patchIsStale(p.data, local, altM, Rm)) {
+        const data = buildPatch(terrain, local, Math.max(altM, 1), Rm);
+        if (p) for (const buf of [p.gpu.pos, p.gpu.nrm, p.gpu.col, p.gpu.idx]) gl.deleteBuffer(buf);
+        const gpu = uploadMesh(gl, { positions: data.positions, normals: data.normals, indices: data.indices });
+        gpu.col = uploadMesh(gl, { positions: data.colors }).pos;
+        p = { data, gpu };
+        this.patches.set(id, p);
+      }
+      // Patch origin in world space (doubles), then camera-relative: stays precise at metre scale.
+      const originWorld = add(node.position, quatRotate(node.rotation, scale(p.data.origin, upm)));
+      const model = mat4Compose(rel(originWorld), node.rotation, upm);
+      const up = normalize(sub(eye, node.position));
+      const sunUp = sun ? dot(up, normalize(sub(sun.position, eye))) : 1;
+      const day = smoothstep(-0.1, 0.25, sunUp);
+      const t = this.prog.terrain;
+      t.use();
+      t.set('uLogDepth', LOG_DEPTH);
+      t.set('uViewProj', vp);
+      t.set('uModel', model);
+      t.set('uNormalMat', mat3Normal(model));
+      t.set('uLightPos', lightPos);
+      // Same eye adaptation as the sky (scattering groundExposure): brighter ground when low.
+      const s = cfg.atmosphere && cfg.atmosphere.scattering;
+      const exposure = 1 + ((s && s.groundExposure ? 1.8 : 1) - 1) * (1 - smoothstep(10000, 60000, altM));
+      t.set('uLightColor', scale(lightColor, exposure));
+      t.set('uAmbient', add(this.config.ambient, scale([0.1, 0.12, 0.14], day))); // skylight
+      t.set('uFogColor', scale([0.6, 0.68, 0.78], 0.06 + 0.74 * day));
+      t.set('uFogDist', 120000 * upm * Math.exp(Math.max(altM, 0) / 8000)); // thinner air, clearer view
+      t.set('uFogAmount', 1 - smoothstep(30000, 120000, altM));
+      t.set('uMetres', 1 / upm);
+      // Patch origins are millions of metres; fold them into the noise period (102.4 km) so the
+      // shader's float coordinates stay small. The noise wraps at that period: no seam.
+      t.set('uOffset', p.data.origin.map((v) => ((v % 102400) + 102400) % 102400));
+      bindAttrib(gl, 0, p.gpu.pos, 3);
+      bindAttrib(gl, 1, p.gpu.nrm, 3);
+      bindAttrib(gl, 2, null);
+      bindAttrib(gl, 3, p.gpu.col, 4);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, p.gpu.idx);
+      gl.drawElements(gl.TRIANGLES, p.gpu.count, gl.UNSIGNED_SHORT, 0);
+      bindAttrib(gl, 3, null);
+    }
   }
 
   // Replace the designed vehicle's meshes (parts from design/rocketMesh.js).
@@ -185,6 +251,7 @@ export class Renderer {
       st.set('uMode', mode);
       st.set('uEye', eye);
       st.set('uCell', cell);
+      st.set('uDim', starDim);
       bindAttrib(gl, 0, pts.pos, 3);
       bindAttrib(gl, 1, null);
       bindAttrib(gl, 2, null);
@@ -194,6 +261,17 @@ export class Renderer {
       bindAttrib(gl, 3, null);
       bindAttrib(gl, 4, null);
     };
+    // Inside a sunlit atmosphere the sky outshines the stars.
+    let starDim = 1;
+    for (const node of scene.nodes) {
+      const s = node.cfg.atmosphere && node.cfg.atmosphere.scattering;
+      if (!s) continue;
+      const d = sub(eye, node.position), r = length(d);
+      const altKm = (r / node.cfg.radius - 1) * node.cfg.realRadiusKm;
+      const sunUp = sun ? dot(scale(d, 1 / r), normalize(sub(sun.position, node.position))) : -1;
+      const day = smoothstep(-0.12, 0.12, sunUp) * (1 - smoothstep(25, 90, altKm));
+      starDim = Math.min(starDim, 1 - 0.97 * day);
+    }
     drawPoints(this.stars, 0);
     if (this.nearStars) drawPoints(this.nearStars, 1);
 
@@ -274,6 +352,9 @@ export class Renderer {
       drawBody(mat4Compose(t, node.rotation, shapeScale(cfg)), item.mesh, item.surface.tex, item.surface.texel, mat, 0);
     }
 
+    // Ground patch under the camera (terrain bodies only, below terrain.maxAltitudeKm). Opaque.
+    this._drawTerrain(scene, eye, rel, vp, lightPos, lightColor, sun);
+
     // Translucent passes: no depth writes.
     gl.depthMask(false);
     gl.enable(gl.BLEND);
@@ -312,8 +393,13 @@ export class Renderer {
       if (!item || !item.clouds) continue;
       const c = node.cfg.clouds;
       const drift = quatMultiply(node.rotation, quatFromAxisAngle([0, 1, 0], tDays * (c.speed || 0)));
+      // The cloud shell is a low-resolution texture: fade it out on the way down to the ground
+      // (it would cover the whole sky as a blur), fully shown again from ~60 km up.
+      const altKm = node.cfg.realRadiusKm ? (length(sub(eye, node.position)) / node.cfg.radius - 1) * node.cfg.realRadiusKm : Infinity;
+      const fade = node.cfg.terrain ? smoothstep(25, 60, altKm) : 1;
+      if (fade <= 0) continue;
       drawBody(mat4Compose(rel(node.position), drift, shapeScale(node.cfg, c.scale || 1.01)),
-        item.mesh, item.clouds.tex, item.clouds.texel, { wrap: 0.1 }, 1);
+        item.mesh, item.clouds.tex, item.clouds.texel, { wrap: 0.1 }, fade);
     }
 
     // Atmosphere rims (additive).
@@ -363,7 +449,10 @@ export class Renderer {
       sc.set('uBetaM', s.mie);
       sc.set('uScaleH', [s.rayleighHeightKm, s.mieHeightKm]);
       sc.set('uMieG', s.mieG);
-      sc.set('uSunPower', s.sunPower);
+      // sunPower is tuned for the view from orbit; down in the air the eye adapts to the bright
+      // sky, so raise the exposure toward groundExposure below ~60 km.
+      const altKm = (Math.hypot(...center) / node.cfg.radius - 1) * node.cfg.realRadiusKm;
+      sc.set('uSunPower', s.sunPower * (1 + ((s.groundExposure || 1) - 1) * (1 - smoothstep(10, 60, altKm))));
       drawMesh(gl, item.mesh);
     }
     gl.cullFace(gl.BACK);

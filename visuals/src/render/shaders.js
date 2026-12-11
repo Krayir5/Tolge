@@ -46,7 +46,7 @@ void main() {
 `;
 
 // Lambert + wrap lighting, height-map bump, optional ocean specular.
-// uAlphaMode 0: opaque, texture alpha is height. 1: texture alpha is coverage (clouds).
+// uAlphaMode 0: opaque, texture alpha is height. > 0: texture alpha is coverage (clouds), scaled by uAlphaMode.
 export const bodyFrag = `${FRAG_PRECISION}
 uniform sampler2D uTex;
 uniform vec2 uTexel;
@@ -108,7 +108,7 @@ void main() {
   }
   vec3 albedo = tex.rgb * uTint * detail;
   vec3 col = albedo * (uAmbient + uLightColor * diff) + uLightColor * spec + albedo * uEmissive;
-  float alpha = uAlphaMode > 0.5 ? tex.a * clamp(diff * 1.5 + 0.1, 0.0, 1.0) : 1.0;
+  float alpha = uAlphaMode > 0.0 ? tex.a * clamp(diff * 1.5 + 0.1, 0.0, 1.0) * uAlphaMode : 1.0;
   gl_FragColor = vec4(col, alpha);
 }
 `;
@@ -227,11 +227,91 @@ void main() {
 `;
 
 export const starFrag = `${FRAG_PRECISION}
+uniform float uDim; // 1 in space, ~0 under a bright daytime sky
 varying vec3 vColor;
 void main() {
   float d = length(gl_PointCoord - 0.5);
   float a = smoothstep(0.5, 0.0, d);
-  gl_FragColor = vec4(vColor * a * a, 1.0);
+  gl_FragColor = vec4(vColor * a * a * uDim, 1.0);
+}
+`;
+
+// Close-up ground patch (terrain/surfacePatch.js): vertex colours, A = water flag.
+// Lambert sun light, sun glint and sky reflection on water, distance haze toward the sky colour.
+export const terrainVert = `${LOG_DEPTH}
+attribute vec3 aPos;
+attribute vec3 aNormal;
+attribute vec4 aColor;
+uniform mat4 uModel;
+uniform mat4 uViewProj;
+uniform mat3 uNormalMat;
+varying vec3 vWorldPos;
+varying vec3 vNormal;
+varying vec4 vColor;
+varying vec3 vLocal; // metres, patch frame (precise enough for metre-scale noise)
+void main() {
+  vec4 wp = uModel * vec4(aPos, 1.0);
+  vWorldPos = wp.xyz;
+  vLocal = aPos;
+  vNormal = normalize(uNormalMat * aNormal);
+  vColor = aColor;
+  gl_Position = logDepth(uViewProj * wp);
+}
+`;
+
+export const terrainFrag = `${FRAG_PRECISION}
+uniform vec3 uLightPos;
+uniform vec3 uLightColor;
+uniform vec3 uAmbient;
+uniform vec3 uFogColor;
+uniform float uFogDist;   // distance (visual units) where haze reaches ~63 %
+uniform float uFogAmount; // 0 above the atmosphere, 1 near the ground
+uniform float uMetres;    // metres per visual unit
+uniform vec3 uOffset;     // patch origin offset [m], keeps the noise fixed to the ground across rebuilds
+varying vec3 vWorldPos;
+varying vec3 vNormal;
+varying vec4 vColor;
+varying vec3 vLocal;
+
+// Lattice wraps every "per" cells, so the 102.4 km offset fold (uOffset) is seamless.
+float hash(vec3 p, float per) {
+  p = mod(p, per);
+  return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+}
+float vnoise(vec3 p, float per) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash(i, per), hash(i + vec3(1, 0, 0), per), f.x), mix(hash(i + vec3(0, 1, 0), per), hash(i + vec3(1, 1, 0), per), f.x), f.y),
+             mix(mix(hash(i + vec3(0, 0, 1), per), hash(i + vec3(1, 0, 1), per), f.x), mix(hash(i + vec3(0, 1, 1), per), hash(i + vec3(1, 1, 1), per), f.x), f.y), f.z);
+}
+// Ground detail below the mesh resolution, each octave faded out before it would shimmer.
+float groundDetail(vec3 p, float dist) {
+  float s = 0.0;
+  for (int i = 0; i < 5; i++) {
+    float w = 6.25 * pow(4.0, float(i)); // 6 m .. 1.6 km
+    float fade = 1.0 - smoothstep(w * 60.0, w * 200.0, dist);
+    s += (vnoise(p / w, 102400.0 / w) - 0.5) * fade;
+  }
+  return s;
+}
+
+void main() {
+  vec3 n = normalize(vNormal);
+  vec3 L = normalize(uLightPos - vWorldPos);
+  vec3 V = normalize(-vWorldPos);
+  float water = vColor.a;
+  float diff = max(dot(n, L), 0.0);
+  float distM = length(vWorldPos) * uMetres;
+  float g = groundDetail(vLocal + uOffset, distM);
+  vec3 base = vColor.rgb * (1.0 + g * 0.55 * (1.0 - water));
+  base = mix(base, base * vec3(0.75, 1.05, 0.7), clamp(g * 1.5, 0.0, 1.0) * (1.0 - water)); // greener hollows
+  vec3 col = base * (uLightColor * diff + uAmbient);
+  // Water: sun glint plus a fresnel reflection of the sky.
+  float fres = pow(1.0 - max(dot(n, V), 0.0), 5.0);
+  col = mix(col, uFogColor, water * fres * 0.4);
+  col += water * uLightColor * pow(max(dot(reflect(-L, n), V), 0.0), 300.0) * 0.4;
+  float haze = (1.0 - exp(-length(vWorldPos) / uFogDist)) * uFogAmount;
+  gl_FragColor = vec4(mix(col, uFogColor, haze), 1.0);
 }
 `;
 
