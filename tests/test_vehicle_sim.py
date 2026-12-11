@@ -159,3 +159,21 @@ def test_guard_excludes_paused_time(tmp_path):
         _time.sleep(0.1)          # deliberate UI pacing must not trip the 30 s budget
     g.check(0.0, np.zeros(3))
     assert g.elapsed < 0.05
+
+
+def test_euler_axisymmetric_torque_free_matches_analytic_precession():
+    """Murman et al. 2003 (caganmakale D2) validation case: for I1 = I_axial,
+    I2 = I3 = I_t: ω1 constant, ω2 = A cos λt, ω3 = −A sin λt with
+    λ = (I_t − I_a)/I_t · ω1  (from I3 ω̇3 = (I1 − I2) ω1 ω2)."""
+    from physics.mass_properties import Assembly, Part, cylinder_inertia
+    asm = Assembly([Part("body", 100.0, [0, 0, 0], cylinder_inertia(100.0, 0.5, 3.0))])
+    veh = Vehicle(asm)
+    dyn = Dynamics(veh, gravity="none", atmosphere_on=False, earth_rotation=False)
+    w0 = np.array([2.0, 0.3, 0.0])
+    res = simulate(dyn, _state(veh, w=w0), 0.0, 10.0, 0.005, record_every=20)
+    I = asm.properties().inertia
+    lam = (I[1, 1] - I[0, 0]) / I[1, 1] * w0[0]
+    t = res.t
+    expected = np.column_stack([np.full_like(t, w0[0]), 0.3 * np.cos(lam * t), -0.3 * np.sin(lam * t)])
+    assert np.max(np.abs(res.y[:, W] - expected)) < 1e-8
+    assert np.max(np.abs(np.linalg.norm(res.y[:, Q], axis=1) - 1)) < 1e-12

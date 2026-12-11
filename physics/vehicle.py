@@ -71,6 +71,8 @@ class Dynamics:
     earth_rotation: bool = True
     throttle: Callable[[float], float] = lambda t: 1.0
     control_torque: Callable | None = None   # f(t, y, mass_props) -> M_B
+    atm_delta_T: float = 0.0            # K, non-standard day (ISA + ΔT)
+    atm_density_scale: float = 1.0      # 1 + δρ, density dispersion
 
     def with_vehicle(self, vehicle: Vehicle) -> "Dynamics":
         return replace(self, vehicle=vehicle)
@@ -103,9 +105,9 @@ class Dynamics:
         v_air_B = C.T @ v_air_I
 
         zero = np.zeros(3)
-        F_aero, M_aero, rho, circ = zero, zero, 0.0, {}
+        F_aero, M_aero, rho, circ, sound = zero, zero, 0.0, {}, 0.0
         if self.atmosphere_on:
-            rho = atmosphere.density(alt)
+            _, _, rho, sound = atmosphere.properties(alt, self.atm_delta_T, self.atm_density_scale)
             loads = aero_loads(veh.surfaces, veh.body, v_air_B, w, props.cm, rho)
             F_aero, M_aero, circ = loads.force, loads.moment, loads.circulation
 
@@ -133,6 +135,7 @@ class Dynamics:
         speed = float(np.linalg.norm(v_air_B))
         diag = {
             "alt": alt, "rho": rho, "q_dyn": 0.5 * rho * speed**2, "airspeed": speed,
+            "mach": speed / sound if sound > 0 else 0.0,
             "v_air_B": v_air_B, "thrust": thrust, "mdot": mdot, "mass": m, "cm": props.cm,
             "force_B": F_B, "moment_B": M_B, "circulation": circ,
             # per-term contributions to the equations of motion (for fault attribution)

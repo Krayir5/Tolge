@@ -10,6 +10,7 @@ from .residuals import CHANNELS, ROTATIONAL, compute_residuals
 
 PHASES = ("liftoff", "ascent", "max-q", "upper atmosphere", "coast")
 R2_ACCEPT = 0.7
+Z_TOLERANCE = 3.0       # |Δp| ≤ 3σ ⇒ within dispersion, not a fault
 
 
 def phase_labels(tel):
@@ -85,7 +86,12 @@ class DiagnosisReport:
         if self.params and self.params["ranking"]:
             b = self.params["ranking"][0]
             how = "nonlinear-refined" if b.get("refined") else "linear"
-            L.append(f"Best parametric fit ({how}): {b['label']} Δ={b['estimated_delta']:+.4g} {b['unit']} (R²={b['r2']:.2f}).")
+            z = f", {abs(b['z']):.1f}σ of ±3σ tolerance" if "z" in b and np.isfinite(b["z"]) else ""
+            L.append(f"Best parametric fit ({how}): {b['label']} Δ={b['estimated_delta']:+.4g} {b['unit']} (R²={b['r2']:.2f}{z}).")
+            d = self.params.get("dispersion")
+            if d:
+                L.append(f"Dispersion envelope (linear covariance): max exceedance {d['max_exceedance']:.1f}, "
+                         f"{d['fraction_outside']:.0%} of samples outside ±3σ.")
         if self.phase_share:
             ps = ", ".join(f"{k} {v:.0%}" for k, v in sorted(self.phase_share.items(), key=lambda kv: -kv[1]))
             L.append(f"Deviation growth by phase: {ps}.")
@@ -152,11 +158,22 @@ def diagnose(nominal, actual, scenario=None, *, parametric: bool = True, sample_
                              f"Δω={e['delta_omega']:.4f} rad/s, Δv={e['delta_v']:.4f} m/s (no fracture).")}
     elif params and params["ranking"] and params["ranking"][0]["r2"] >= R2_ACCEPT:
         b = params["ranking"][0]
-        cause = {"kind": "parameter", "design_parameter": b["param"], "confidence": b["r2"],
-                 "summary": (f"design parameter '{b['label']}' off nominal by {b['estimated_delta']:+.4g} {b['unit']} "
-                             f"(R²={b['r2']:.2f}); acts via {path}.")}
-        recs.append(f"Inspect/calibrate {b['label']} (estimated {b['nominal'] + b['estimated_delta']:.4g} {b['unit']} "
-                    f"vs nominal {b['nominal']:.4g}).")
+        z = abs(b.get("z", np.inf))
+        delta = f"{b['estimated_delta']:+.4g} {b['unit']} (R²={b['r2']:.2f}, {z:.1f}σ)"
+        if z <= Z_TOLERANCE:
+            cause = {"kind": "dispersion", "design_parameter": b["param"], "confidence": b["r2"], "z": z,
+                     "summary": (f"'{b['label']}' {delta} is within its ±3σ dispersion: expected "
+                                 f"{'environment' if b.get('environment') else 'manufacturing'} variation, "
+                                 f"not a design fault; acts via {path}.")}
+        elif b.get("environment"):
+            cause = {"kind": "environment", "design_parameter": b["param"], "confidence": b["r2"], "z": z,
+                     "summary": f"environment off-nominal: '{b['label']}' {delta}; acts via {path}."}
+            recs.append(f"Not a design fault; re-plan with measured atmosphere or widen margins for {b['label']}.")
+        else:
+            cause = {"kind": "parameter", "design_parameter": b["param"], "confidence": b["r2"], "z": z,
+                     "summary": f"design parameter '{b['label']}' off nominal by {delta}; acts via {path}."}
+            recs.append(f"Inspect/calibrate {b['label']} (estimated {b['nominal'] + b['estimated_delta']:.4g} {b['unit']} "
+                        f"vs nominal {b['nominal']:.4g}; tolerance ±{3 * b['sigma']:.3g}).")
     else:
         cause = {"kind": "unexplained", "design_parameter": None,
                  "summary": f"no single parameter/event explains the residual; model change acts via {path}."}

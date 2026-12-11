@@ -41,6 +41,9 @@ class DesignParams:
     control_torque_max: float = 300.0  # N·m per axis, RCS rate damper authority
     pitch_kick_deg: float = 2.0
     launch_lat_deg: float = 28.5
+    # environment (not design) — lets diagnostics separate the two
+    atm_density_scale: float = 1.0     # 1 + δρ
+    atm_delta_T: float = 0.0           # K, non-standard day
 
     def with_(self, **kw) -> "DesignParams":
         return replace(self, **kw)
@@ -66,6 +69,18 @@ PARAM_SPECS = {
     "fin_strength": ("Fin joint strength", 5e3, 5e5, 5e3, "N", None),
     "control_torque_max": ("RCS torque authority", 0.0, 2000.0, 50.0, "N·m", None),
     "pitch_kick_deg": ("Pitch kick", 0.5, 5.0, 0.1, "deg", None),
+    "atm_density_scale": ("Air density scale (environment)", 0.7, 1.3, 0.01, "×", 0.02),
+    "atm_delta_T": ("ISA temperature offset (environment)", -30.0, 30.0, 1.0, "K", None),
+}
+ENVIRONMENT_PARAMS = frozenset({"atm_density_scale", "atm_delta_T"})
+
+# ±3σ dispersions for linear-covariance fault significance. Aero values follow the
+# C2 dispersion table in caganmakale docs (axial-force ×5.38 %, normal-force ×10 %);
+# density ±10 % follows C2/C3; the rest are assumed manufacturing tolerances.
+DISPERSION_3SIGMA = {
+    "thrust_scale": 0.03, "isp_scale": 0.015, "fin_cant_deg": 0.15, "cm_offset_y": 0.006,
+    "thrust_misalign_deg": 0.15, "body_cd_scale": 0.0538, "fin_cn_alpha_scale": 0.10,
+    "atm_density_scale": 0.10,
 }
 REGRESSION_PARAMS = tuple(k for k, v in PARAM_SPECS.items() if v[5] is not None)
 RATE_DAMPER_GAIN = 2000.0  # N·m per rad/s
@@ -99,7 +114,8 @@ def rate_damper(max_torque: float):
 
 
 def make_dynamics(p: DesignParams) -> Dynamics:
-    return Dynamics(build_vehicle(p), gravity="j2", control_torque=rate_damper(p.control_torque_max))
+    return Dynamics(build_vehicle(p), gravity="j2", control_torque=rate_damper(p.control_torque_max),
+                    atm_delta_T=p.atm_delta_T, atm_density_scale=p.atm_density_scale)
 
 
 def pad_frame(lat_deg: float):
