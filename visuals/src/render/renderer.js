@@ -53,6 +53,7 @@ export class Renderer {
     this.prog = {
       body: p(S.bodyVert, S.bodyFrag),
       atmo: p(S.bodyVert, S.atmosphereFrag),
+      scatter: p(S.bodyVert, S.scatterFrag),
       stars: p(S.starVert, S.starFrag),
       glow: p(S.glowVert, S.glowFrag),
       line: p(S.lineVert, S.lineFrag),
@@ -326,7 +327,7 @@ export class Renderer {
     for (const node of scene.nodes) {
       const atm = node.cfg.atmosphere;
       const item = this.items.get(node.cfg.id);
-      if (!atm || !item) continue;
+      if (!atm || !item || atm.scattering) continue;
       const model = mat4Compose(rel(node.position), node.rotation, shapeScale(node.cfg, atm.scale || 1.03));
       a.set('uModel', model);
       a.set('uNormalMat', mat3Normal(model));
@@ -335,6 +336,37 @@ export class Renderer {
       a.set('uPower', atm.power || 3);
       drawMesh(gl, item.mesh);
     }
+
+    // Scattering atmospheres: front faces from outside the shell, back faces from inside it,
+    // so the shell always covers the sky it shades and still depth-tests against the planet.
+    const sc = this.prog.scatter;
+    sc.use();
+    sc.set('uLogDepth', LOG_DEPTH);
+    sc.set('uViewProj', vp);
+    sc.set('uLightPos', lightPos);
+    for (const node of scene.nodes) {
+      const atm = node.cfg.atmosphere, s = atm && atm.scattering;
+      const item = this.items.get(node.cfg.id);
+      if (!s || !item) continue;
+      const top = 1 + s.heightKm / node.cfg.realRadiusKm;
+      const center = rel(node.position);
+      const inside = Math.hypot(...center) < node.cfg.radius * top;
+      gl.cullFace(inside ? gl.FRONT : gl.BACK);
+      const model = mat4Compose(center, node.rotation, node.cfg.radius * top);
+      sc.set('uModel', model);
+      sc.set('uNormalMat', mat3Normal(model));
+      sc.set('uCenter', center);
+      sc.set('uRadius', node.cfg.radius);
+      sc.set('uRadiusKm', node.cfg.realRadiusKm);
+      sc.set('uAtmoTop', top);
+      sc.set('uBetaR', s.rayleigh);
+      sc.set('uBetaM', s.mie);
+      sc.set('uScaleH', [s.rayleighHeightKm, s.mieHeightKm]);
+      sc.set('uMieG', s.mieG);
+      sc.set('uSunPower', s.sunPower);
+      drawMesh(gl, item.mesh);
+    }
+    gl.cullFace(gl.BACK);
 
     // Sun corona billboard, facing the camera.
     if (sun && sun.cfg.glow) {

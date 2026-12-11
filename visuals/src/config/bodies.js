@@ -18,7 +18,9 @@
 //                     or { url: 'assets/textures/x.jpg' } for an image (see README)
 //   material          { bump, wrap, spec, specPower, tint, emissive, detail }
 //   clouds            { seed, coverage, scale, speed } extra transparent shell (texture type 'clouds')
-//   atmosphere        { color, scale, intensity, power } additive rim glow shell
+//   atmosphere        { color, scale, intensity, power } additive rim glow shell, or
+//                     { scattering: { heightKm, rayleigh[3], rayleighHeightKm, mie, mieHeightKm,
+//                       mieG, sunPower } } physically based Rayleigh + Mie single scattering
 //   detail            'high' | 'normal' | 'low' mesh density relative to the quality preset
 //   model             craft only: key in config/models.js;  size: craft scale in visual units
 //   glow, light       star only: corona billboard and the light it emits
@@ -44,8 +46,15 @@ export const bodies = [
     spin: { periodDays: 0.997, tiltDeg: 23.44 },
     texture: { type: 'earth', seed: 7, oceanFraction: 0.68 },
     material: { bump: 0.6, wrap: 0.04, spec: 0.55, specPower: 36 },
-    clouds: { seed: 11, coverage: 0.52, scale: 1.012, speed: 1.2 },
-    atmosphere: { color: [0.35, 0.62, 1.0], scale: 1.04, intensity: 1.5, power: 2.6 },
+    clouds: { seed: 11, coverage: 0.52, scale: 1.003, speed: 1.2 }, // ~19 km: below the 100 km scattering shell
+    // Physically based single scattering (renderer scatter pass) instead of a rim glow.
+    // Sea-level coefficients per km (Rayleigh for 680/550/440 nm), scale heights in km.
+    atmosphere: {
+      scattering: {
+        heightKm: 100, rayleigh: [0.0058, 0.0135, 0.0331], rayleighHeightKm: 8,
+        mie: 0.021, mieHeightKm: 1.2, mieG: 0.76, sunPower: 13,
+      },
+    },
     detail: 'high',
   },
   {

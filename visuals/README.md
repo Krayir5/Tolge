@@ -4,7 +4,7 @@ Bağımlılıksız 3B uzay sahnesi ve **araç tasarım arayüzü**. Girilen değ
 oluşturulur. Ham madde, boyut ve kütle analizi canlı olarak hesaplanır. Açılışta kamera bu aracı
 Dünya yörüngesinde takip eder (bkz. [Araç tasarımı](#araç-tasarımı)). `C` ile **serbest uçuş
 (birinci şahıs)** kamerasına geçilir: 360° bakış, 6 serbestlik dereceli hareket, yumuşak sönümleme. Sahnede Ay (ayrıntılı krater/maria dokusu, kabartma gölgeleme, yakında
-ince yüzey ayrıntısı), Dünya (okyanus parlaması, bulut katmanı, atmosfer), Venüs, Mars, Phobos, Deimos,
+ince yüzey ayrıntısı), Dünya (okyanus parlaması, bulut katmanı, fiziksel atmosfer saçılması), Venüs, Mars, Phobos, Deimos,
 iki uydu modeli, yıldız alanı (Samanyolu bandı) ve Güneş ışığı/halesi.
 
 **Bu klasör yalnızca görseldir.** `physics/`, `diagnostics/` ve `ui/` koduna dokunmaz, onları
@@ -115,7 +115,7 @@ Kamera-göreli çizim (konumlar CPU'da göz konumundan çıkarılır) Float32 ti
 3. **Opak cisimler**: Güneş (ışıyan), gezegenler, aylar, uydular.
 4. **Uzay tozu** (`dust`, yalnızca serbest uçuşta): göz çevresinde `cell` boyutunda tekrarlayan
    sönük zerreler. Hareket edince yanınızdan akarlar ve yakın mesafe derinliği hissi verirler.
-5. Yörünge çizgileri → bulutlar → atmosfer kenarı → Güneş halesi (saydam katmanlar).
+5. Yörünge çizgileri → bulutlar → atmosfer kenarı / saçılma kabuğu → Güneş halesi (saydam katmanlar).
 
 Ebeveyn hiyerarşisi `bodies.js` içinde: Güneş → Dünya → Ay → Ay yörünge aracı;
 Dünya → alçak yörünge uydusu; Güneş → Venüs; Güneş → Mars → Phobos, Deimos.
@@ -179,6 +179,15 @@ Her kayıt bir cisimdir; alanlar dosyanın başında açıklanmıştır. Örnek,
 - `material`: `bump` (kabartma gücü), `wrap` (gölge sınırını yumuşatır; Ay için 0 = keskin
   terminatör), `spec` / `specPower` (Dünya'da yalnızca okyanusta parlama), `tint`, `emissive`.
 - `atmosphere`: `color`, `scale` (kabuk yarıçapı çarpanı), `intensity`, `power` (kenar keskinliği).
+  Basit kenar halesidir (Venüs, Mars).
+- `atmosphere.scattering` (Dünya): fiziksel **tek saçılma** (Rayleigh + Mie), `scatterFrag`.
+  Her piksel için göz ışını atmosfer kabuğuna ve gezegene analitik olarak kesilir. Işın boyunca
+  10 örnek alınır, her örnekten Güneş'e 4 örnekle optik derinlik hesaplanır. Gezegen gölgesi de
+  hesaba katılır. Sonuç: yörüngeden ince mavi ufuk kenarı, yüzeyde mavi pus, terminatörde
+  kızıllaşma, gece tarafında saçılma yok. Alanlar: `heightKm` (kabuk yüksekliği), `rayleigh`
+  (deniz seviyesi katsayısı, 1/km, R-G-B), `rayleighHeightKm` (ölçek yüksekliği), `mie`,
+  `mieHeightKm`, `mieG` (ileri saçılma), `sunPower` (pozlama). Pus fazlaysa `sunPower`'ı düşürün.
+  Kamera kabuğun dışındayken ön yüzler, içindeyken arka yüzler çizilir.
 - Işık kaynağı `kind: 'star'` olan cisimdir; `light.color`, `light.intensity`. Gece tarafının
   dolgu ışığı `src/config/scene.js` → `ambient`.
 - Gölgelendiriciler `src/render/shaders.js` içindedir (gövde, atmosfer, yıldız/toz, hale, çizgi).

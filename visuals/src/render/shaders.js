@@ -131,6 +131,72 @@ void main() {
 }
 `;
 
+// Physically based single scattering (Rayleigh + Mie) for a planet seen from space.
+// Drawn on the atmosphere shell; every fragment re-casts the eye ray analytically, so the shell
+// mesh only marks where to shade. Work is in planet radii (planet = 1, shell = uAtmoTop), optical
+// depth in km. 10 view samples x 4 light samples: cheap enough for integrated GPUs.
+export const scatterFrag = `${FRAG_PRECISION}
+uniform vec3 uCenter;      // planet centre, camera-relative (camera at the origin)
+uniform float uRadius;     // planet radius in visual units
+uniform float uRadiusKm;   // planet radius in km
+uniform float uAtmoTop;    // shell radius in planet radii (1 + height / radius)
+uniform vec3 uBetaR;       // Rayleigh scattering per km at sea level
+uniform float uBetaM;      // Mie scattering per km at sea level
+uniform vec2 uScaleH;      // Rayleigh, Mie scale heights in km
+uniform float uMieG;       // Mie anisotropy
+uniform float uSunPower;
+uniform vec3 uLightPos;
+varying vec3 vWorldPos;
+
+// Ray / sphere at the origin: returns (near, far) distances, far < near when missed.
+vec2 hitSphere(vec3 ro, vec3 rd, float r) {
+  float b = dot(ro, rd), c = dot(ro, ro) - r * r, d = b * b - c;
+  if (d < 0.0) return vec2(1.0, -1.0);
+  d = sqrt(d);
+  return vec2(-b - d, -b + d);
+}
+
+vec2 density(vec3 p) {
+  float h = (length(p) - 1.0) * uRadiusKm;
+  return exp(-max(h, 0.0) / uScaleH);
+}
+
+void main() {
+  vec3 ro = -uCenter / uRadius;               // eye in planet space
+  vec3 rd = normalize(vWorldPos);
+  vec3 L = normalize(uLightPos - uCenter);
+  vec2 atm = hitSphere(ro, rd, uAtmoTop);
+  if (atm.y < 0.0) discard;
+  float t0 = max(atm.x, 0.0), t1 = atm.y;
+  vec2 ground = hitSphere(ro, rd, 1.0);
+  if (ground.x > 0.0) t1 = min(t1, ground.x);
+  float ds = (t1 - t0) / 10.0;
+  vec2 depthView = vec2(0.0);
+  vec3 sumR = vec3(0.0), sumM = vec3(0.0);
+  for (int i = 0; i < 10; i++) {
+    vec3 p = ro + rd * (t0 + ds * (float(i) + 0.5));
+    vec2 d = density(p) * ds * uRadiusKm;
+    depthView += d;
+    // Planet shadow: no sunlight reaches this sample.
+    vec2 g = hitSphere(p, L, 1.0);
+    if (g.x > 0.0) continue;
+    float tl = hitSphere(p, L, uAtmoTop).y, dl = tl / 4.0;
+    vec2 depthLight = vec2(0.0);
+    for (int j = 0; j < 4; j++) depthLight += density(p + L * dl * (float(j) + 0.5)) * dl * uRadiusKm;
+    vec3 tau = uBetaR * (depthView.x + depthLight.x) + 1.1 * uBetaM * (depthView.y + depthLight.y);
+    vec3 att = exp(-tau);
+    sumR += d.x * att;
+    sumM += d.y * att;
+  }
+  float mu = dot(rd, L);
+  float phaseR = 0.0596831 * (1.0 + mu * mu);
+  float g2 = uMieG * uMieG;
+  float phaseM = 0.1193662 * (1.0 - g2) * (1.0 + mu * mu) / ((2.0 + g2) * pow(1.0 + g2 - 2.0 * uMieG * mu, 1.5));
+  vec3 c = uSunPower * (sumR * uBetaR * phaseR + sumM * uBetaM * phaseM);
+  gl_FragColor = vec4(1.0 - exp(-c), 1.0);   // soft exposure, additive blend
+}
+`;
+
 // Point layers. uMode 0: sky stars at infinity (rotate only, no parallax).
 // 1: world-fixed star shell (parallax on long flights). 2: space dust in a cell of size uCell
 // that wraps around the eye, so nearby specks always stream past while moving.
