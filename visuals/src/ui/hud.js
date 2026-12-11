@@ -1,9 +1,10 @@
 // HTML overlay: view buttons, time controls, toggles and body labels. No framework.
 
-export function createHud(root, { views, state, onView, onToggleMode }) {
+export function createHud(root, { views, state, onView, onToggleMode, onMission }) {
   root.innerHTML = `
     <nav class="views" aria-label="Kamera görünümleri"></nav>
     <div class="controls">
+      <button type="button" data-act="mission" title="Görev kurulumu (M)">Görev</button>
       <button type="button" data-act="mode" aria-pressed="false" title="Kamera modu (C)">Serbest uçuş</button>
       <button type="button" data-act="pause" aria-pressed="false">Duraklat</button>
       <label>Zaman <input type="range" min="-3" max="3" step="0.1" value="0" data-act="speed" aria-label="Zaman hızı (log)"></label>
@@ -26,6 +27,7 @@ export function createHud(root, { views, state, onView, onToggleMode }) {
   const pause = $('[data-act=pause]');
   const modeBtn = $('[data-act=mode]');
   modeBtn.addEventListener('click', () => onToggleMode());
+  $('[data-act=mission]').addEventListener('click', () => onMission());
   const speed = $('[data-act=speed]');
   const speedOut = $('[data-out=speed]');
   const labelsBox = $('[data-act=labels]');
@@ -65,6 +67,7 @@ export function createHud(root, { views, state, onView, onToggleMode }) {
     } else if (e.key === 'l' || e.key === 'L') labelsBox.click();
     else if (e.key === 'o' || e.key === 'O') orbitsBox.click();
     else if (e.code === 'KeyC') onToggleMode();
+    else if (e.code === 'KeyM') onMission();
   });
 
   const labelEls = new Map();

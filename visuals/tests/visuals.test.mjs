@@ -262,3 +262,48 @@ test('vehicle flies nose first (body +x along velocity) and is ignored by neares
   const v = scene.byId.get('vehicle');
   assert.notEqual(nearestBody(scene, v.position).node.cfg.id, 'vehicle');
 });
+
+// --- Mission pre-flight: atmosphere, gravity, orbit, azimuth, go/no-go ---
+import { isa, localGravity, orbitElements, launchAzimuth, windComponents, assessMission } from '../src/mission/environment.js';
+import { sites, defaultMission, siteOf, applyOrbitPreset } from '../src/mission/sites.js';
+
+test('ISA, WGS-84 gravity and orbit elements match reference values', () => {
+  const s = isa(0);
+  near(s.T, 288.15); near(s.p, 101325); near(s.rho, 1.225, 1e-4); near(s.a, 340.29, 1e-4);
+  near(isa(11000).T, 216.65); near(isa(11000).p, 22632, 1e-3);
+  near(isa(0, 10).rho, 101325 / (287.05287 * 298.15)); // ISA+10: same pressure, warmer, thinner
+  near(localGravity(0), 9.7803253359); near(localGravity(90), 9.8321849, 1e-6);
+  near(localGravity(45, 1000), localGravity(45) - 3.086e-3);
+  const o = orbitElements(400, 400);
+  near(o.period / 60, 92.56, 1e-3); near(o.vPerigee, 7668.6, 1e-3); near(o.e, 0);
+  const gto = orbitElements(200, 35786);
+  assert.ok(gto.e > 0.7 && gto.vPerigee > o.vPerigee);
+});
+
+test('launch azimuth: due east at i = latitude, polar branches, unreachable below latitude', () => {
+  const v = 7800;
+  near(launchAzimuth(28.6, 28.6, v).inertialDeg, 90, 1e-6);
+  assert.equal(launchAzimuth(28.6, 20, v), null);
+  near(launchAzimuth(10, 90, v).inertialDeg, 0, 1e-9); // polar: due north (inertial)
+  const south = launchAzimuth(34.6, 97.8, v, [140, 210]);
+  assert.ok(south.groundDeg > 180 && south.groundDeg < 200, `${south.groundDeg}`);
+  const w = windComponents(10, 90, 90); // wind from the east while flying east: pure headwind
+  near(w.head, 10); near(w.cross, 0, 1e-9);
+});
+
+test('mission assessment: default is go; gusts, low perigee and site corridor give no-go', () => {
+  const v = analyzeDesign(presets['iki-kademe']);
+  const m = structuredClone(defaultMission);
+  const ok = assessMission(m, siteOf(m), v);
+  assert.equal(ok.status, 'go', ok.checks.filter((c) => c.status !== 'go').map((c) => c.detail).join('; '));
+  assert.ok(ok.dv.rotationGain > 350 && ok.dv.margin > 0);
+  const gust = structuredClone(m); gust.environment.gustSpeed = 20;
+  assert.equal(assessMission(gust, siteOf(gust), v).status, 'nogo');
+  const low = structuredClone(m); low.orbit.perigeeKm = 120;
+  assert.equal(assessMission(low, siteOf(low), v).status, 'nogo');
+  const vsfb = applyOrbitPreset({ ...structuredClone(m), siteId: 'vsfb' }, 'iss'); // NE launch from Vandenberg
+  assert.ok(assessMission(vsfb, siteOf(vsfb), v).checks.some((c) => c.label === 'Fırlatma yönü' && c.status === 'nogo'));
+  const sso = applyOrbitPreset({ ...structuredClone(m), siteId: 'vsfb' }, 'sso');
+  assert.equal(assessMission(sso, siteOf(sso), v).checks.find((c) => c.label === 'Fırlatma yönü').status, 'go');
+  for (const s of sites) assert.ok(Math.abs(s.lat) < 90 && Math.abs(s.lon) <= 180, s.id);
+});

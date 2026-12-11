@@ -90,7 +90,8 @@ print(rapor.text())   # → 'Fin cant misalignment' +0.5 deg (R²=1.00), aero mo
 
 ## Uzay sahnesi (görsel katman)
 
-3B uzay sahnesi ve araç tasarım arayüzü `visuals/` klasöründedir. Roket bileşenleri girilir;
+3B uzay sahnesi, görev kurulumu (fırlatma üssü, rüzgâr/sıcaklık/yerçekimi, hedef yörünge, uçuşa
+hazırlık denetimi) ve araç tasarım arayüzü `visuals/` klasöründedir. Roket bileşenleri girilir;
 ham madde, boyut, kütle/ağırlık merkezi ve kademe Δv analizi canlı hesaplanır. Kamera aracı
 Dünya yörüngesinde takip eder. Sahnede serbest uçuş kamerası; Dünya, Ay, Mars ve uyduları, yıldız alanı da var. Yalnızca görseldir: fizik koduna ve
 `ui/` arayüzüne dokunmaz. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.

@@ -265,5 +265,5 @@ export function createDesignPanel(root, { getDesign, setDesign, onChange, preset
   });
 
   renderComponents();
-  return { renderAnalysis, renderComponents };
+  return { renderAnalysis, renderComponents, setCollapsed };
 }

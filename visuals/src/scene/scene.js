@@ -7,11 +7,14 @@ import { DEG, add, sub, quatFromAxisAngle, quatMultiply, quatRotate, quatIdentit
 const Y = [0, 1, 0];
 
 // Orientation of an orbit plane: node rotation about +y, then inclination about +x.
+// equatorTiltDeg first tilts the reference plane about +z (the parent's axial tilt), so the
+// inclination is measured from the parent's equator instead of the ecliptic.
 export function orbitFrame(orbit) {
-  return quatMultiply(
+  const q = quatMultiply(
     quatFromAxisAngle(Y, (orbit.nodeDeg || 0) * DEG),
     quatFromAxisAngle([1, 0, 0], (orbit.inclinationDeg || 0) * DEG),
   );
+  return orbit.equatorTiltDeg ? quatMultiply(quatFromAxisAngle([0, 0, 1], orbit.equatorTiltDeg * DEG), q) : q;
 }
 
 // Position relative to the parent. Counter-clockwise seen from +y (the ecliptic north).

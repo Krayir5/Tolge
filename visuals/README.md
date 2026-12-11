@@ -1,6 +1,9 @@
 # Mergen · Uzay görsel katmanı (`visuals/`)
 
-Bağımlılıksız 3B uzay sahnesi ve **araç tasarım arayüzü**. Girilen değerlerden bir roket
+Bağımlılıksız 3B uzay sahnesi, **görev kurulumu** (başlangıç ekranı) ve **araç tasarım arayüzü**.
+Açılışta fırlatma yeri, ortam koşulları (rüzgâr, sıcaklık, yerçekimi) ve hedef yörünge seçilir,
+uçuşa hazırlık denetimi yapılır (bkz. [Görev kurulumu](#görev-kurulumu)).
+Araç tasarımı Girilen değerlerden bir roket
 oluşturulur. Ham madde, boyut ve kütle analizi canlı olarak hesaplanır. Açılışta kamera bu aracı
 Dünya yörüngesinde takip eder (bkz. [Araç tasarımı](#araç-tasarımı)). `C` ile **serbest uçuş
 (birinci şahıs)** kamerasına geçilir: 360° bakış, 6 serbestlik dereceli hareket, yumuşak sönümleme. Sahnede Ay (ayrıntılı krater/maria dokusu, kabartma gölgeleme, yakında
@@ -29,9 +32,11 @@ URL parametreleri:
 | `view` | `vehicle`, `vehicle-earth`, `float`, `moon`, `earth`, … | Açılış kamera görünümü (`src/config/scene.js`). Varsayılan `vehicle`. |
 | `day` | `12.5` | Başlangıç zamanı (gün). |
 | `renderer` | `2d` | 2B yedek görünümü zorla. |
+| `start` | `0` | Başlangıç ekranını (görev kurulumu) atla. |
 
 Genel kısayollar: `1`–`9`, `0` görünümler · `C` kamera modu (serbest uçuş ↔ yörünge) ·
-`boşluk` duraklat · `L` etiketler · `O` yörüngeler · `T` tasarım panelini aç/kapat.
+`boşluk` duraklat · `L` etiketler · `O` yörüngeler · `T` tasarım panelini aç/kapat ·
+`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır).
 Bir form alanına yazarken kısayollar çalışmaz.
 
 | Serbest uçuş | |
@@ -76,6 +81,10 @@ visuals/
 │   │   ├── presets.js          hazır tasarımlar (iki kademeli roket, sonda roketi)
 │   │   ├── analysis.js         boyut / ham madde / kütle / kademe analizi, fizik dışa aktarımı
 │   │   └── rocketMesh.js       tasarımdan 3B model (dönel yüzeyler, lüle, kanatçıklar)
+│   ├── mission/                görev ön analizi (DOM'suz, test edilebilir)
+│   │   ├── sites.js            fırlatma üsleri, hazır yörüngeler, varsayılan görev
+│   │   └── environment.js      ISA atmosfer, WGS-84 yerçekimi, yörünge, fırlatma yönü, uygunluk denetimi
+│   ├── ui/startScreen.js       başlangıç ekranı: üs, ortam, yörünge, araç, uçuşa hazırlık
 │   ├── ui/hud.js               düğmeler, zaman kaydırıcısı, etiketler
 │   ├── ui/designPanel.js       tasarım paneli: bileşen düzenleme, analiz, JSON dışa/içe aktarma
 │   └── fallback2d.js           WebGL yoksa 2B canvas görünümü
@@ -228,6 +237,49 @@ araca yukarıdan, Dünya'yı arka plana alarak bakar. Konumlar kameraya göre ç
 
 `qualityPresets` (`low` / `medium` / `high`): doku yüksekliği (512/1024/2048 px) ve küre enlem
 dilimleri (48/96/160). Piksel oranı `maxPixelRatio` (1,5) ile sınırlıdır.
+
+## Görev kurulumu
+
+Sayfa açılınca **Görev kurulumu** ekranı gelir (`M` ya da HUD'daki **Görev** düğmesi yeniden açar).
+Seçimler `localStorage` (`mergen.mission.v1`) altında saklanır. Hesaplar `src/mission/environment.js`
+içindedir. Saf fonksiyonlardır ve birim testleri vardır.
+
+| Bölüm | Girdiler | Hesaplananlar |
+|---|---|---|
+| 1 · Fırlatma yeri | 8 üs ya da özel enlem/boylam/rakım (haritaya tıkla) | dönüş hızı `ω·R·cos φ`, yerel g (WGS-84 Somigliana + serbest hava düzeltmesi), doğrudan ulaşılabilen en düşük eğim (= enlem), güvenli fırlatma koridoru |
+| 2 · Ortam | yer sıcaklığı, yağış/yıldırım, ortalama rüzgâr, hamle, rüzgâr yönü, üst rüzgâr (~12 km), yerçekimi modeli, Dünya'nın dönüşü | ISA+ΔT hava yoğunluğu, basınç, ses hızı; rüzgârın karşı/yan bileşeni |
+| 3 · Hedef yörünge | hazır yörünge (LEO, ISS, SSO, GTO, alt yörünge) ya da yerberi/yeröte/eğim, pitch kick | periyot, dışmerkezlik, yerberi hızı, fırlatma yönü `sin β = cos i / cos φ` (kuzey/güney kolu), dönüş katkısı |
+| 4 · Araç | tasarım panelinden | boyutlar, kütle, ideal Δv, yerel g ile kalkış T/W, ana ham maddeler |
+| 5 · Uçuşa hazırlık | — | Δv bütçesi ve UYGUN / DİKKAT / UYGUN DEĞİL denetimi |
+
+**Δv bütçesi:** gerekli = yerberi hızı + yükseliş kayıpları − Dünya dönüşünün katkısı. Kayıplar
+tipik küçük fırlatıcı değerleridir: yerçekimi 1300, sürükleme 150 × (ρ/1,225), yönlendirme
+100 m/s (`ASCENT_LOSSES`).
+
+**Denetim eşikleri** (`assessMission`):
+
+| Konu | DİKKAT | UYGUN DEĞİL |
+|---|---|---|
+| Kalkış T/W | 1,0–1,2 | ≤ 1,0 |
+| Yer rüzgârı (hamle) | > 10 m/s | > 15 m/s |
+| Üst rüzgâr | > 50 m/s | > 70 m/s |
+| Yer sıcaklığı | < 2 °C ya da > 37 °C | < −10 °C ya da > 45 °C |
+| Yerberi | < 250 km | < 160 km |
+| Δv payı | 0–300 m/s | < 0 |
+| Fırlatma yönü | — | eğim < enlem ya da üssün koridoru dışında |
+| Yağış / yıldırım | — | var |
+
+Güvenli koridor yalnızca iyi bilinen üslerde tanımlıdır: Kennedy 35°–120°, Vandenberg 140°–210°.
+Sinop konumu yaklaşıktır.
+
+**Sahneye etkisi:** "Görevi başlat" deyince araç, sahnede yerberi irtifasında ve seçilen eğimde
+(Dünya'nın ekvatoruna göre) daire yörüngeye geçer. Bu yörünge yalnızca gösterimdir.
+
+**Dışa aktarım:** "Görev dosyasını indir" düğmesi `mergen-gorev.json` dosyasını indirir. İçinde görev, üs,
+ön analiz sonucu ve tasarım vardır. `physics` alanı fizik motorunun anahtarlarını kullanır:
+`launch_lat_deg`, `pitch_kick_deg` (`scenario.DesignParams`), `gravity` (`vehicle.Dynamics`)
+ve araç parça listesi. Rüzgâr ve sıcaklık fizik motorunda henüz yoktur. Şimdilik yalnızca ön
+analizde kullanılır.
 
 ## Araç tasarımı
 

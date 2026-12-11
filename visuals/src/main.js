@@ -11,6 +11,8 @@ import { OrbitCamera } from './render/camera.js';
 import { FlyCamera } from './render/flyCamera.js';
 import { createHud } from './ui/hud.js';
 import { createDesignPanel } from './ui/designPanel.js';
+import { createStartScreen } from './ui/startScreen.js';
+import { defaultMission, siteOf } from './mission/sites.js';
 import { presets, defaultPreset } from './design/presets.js';
 import { analyzeDesign } from './design/analysis.js';
 import { buildRocketMesh } from './design/rocketMesh.js';
@@ -76,10 +78,40 @@ function applyDesign() {
     showOrbitInfo(vehicleNode);
   }
 }
+// --- Mission (start screen): launch site, environment, target orbit. Kept in localStorage. ---
+const MISSION_KEY = 'mergen.mission.v1';
+function loadMission() {
+  const m = structuredClone(defaultMission);
+  try {
+    const saved = JSON.parse(localStorage.getItem(MISSION_KEY));
+    if (saved && saved.orbit) {
+      // Merge over the defaults so fields added later still have values.
+      Object.assign(m, saved, {
+        environment: { ...m.environment, ...saved.environment },
+        customSite: { ...m.customSite, ...saved.customSite },
+        orbit: { ...m.orbit, ...saved.orbit },
+      });
+    }
+  } catch { /* corrupt or unavailable storage: defaults */ }
+  return m;
+}
+const mission = loadMission();
+
+// The decorative vehicle orbit follows the mission: circular at the perigee altitude, with the
+// target inclination measured from Earth's equator.
+function applyMission() {
+  const o = vehicleNode.cfg.orbit;
+  o.radius = earthCfg.radius * (1 + mission.orbit.perigeeKm / earthCfg.realRadiusKm);
+  o.inclinationDeg = mission.orbit.inclinationDeg;
+  o.equatorTiltDeg = (earthCfg.spin && earthCfg.spin.tiltDeg) || 0;
+}
+applyMission();
+
 let designTimer = 0;
 function onDesignChange() {
   analysis = analyzeDesign(design);
   panel.renderAnalysis(analysis);
+  start.update();
   clearTimeout(designTimer);
   designTimer = setTimeout(() => {
     applyDesign();
@@ -93,6 +125,29 @@ const panel = createDesignPanel(document.getElementById('design'), {
   presets,
 });
 panel.renderAnalysis(analysis);
+
+let missionTimer = 0;
+const start = createStartScreen(document.getElementById('start'), {
+  getMission: () => mission,
+  getAnalysis: () => analysis,
+  getDesign: () => design,
+  onChange: () => {
+    clearTimeout(missionTimer);
+    missionTimer = setTimeout(() => {
+      try { localStorage.setItem(MISSION_KEY, JSON.stringify(mission)); } catch { /* storage blocked: keep in memory */ }
+    }, 200);
+  },
+  onLaunch: () => {
+    start.close();
+    applyMission();
+    setView('vehicle');
+  },
+  onEditDesign: () => {
+    start.close();
+    applyMission();
+    panel.setCollapsed(false);
+  },
+});
 
 const qualityName = pickQuality();
 const gl = params.get('renderer') === '2d' ? null : createContext(canvas);
@@ -132,7 +187,8 @@ function showOrbitInfo(node) {
     const t = analysis.ok ? analysis.totals : null;
     hud.setInfo(`<strong>${c.name}</strong>` +
       (t ? `<br>${t.length.toLocaleString('tr-TR', { maximumFractionDigits: 1 })} m · ${(t.totalMass / 1000).toLocaleString('tr-TR', { maximumFractionDigits: 1 })} t` : '') +
-      `<br>Yörünge: ${scene.byId.get(c.parent).cfg.name}, ~400 km (gösterim)` +
+      `<br>Üs: ${siteOf(mission).name}` +
+      `<br>Yörünge: ${mission.orbit.perigeeKm.toLocaleString('tr-TR')} km, eğim ${mission.orbit.inclinationDeg.toLocaleString('tr-TR')}° <small>(gösterim)</small>` +
       `<br><small>Fizik motoru bağlanınca araç simülasyonla hareket edecek.</small>` +
       `<br>${qualityNote}`);
     return;
@@ -193,6 +249,7 @@ const hud = createHud(hudRoot, {
   state,
   onView: setView,
   onToggleMode: () => setMode(state.mode === 'fly' ? 'orbit' : 'fly'),
+  onMission: () => start.open(),
 });
 
 function resize() {
@@ -266,6 +323,7 @@ async function boot() {
   }
   setView(state.viewId, true);
   overlay.hidden = true;
+  if (params.get('start') !== '0') start.open(); // ?start=0 skips the start screen
   requestAnimationFrame(frame);
 }
 
