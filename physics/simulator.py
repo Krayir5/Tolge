@@ -1,0 +1,203 @@
+"""Event-driven fixed-step RK4 simulation with impulsive impacts and
+structural detachment.
+
+Events are hit exactly (the step is shortened to land on the event time, and
+on propellant burnout). Events can also be injected while a run is stepping
+(live UI triggers); they are applied before the next step.
+
+Impact: impulse applied to v (inertial) and ω; the struck part's joint is
+checked against the peak contact force; on fracture the part detaches.
+
+Detachment is kinematically exact for a rigid body: every material point keeps
+its velocity, so ω is unchanged and the remaining CM jumps by Δr_cm with
+velocity v_cm' = v_cm + ω × Δr_cm (linear and angular momentum are conserved
+with the separated part carrying v_cm + ω × (r_part − r_cm)).
+"""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+from .constants import OMEGA_EARTH
+from .frames import quat_to_dcm
+from .guard import RunGuard
+from .impact import check_fracture, resolve_impact
+from .integrators import rk4_step
+from .vehicle import M, Q, R, V, W, Dynamics
+
+_OMEGA_E = np.array([0.0, 0.0, OMEGA_EARTH])
+
+
+@dataclass(frozen=True)
+class ImpactEvent:
+    """Impactor velocity, by precedence: ``relative_velocity_B`` (relative to the
+    struck point, body frame) > ``impactor_velocity_I`` (inertial) > at rest in
+    the (co-rotating) air mass, e.g. a bird."""
+    t: float
+    part: str                       # part struck (its joint is checked)
+    impactor_mass: float
+    point_B: np.ndarray             # contact point, body frame
+    normal_B: np.ndarray            # outward surface normal, body frame
+    impactor_velocity_I: np.ndarray | None = None
+    relative_velocity_B: np.ndarray | None = None
+    restitution: float = 0.1
+    friction: float = 0.3
+    impactor_length: float = 0.2
+    safety_factor: float = 1.0
+    label: str = "impact"
+
+
+@dataclass(frozen=True)
+class DetachEvent:
+    t: float
+    part: str
+    label: str = "detach"
+
+
+@dataclass
+class SimResult:
+    t: np.ndarray
+    y: np.ndarray
+    events: list = field(default_factory=list)
+    dynamics: Dynamics | None = None
+    dynamics_history: list = field(default_factory=list)   # [(t_from, Dynamics)]
+
+    def dynamics_at(self, t: float) -> Dynamics:
+        dyn = self.dynamics_history[0][1]
+        for t0, d in self.dynamics_history:
+            if t0 <= t + 1e-12:
+                dyn = d
+        return dyn
+
+    def detached_mass_before(self, t: float) -> float:
+        return sum(e["part_mass"] for e in self.events if e["kind"] == "detach" and e["t"] <= t + 1e-12)
+
+
+def apply_detachment(dyn: Dynamics, y, part_name: str):
+    """Return (new Dynamics, new state, log dict)."""
+    mp = dyn.propellant(y)
+    new_vehicle, part, delta = dyn.vehicle.detach(part_name, mp)
+    C = quat_to_dcm(y[Q])
+    w = y[W]
+    before = dyn.vehicle.assembly.properties(mp)
+    v_old = y[V].copy()
+    y = y.copy()
+    y[R] = y[R] + C @ delta.dcm
+    y[V] = y[V] + C @ np.cross(w, delta.dcm)
+    y[M] = y[M] + delta.dm
+    part_v_I = v_old + C @ np.cross(w, part.cm - before.cm)
+    log = {"kind": "detach", "part": part_name, "dm": delta.dm, "dcm_B": delta.dcm,
+           "dI_B": delta.dI, "part_mass": part.mass, "part_velocity_I": part_v_I}
+    return dyn.with_vehicle(new_vehicle), y, log
+
+
+def apply_impact(dyn: Dynamics, y, ev: ImpactEvent):
+    mp = dyn.propellant(y)
+    props = dyn.vehicle.assembly.properties(mp)
+    C = quat_to_dcm(y[Q])
+    rho = np.asarray(ev.point_B, float) - props.cm
+    v_point_I = y[V] + C @ np.cross(y[W], rho)
+    if ev.relative_velocity_B is not None:
+        v_rel_B = np.asarray(ev.relative_velocity_B, float)
+    else:
+        if ev.impactor_velocity_I is not None:
+            v_imp_I = np.asarray(ev.impactor_velocity_I, float)
+        else:
+            v_imp_I = np.cross(_OMEGA_E, y[R]) if dyn.earth_rotation else np.zeros(3)
+        v_rel_B = C.T @ (v_imp_I - v_point_I)
+    res = resolve_impact(props, ev.impactor_mass, v_rel_B, ev.point_B, ev.normal_B,
+                         restitution=ev.restitution, friction=ev.friction,
+                         impactor_length=ev.impactor_length)
+    y = y.copy()
+    y[V] = y[V] + C @ res.delta_v
+    y[W] = y[W] + res.delta_omega
+    try:
+        strength = dyn.vehicle.assembly.part(ev.part).joint_strength
+    except KeyError:
+        strength = np.inf  # part already gone
+    frac = check_fracture(res.peak_force, strength, ev.safety_factor) if res.occurred else None
+    logs = [{"kind": "impact", "label": ev.label, "part": ev.part, "result": res, "fracture": frac}]
+    if frac is not None and frac.fractured:
+        dyn, y, dlog = apply_detachment(dyn, y, ev.part)
+        logs.append(dlog)
+    return dyn, y, logs
+
+
+class Simulation:
+    """Steppable simulation. ``inject`` is thread-safe (for live triggers)."""
+
+    def __init__(self, dyn: Dynamics, y0, t0: float, dt: float, *, events=(),
+                 guard: RunGuard | None = None, record_every: int = 1):
+        self.dyn = dyn
+        self.y = np.array(y0, dtype=float)
+        self.t = t0
+        self.dt = dt
+        self.pending = sorted(events, key=lambda e: e.t)
+        self.guard = (guard if guard is not None else RunGuard()).start()
+        self.record_every = record_every
+        self.ts, self.ys, self.log = [t0], [self.y.copy()], []
+        self.history = [(t0, dyn)]
+        self._inbox: list = []
+        self._lock = threading.Lock()
+        self._i = 0
+
+    def inject(self, event):
+        with self._lock:
+            self._inbox.append(event)
+
+    def _apply_due_events(self):
+        with self._lock:
+            for ev in self._inbox:
+                self.pending.append(replace(ev, t=self.t))
+            self._inbox.clear()
+        self.pending.sort(key=lambda e: e.t)
+        new_entries = []
+        while self.pending and self.pending[0].t <= self.t + 1e-12:
+            ev = self.pending.pop(0)
+            if isinstance(ev, ImpactEvent):
+                dyn, self.y, entries = apply_impact(self.dyn, self.y, ev)
+            else:
+                try:
+                    dyn, self.y, entry = apply_detachment(self.dyn, self.y, ev.part)
+                    entries = [entry]
+                except KeyError:
+                    dyn, entries = self.dyn, [{"kind": "noop", "part": ev.part, "reason": "part already detached"}]
+            if dyn is not self.dyn:
+                self.dyn = dyn
+                self.history.append((self.t, dyn))
+            for e in entries:
+                e["t"] = self.t
+            new_entries.extend(entries)
+        self.log.extend(new_entries)
+        return new_entries
+
+    def step(self, t_end: float = np.inf):
+        """Advance one (possibly shortened) RK4 step. Returns events applied before it."""
+        applied = self._apply_due_events()
+        t_next = min(self.t + self.dt, t_end, self.pending[0].t if self.pending else np.inf)
+        ttb = self.dyn.time_to_burnout(self.t, self.y)
+        if 1e-9 < ttb < t_next - self.t:
+            t_next = self.t + ttb
+        self.y = self.dyn.project(t_next, rk4_step(self.dyn, self.t, self.y, t_next - self.t))
+        self.t = t_next
+        self._i += 1
+        self.guard.check(self.t, self.y)
+        if self._i % self.record_every == 0 or self.t >= t_end - 1e-12:
+            self.ts.append(self.t)
+            self.ys.append(self.y.copy())
+        return applied
+
+    def run_until(self, t_end: float) -> SimResult:
+        while self.t < t_end - 1e-12:
+            self.step(t_end)
+        return self.result()
+
+    def result(self) -> SimResult:
+        return SimResult(np.asarray(self.ts), np.asarray(self.ys), list(self.log), self.dyn, list(self.history))
+
+
+def simulate(dyn: Dynamics, y0, t0: float, t_end: float, dt: float, *, events=(),
+             guard: RunGuard | None = None, record_every: int = 1) -> SimResult:
+    return Simulation(dyn, y0, t0, dt, events=events, guard=guard, record_every=record_every).run_until(t_end)

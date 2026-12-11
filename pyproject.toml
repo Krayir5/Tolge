@@ -1,0 +1,14 @@
+[project]
+name = "mergen"
+version = "0.1.0"
+description = "Lightweight satellite & space mission simulation (RK4, J2, impact/detachment, fault diagnostics)"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+gpu = ["cupy"]          # optional; automatic CPU fallback when absent
+dev = ["pytest>=7"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
