@@ -90,8 +90,9 @@ print(rapor.text())   # → 'Fin cant misalignment' +0.5 deg (R²=1.00), aero mo
 
 ## Uzay sahnesi (görsel katman)
 
-Ay merkezli 3B uzay sahnesi (serbest uçuş kamerası; Dünya, Venüs, Mars ve uyduları, yörünge araçları,
-yıldız alanı) `visuals/` klasöründedir. Yalnızca görseldir: fizik koduna ve
+3B uzay sahnesi ve araç tasarım arayüzü `visuals/` klasöründedir. Roket bileşenleri girilir;
+ham madde, boyut, kütle/ağırlık merkezi ve kademe Δv analizi canlı hesaplanır. Kamera aracı
+Dünya yörüngesinde takip eder. Sahnede serbest uçuş kamerası; Dünya, Ay, Mars ve uyduları, yıldız alanı da var. Yalnızca görseldir: fizik koduna ve
 `ui/` arayüzüne dokunmaz. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.
 Çalıştırma ve özelleştirme: [visuals/README.md](visuals/README.md).
 

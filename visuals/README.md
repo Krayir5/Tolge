@@ -1,8 +1,9 @@
 # Mergen · Uzay görsel katmanı (`visuals/`)
 
-Ay merkezli, bağımlılıksız 3B uzay sahnesi. Açılışta **serbest uçuş (birinci şahıs)**
-kamerasıyla Ay'ın yanında uzayda süzülürsünüz: 360° bakış, 6 serbestlik dereceli hareket,
-yumuşak sönümleme. Sahnede Ay (ayrıntılı krater/maria dokusu, kabartma gölgeleme, yakında
+Bağımlılıksız 3B uzay sahnesi ve **araç tasarım arayüzü**. Girilen değerlerden bir roket
+oluşturulur. Ham madde, boyut ve kütle analizi canlı olarak hesaplanır. Açılışta kamera bu aracı
+Dünya yörüngesinde takip eder (bkz. [Araç tasarımı](#araç-tasarımı)). `C` ile **serbest uçuş
+(birinci şahıs)** kamerasına geçilir: 360° bakış, 6 serbestlik dereceli hareket, yumuşak sönümleme. Sahnede Ay (ayrıntılı krater/maria dokusu, kabartma gölgeleme, yakında
 ince yüzey ayrıntısı), Dünya (okyanus parlaması, bulut katmanı, atmosfer), Venüs, Mars, Phobos, Deimos,
 iki uydu modeli, yıldız alanı (Samanyolu bandı) ve Güneş ışığı/halesi.
 
@@ -25,12 +26,13 @@ URL parametreleri:
 | Parametre | Örnek | Açıklama |
 |---|---|---|
 | `quality` | `low` / `medium` / `high` | Doku ve küre çözünürlüğü. Verilmezse ≤4 çekirdek veya ≤4 GB bellekte `low` seçilir. |
-| `view` | `float`, `moon-horizon`, `moon`, `earth`, … | Açılış kamera görünümü (`src/config/scene.js`). Varsayılan `float`. |
+| `view` | `vehicle`, `vehicle-earth`, `float`, `moon`, `earth`, … | Açılış kamera görünümü (`src/config/scene.js`). Varsayılan `vehicle`. |
 | `day` | `12.5` | Başlangıç zamanı (gün). |
 | `renderer` | `2d` | 2B yedek görünümü zorla. |
 
 Genel kısayollar: `1`–`9`, `0` görünümler · `C` kamera modu (serbest uçuş ↔ yörünge) ·
-`boşluk` duraklat · `L` etiketler · `O` yörüngeler.
+`boşluk` duraklat · `L` etiketler · `O` yörüngeler · `T` tasarım panelini aç/kapat.
+Bir form alanına yazarken kısayollar çalışmaz.
 
 | Serbest uçuş | |
 |---|---|
@@ -69,7 +71,13 @@ visuals/
 │   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş), starfield.js (yıldız katmanları, toz)
 │   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
 │   ├── bridge/simBridge.js     simülasyon → görsel tek giriş noktası
+│   ├── design/                 araç tasarımı (DOM'suz, test edilebilir)
+│   │   ├── materials.js        malzeme ve yakıt kütüphanesi (yoğunluk, akma, fiyat, renk)
+│   │   ├── presets.js          hazır tasarımlar (iki kademeli roket, sonda roketi)
+│   │   ├── analysis.js         boyut / ham madde / kütle / kademe analizi, fizik dışa aktarımı
+│   │   └── rocketMesh.js       tasarımdan 3B model (dönel yüzeyler, lüle, kanatçıklar)
 │   ├── ui/hud.js               düğmeler, zaman kaydırıcısı, etiketler
+│   ├── ui/designPanel.js       tasarım paneli: bileşen düzenleme, analiz, JSON dışa/içe aktarma
 │   └── fallback2d.js           WebGL yoksa 2B canvas görünümü
 └── tests/visuals.test.mjs      node:test birim testleri
 ```
@@ -93,8 +101,10 @@ visuals/
 ### Yakın / uzak kırpma ve derinlik
 
 Ölçek farkı çok büyüktür: Ay yüzeyinin metreler üstünden Mars'a kadar (≈0,002 → 3000 birim).
-Bu yüzden **logaritmik derinlik tamponu** kullanılır (`shaders.js` → `logDepth`). Tek bir
-24-bit tampon 0,002 ile `FAR = 100000` birim arasını z-çakışması olmadan kapsar. Yakın düzlem
+Bu yüzden **logaritmik derinlik tamponu** kullanılır (`shaders.js` → `logDepth`):
+`z = log2(1 + C·w) / log2(1 + C·FAR)`, `C = LOG_C = 1e6`. `C` sayesinde gerçek ölçekli roket
+(26 m ≈ 1,5·10⁻⁵ birim) birkaç metre uzaktan bile doğru derinlikle çizilir. Tek bir 24-bit tampon,
+santimetre ölçeğinden `FAR = 100000` birime kadar z-çakışması olmadan çalışır. Yakın düzlem
 değeri derinlik hassasiyetini etkilemez; ayrı yakın/uzak ayarı gerekmez.
 Kamera-göreli çizim (konumlar CPU'da göz konumundan çıkarılır) Float32 titremesini önler.
 
@@ -196,16 +206,62 @@ eye = anchor − f·back + r·side + u·up        (görsel birim)
 - `sideTowardSun: true`: `r`'yi Güneş'in olduğu tarafa çevirir (aydınlık kenar).
 - `horizonUp: true`: kameranın yukarısı anchor'dan dışarıdır, ufuk düz durur (`moon-horizon`).
 
-**Yörünge görünümü** (`mode` yok): `target` bir cisim kimliğidir. `target` bir cisim kimliğidir. `distance` görsel birimdir.
+**Yörünge görünümü** (`mode` yok): `target` bir cisim kimliğidir. `distance` görsel birimdir.
+Onun yerine `distanceRadii` verilirse uzaklık hedefin yarıçapının katı olur (araç boyutu tasarıma bağlıdır).
 `yawDeg` **Güneş yönünden** ölçülür: 0 = tam aydınlık yüz, 90 = yarım, 180 = gece tarafı.
 `pitchDeg` yörünge düzleminden yükseklik.
 Kamera hedefi izler, görünüm değişiminde yumuşak geçiş yapar, cisme `yarıçap × 1,15`'ten fazla
-yaklaşmaz. Konumlar kameraya göre çizilir; Ay orijinden ≈1260 birim uzakta olsa da titreme olmaz.
+yaklaşmaz. **Araç görünümlerinde** (`vehicle`, `vehicle-earth`) yaw/pitch aracın kendi çerçevesinde
+ölçülür (+x burun, +y Dünya'dan dışarı). Böylece takip açısı yörünge boyunca korunur; `pitchDeg > 0`
+araca yukarıdan, Dünya'yı arka plana alarak bakar. Konumlar kameraya göre çizilir; Ay orijinden ≈1260 birim uzakta olsa da titreme olmaz.
 
 ### Kalite
 
 `qualityPresets` (`low` / `medium` / `high`): doku yüksekliği (512/1024/2048 px) ve küre enlem
 dilimleri (48/96/160). Piksel oranı `maxPixelRatio` (1,5) ile sınırlıdır.
+
+## Araç tasarımı
+
+Sağdaki **Araç tasarımı** paneli (`T` ile aç/kapat), bir roketi bileşen bileşen tanımlar.
+Bileşenler burundan kuyruğa sıralanır. Kademe 1 en alttaki, ilk yanan kademedir. Her
+değişiklikte analiz yeniden hesaplanır ve 3B model yeniden kurulur. Tasarım tarayıcıda
+`localStorage` (`mergen.design.v1`) altında saklanır.
+
+| Bileşen | Girdiler |
+|---|---|
+| Burun konisi | uzunluk, taban çapı, et kalınlığı, malzeme (teğet ogive şekli) |
+| Faydalı yük | uzunluk, çap, kütle (ham maddeye sayılmaz) |
+| Tank / gövde | uzunluk, çap, et kalınlığı, malzeme, yakıt, doluluk %, tank basıncı |
+| Gövde / ara kademe | uzunluk, çap, et kalınlığı, malzeme, bindirme (üstteki motoru sarar) |
+| Motor | uzunluk, lüle çıkış çapı, kütle, malzeme, itki (kN), Isp (s) |
+| Kanatçıklar | adet, kök/uç veter, açıklık, kalınlık, malzeme (üstteki tank/gövdenin tabanına takılır) |
+
+**Analiz** sekmesi (`src/design/analysis.js`, ince cidar yaklaşımı):
+
+- **Boyut:** toplam uzunluk, en büyük çap, kanat uçları arası, incelik oranı L/D, ıslak yüzey
+  alanı, tank hacmi.
+- **Ham madde:** malzeme başına kütle, hacim, kuru kütle içindeki pay ve yaklaşık ham madde
+  maliyeti. Yakıt türüne göre kütle ve hacim de verilir.
+- **Kütle özellikleri:** kuru kütle, faydalı yük, yakıt, kalkış kütlesi, yapısal oran,
+  ağırlık merkezi, Ixx/Iyy (paralel eksen teoremi). Yakıt tankın dibine çökmüş kabul edilir.
+- **Kademeler:** m₀, m_f, T/W, yanma süresi ve ideal Δv (Tsiolkovsky, kayıpsız tahmin).
+- **Uyarılar:** çember gerilmesi `σ = p·r/t` için güvenlik katsayısı < 1,5; kalkış T/W < 1,2;
+  L/D > 25 ya da < 6.
+
+Malzeme değerleri (`materials.js`) tipik el kitabı değerleridir. Fiyatlar yalnızca örnektir;
+kendi değerlerinizle değiştirin.
+
+**Dışa aktar** sekmesi iki JSON indirir:
+
+- tasarımın kendisi;
+- fizik motoruna hazır parça listesi. Bu liste `physics/` içindeki `Part`
+  (`name, mass, cm, inertia_cm, propellant`) ve `Engine` (`thrust` N, `isp`, `nozzle`,
+  `direction`) alanlarıyla aynı biçimdedir. Gövde ekseni +x buruna doğrudur, orijin tabandır.
+  Tanklar yapı ve yakıt olarak ayrı parçalara bölünür.
+
+Fizik motoru henüz bağlı değildir. Araç şimdilik ~400 km'lik dairesel bir **gösterim**
+yörüngesinde burnu önde uçar (`bodies.js` → `vehicle`, `spin: { prograde: true }`). Simülasyon
+bağlandığında konum ve tutum `bridge.setState('vehicle', …)` ile verilir (aşağıya bakın).
 
 ## Simülasyona bağlamak (`simBridge`)
 

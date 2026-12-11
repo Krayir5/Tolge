@@ -1,7 +1,7 @@
 // Orbit camera that follows a (moving) target body. Drag to rotate, wheel / pinch to zoom.
 // Switching views eases position and distance instead of jumping.
 
-import { DEG, add, sub, scale, normalize } from '../core/math.js';
+import { DEG, add, sub, scale, normalize, quatRotate } from '../core/math.js';
 
 const PITCH_LIMIT = 89 * DEG;
 
@@ -36,7 +36,9 @@ export class OrbitCamera {
     this._angleGoal = view.yawDeg === undefined ? null : [view.yawDeg * DEG, (view.pitchDeg || 0) * DEG];
   }
 
-  update(dt, followPosition) {
+  // frame (optional quaternion): yaw/pitch are taken in that frame instead of world axes, so a
+  // chase view keeps its angle on a vehicle (body +y = radially out) as it goes round its orbit.
+  update(dt, followPosition, frame = null) {
     const k = 1 - Math.exp(-dt * 4);
     this.offset = scale(this.offset, 1 - k);
     this.target = add(followPosition, this.offset);
@@ -48,7 +50,10 @@ export class OrbitCamera {
       if (Math.abs(dy) < 1e-3 && Math.abs(this._angleGoal[1] - this.pitch) < 1e-3) this._angleGoal = null;
     }
     const cp = Math.cos(this.pitch);
-    this.eye = add(this.target, scale([cp * Math.sin(this.yaw), Math.sin(this.pitch), cp * Math.cos(this.yaw)], this.distance));
+    let dir = [cp * Math.sin(this.yaw), Math.sin(this.pitch), cp * Math.cos(this.yaw)];
+    if (frame) dir = quatRotate(frame, dir);
+    this.up = frame ? quatRotate(frame, [0, 1, 0]) : [0, 1, 0];
+    this.eye = add(this.target, scale(dir, this.distance));
     this.forward = normalize(sub(this.target, this.eye));
     this.scaleHint = this.distance;
   }

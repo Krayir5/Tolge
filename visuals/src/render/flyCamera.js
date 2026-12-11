@@ -21,11 +21,11 @@ const MOVE_KEYS = {
 // Radius of the bounding sphere of a body (ellipsoids use their largest axis).
 export const bodyRadius = (cfg) => (cfg.radius || 0) * Math.max(...(cfg.shape || [1]));
 
-// Nearest non-craft body by surface distance.
+// Nearest natural body (craft and vehicles ignored) by surface distance.
 export function nearestBody(scene, point) {
   let best = null, bestD = Infinity;
   for (const n of scene.nodes) {
-    if (n.cfg.kind === 'craft') continue;
+    if (n.cfg.kind === 'craft' || n.cfg.kind === 'vehicle') continue;
     const d = length(sub(point, n.position)) - bodyRadius(n.cfg);
     if (d < bestD) {
       bestD = d;
@@ -155,7 +155,7 @@ export class FlyCamera {
       this.speedMul = Math.min(Math.max(this.speedMul * Math.exp(-e.deltaY * 0.0015), 0.02), 50);
     }, { passive: false });
     win.addEventListener('keydown', (e) => {
-      if (!this.enabled || e.target instanceof win.HTMLInputElement) return;
+      if (!this.enabled || (e.target && e.target.closest && e.target.closest('input, select, textarea'))) return;
       if (MOVE_KEYS[e.code] || e.code === 'KeyQ' || e.code === 'KeyE' || e.code.startsWith('Shift')) {
         this.keys.add(e.code);
         if (e.code.startsWith('Arrow')) e.preventDefault();

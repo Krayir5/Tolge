@@ -176,3 +176,89 @@ test('detail tile wraps seamlessly and point layers are well formed', () => {
     assert.ok(r >= 10 - 1e-3 && r <= 20 + 1e-3);
   }
 });
+
+// --- Vehicle design: analysis, mesh, prograde attitude ---
+import { analyzeDesign, layoutStack, G0 } from '../src/design/analysis.js';
+import { buildRocketMesh } from '../src/design/rocketMesh.js';
+import { presets } from '../src/design/presets.js';
+import { materials, propellants } from '../src/design/materials.js';
+import { spinRotation } from '../src/scene/scene.js';
+
+const near = (a, b, rel = 1e-9) => assert.ok(Math.abs(a - b) <= rel * Math.max(1, Math.abs(b)), `${a} != ${b}`);
+
+test('tank analysis: shell + bulkhead mass, propellant, hoop stress, CM and Tsiolkovsky dv', () => {
+  const d = { name: 't', components: [
+    { type: 'tank', name: 'T', stage: 1, length: 10, diameter: 2, wall: 5, material: 'al2219', propellant: 'lox-rp1', fill: 50, pressureBar: 4 },
+    { type: 'engine', name: 'E', stage: 1, length: 1, diameter: 1, mass: 500, material: 'inconel718', thrust: 400, isp: 300 },
+  ] };
+  const a = analyzeDesign(d);
+  assert.ok(a.ok, a.errors.join());
+  const r = 1, t = 0.005, rho = materials.al2219.density;
+  const shell = (Math.PI * 2 * 10 + 2 * Math.PI * r * r) * t * rho;
+  near(a.components[0].structMass, shell);
+  const prop = Math.PI * (r - t) ** 2 * 10 * 0.5 * propellants['lox-rp1'].density;
+  near(a.totals.propMass, prop);
+  near(a.components[0].hoop.stressMPa, (4e5 * r) / t / 1e6); // 80 MPa
+  // layout: engine at the base (x 0..1), tank above it (x 1..11); settled propellant fills x 1..6
+  assert.deepEqual(layoutStack(d.components).map((p) => [p.xBase, p.xTop]), [[1, 11], [0, 1]]);
+  const m = [shell, prop, 500], x = [6, 3.5, 0.6];
+  near(a.totals.cmX, m.reduce((s, v, i) => s + v * x[i], 0) / (shell + prop + 500));
+  const m0 = shell + prop + 500, mf = shell + 500;
+  near(a.stages[0].dv, 300 * G0 * Math.log(m0 / mf));
+  near(a.stages[0].tw, 400e3 / (m0 * G0));
+  near(a.totals.rawCost, shell * materials.al2219.pricePerKg + 500 * materials.inconel718.pricePerKg);
+  // physics export: masses add up, engine nozzle at the base, thrust in newtons
+  near(a.physics.parts.reduce((s, p) => s + p.mass, 0), a.totals.totalMass);
+  assert.deepEqual(a.physics.engines[0].nozzle, [0, 0, 0]);
+  assert.equal(a.physics.engines[0].thrust, 400e3);
+});
+
+test('presets analyse cleanly; staging, overlap and invalid input are handled', () => {
+  for (const [id, p] of Object.entries(presets)) {
+    const a = analyzeDesign(p);
+    assert.ok(a.ok, `${id}: ${a.errors.join()}`);
+    assert.ok(a.totals.totalMass > a.totals.dryMass && a.totals.Iyy > a.totals.Ixx && a.totals.dvTotal > 0, id);
+    near(a.materials.reduce((s, m) => s + m.share, 0), 1);
+  }
+  const a = analyzeDesign(presets['iki-kademe']);
+  assert.equal(a.stages.length, 2);
+  assert.ok(a.stages[1].m0 < a.stages[0].mf, 'upper stage starts lighter than the spent lower stage');
+  const inter = presets['iki-kademe'].components.findIndex((c) => c.overlap);
+  assert.equal(a.layout[inter - 1].xBase, a.layout[inter].xTop - presets['iki-kademe'].components[inter].overlap);
+  const bad = analyzeDesign({ name: 'x', components: [{ type: 'tank', name: 'T', stage: 1, length: -1, diameter: 1, wall: 900, material: 'nope', propellant: 'lox-rp1', fill: 120, pressureBar: 1 }] });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.length >= 3);
+});
+
+test('rocket mesh: indices in range, winding matches normals, centred on the CM', () => {
+  const d = presets['iki-kademe'], a = analyzeDesign(d);
+  const parts = buildRocketMesh(d, a);
+  assert.equal(parts.length, d.components.length);
+  let minX = Infinity, maxX = -Infinity;
+  for (const { mesh } of parts) {
+    const P = mesh.positions, N = mesh.normals, I = mesh.indices;
+    assert.ok(I.every((i) => i < P.length / 3));
+    for (let k = 0; k < I.length; k += 3) {
+      const v = [0, 1, 2].map((j) => [P[I[k + j] * 3], P[I[k + j] * 3 + 1], P[I[k + j] * 3 + 2]]);
+      const n = M.cross(M.sub(v[1], v[0]), M.sub(v[2], v[0]));
+      if (M.length(n) < 1e-9) continue;
+      assert.ok(M.dot(n, [N[I[k] * 3], N[I[k] * 3 + 1], N[I[k] * 3 + 2]]) > 0, 'triangle wound against its normal');
+    }
+    for (let k = 0; k < P.length; k += 3) { minX = Math.min(minX, P[k]); maxX = Math.max(maxX, P[k]); }
+  }
+  near(minX, -a.totals.cmX, 1e-5);
+  near(maxX, a.totals.length - a.totals.cmX, 1e-5);
+});
+
+test('vehicle flies nose first (body +x along velocity) and is ignored by nearestBody', () => {
+  const cfg = bodies.find((b) => b.id === 'vehicle');
+  const tDays = 0.3, p0 = orbitPosition(cfg.orbit, tDays), p1 = orbitPosition(cfg.orbit, tDays + 1e-5);
+  const q = spinRotation(cfg, tDays, p0, [0, 0, 0]);
+  const nose = M.quatRotate(q, [1, 0, 0]), vel = M.normalize(M.sub(p1, p0));
+  assert.ok(M.dot(nose, vel) > 0.999);
+  assert.ok(Math.abs(M.dot(M.quatRotate(q, [0, 1, 0]), M.normalize(p0))) > 0.99, 'body +y radial');
+  const scene = createScene(bodies);
+  updateScene(scene, tDays);
+  const v = scene.byId.get('vehicle');
+  assert.notEqual(nearestBody(scene, v.position).node.cfg.id, 'vehicle');
+});

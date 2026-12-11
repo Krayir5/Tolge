@@ -54,7 +54,8 @@ export function createHud(root, { views, state, onView, onToggleMode }) {
   orbitsBox.addEventListener('change', () => (state.showOrbits = orbitsBox.checked));
 
   window.addEventListener('keydown', (e) => {
-    if (e.target instanceof HTMLInputElement && e.target.type === 'range') return;
+    // Typing in a form field (design panel, sliders) must not switch views or modes.
+    if (e.target instanceof HTMLElement && e.target.closest('input, select, textarea')) return;
     const n = e.key === '0' ? 10 : Number(e.key);
     if (n >= 1 && n <= views.length) onView(views[n - 1].id);
     else if (e.key === ' ') {

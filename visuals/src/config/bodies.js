@@ -6,13 +6,14 @@
 //
 // Fields
 //   id, name          unique key / label shown in the HUD
-//   kind              'star' | 'body' (default) | 'craft'
+//   kind              'star' | 'body' (default) | 'craft' | 'vehicle' (the designed rocket)
 //   parent            id of the body this one orbits (omit for a fixed position)
 //   position          fixed world position when there is no parent
 //   radius            visual radius; `shape` [x, y, z] stretches it into an ellipsoid
 //   realRadiusKm      real radius, used by bridge/simBridge.js to convert physics metres
 //   orbit             { radius, periodDays, phaseDeg, inclinationDeg, nodeDeg } circular, visual only
 //   spin              { periodDays, tiltDeg, phaseDeg } or { lockedToParent: true } (tidal lock)
+//                     or { prograde: true } (nose along the orbital velocity)
 //   texture           { type: 'moon' | 'earth' | 'mars' | 'venus' | 'rocky', seed, ...recipe params }
 //                     or { url: 'assets/textures/x.jpg' } for an image (see README)
 //   material          { bump, wrap, spec, specPower, tint, emissive, detail }
@@ -79,6 +80,18 @@ export const bodies = [
     size: 0.09,
     orbit: { radius: 4.5, periodDays: 0.3, inclinationDeg: 51.6, phaseDeg: 120 },
     spin: { lockedToParent: true },
+  },
+  {
+    // The designed vehicle (design panel). Size, shape and name come from the design at runtime
+    // (radius/meshScale are filled in by main.js). Until physics drives it via simBridge it
+    // flies a decorative ~400 km circular orbit, nose first.
+    id: 'vehicle',
+    name: 'Araç',
+    kind: 'vehicle',
+    parent: 'earth',
+    radius: 0.00001,
+    orbit: { radius: 3.67 * (6371 + 400) / 6371, periodDays: 0.9, inclinationDeg: 28.5, phaseDeg: 300 },
+    spin: { prograde: true },
   },
   {
     id: 'venus',

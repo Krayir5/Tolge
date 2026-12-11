@@ -9,12 +9,14 @@ precision mediump float;
 #endif
 `;
 
-// Logarithmic depth: keeps precision from metres above the Moon to the far planets in one
-// 24-bit depth buffer, so no near/far juggling is needed. uLogDepth = 2 / log2(far + 1).
+// Logarithmic depth: keeps precision from a rocket a few metres away to the far planets in one
+// 24-bit depth buffer, so no near/far juggling is needed. 1 unit = 1737 km, so LOG_C = 1e6 makes
+// the curve resolve metre-scale geometry. uLogDepth = 2 / log2(LOG_C * far + 1).
+export const LOG_C = 1e6;
 const LOG_DEPTH = `
 uniform float uLogDepth;
 vec4 logDepth(vec4 p) {
-  p.z = (log2(max(1e-6, 1.0 + p.w)) * uLogDepth - 1.0) * p.w;
+  p.z = (log2(max(1e-6, 1.0 + ${LOG_C.toFixed(1)} * p.w)) * uLogDepth - 1.0) * p.w;
   return p;
 }
 `;

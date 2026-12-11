@@ -4,9 +4,9 @@ html, body { margin: 0; height: 100%; background: #000; color: #e6e8ee; font: 13
 
 #hud { position: fixed; inset: 0; pointer-events: none; }
 #hud .views, #hud .controls, #hud .info { pointer-events: auto; position: absolute; background: rgba(10, 12, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 6px; }
-#hud .views { top: 12px; left: 12px; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 300px); }
+#hud .views { top: 12px; left: 12px; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 440px); }
 #hud .controls { bottom: 12px; left: 12px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-#hud .info { top: 12px; right: 12px; min-width: 180px; padding: 8px 10px; }
+#hud .info { top: 96px; left: 12px; min-width: 180px; max-width: 260px; padding: 8px 10px; }
 #hud .info small { color: #8a90a0; }
 #hud .info summary { cursor: pointer; color: #b9c2d6; }
 #hud button { font: inherit; color: inherit; background: rgba(255, 255, 255, 0.06); border: 1px solid transparent; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
@@ -20,7 +20,72 @@ html, body { margin: 0; height: 100%; background: #000; color: #e6e8ee; font: 13
 #loading[hidden] { display: none; }
 #loading progress { width: 240px; }
 
+/* Vehicle design panel (right side) */
+#design { position: fixed; top: 12px; right: 12px; bottom: 12px; width: 400px; display: flex; flex-direction: column;
+  background: rgba(10, 12, 18, 0.86); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; overflow: hidden; }
+#design.collapsed { bottom: auto; }
+#design.collapsed .body { display: none; }
+#design header { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+#design .summary { color: #b9c2d6; font-variant-numeric: tabular-nums; font-size: 12px; }
+#design .body { overflow-y: auto; padding: 8px; flex: 1; }
+#design button, #design input, #design select, #design textarea { font: inherit; color: inherit; background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 6px; padding: 3px 6px; }
+#design button { cursor: pointer; }
+#design button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.13); }
+#design button:disabled { opacity: 0.35; cursor: default; }
+#design .collapse { font-weight: 600; border-color: transparent; }
+#design .collapse::before { content: '▾ '; }
+#design.collapsed .collapse::before { content: '▸ '; }
+#design :focus-visible { outline: 2px solid #7aa7ff; outline-offset: 1px; }
+#design option { background: #12151d; }
+#design .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+#design .row input[type=text] { width: 110px; }
+#design .tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+#design .tabs [aria-selected=true] { border-color: #7aa7ff; background: rgba(122, 167, 255, 0.18); }
+#design .comp { border: 1px solid rgba(255, 255, 255, 0.07); border-left: 3px solid #556; border-radius: 6px; padding: 6px; margin-bottom: 6px; }
+#design .comp[data-type=nose] { border-left-color: #c9a; }
+#design .comp[data-type=tank] { border-left-color: #7aa7ff; }
+#design .comp[data-type=engine] { border-left-color: #f0a050; }
+#design .comp[data-type=fins] { border-left-color: #8c8; }
+#design .comp[data-type=payload] { border-left-color: #ddd; }
+#design .comp-head { display: flex; gap: 4px; align-items: center; }
+#design .comp-head input[type=text] { flex: 1; min-width: 0; }
+#design .comp-head .stage input { width: 38px; }
+#design .comp-head button { padding: 2px 6px; }
+#design .idx { color: #8a90a0; width: 16px; text-align: right; }
+#design .comp-type { color: #8a90a0; font-size: 11px; margin: 2px 0 4px 20px; }
+#design .fields { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; align-items: center; margin-left: 20px; }
+#design .fields label { color: #b9c2d6; font-size: 12px; }
+#design .fields small, #design .note { color: #8a90a0; }
+#design .fields input, #design .fields select { width: 100%; box-sizing: border-box; }
+#design .comp-stats { margin: 4px 0 0 20px; font-size: 11px; color: #9fb0c8; font-variant-numeric: tabular-nums; }
+#design .note { font-size: 11px; }
+#design h3 { font-size: 12px; margin: 12px 0 4px; color: #b9c2d6; text-transform: uppercase; letter-spacing: 0.04em; }
+#design dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0; font-variant-numeric: tabular-nums; }
+#design dt { color: #8a90a0; }
+#design dd { margin: 0; text-align: right; }
+#design table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 11px; margin-bottom: 4px; }
+#design th { text-align: left; color: #8a90a0; font-weight: 500; }
+#design td, #design th { padding: 2px 3px; border-bottom: 1px solid rgba(255, 255, 255, 0.05); white-space: nowrap; }
+#design tfoot td { color: #b9c2d6; font-weight: 600; }
+#design .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+#design .bar { display: inline-block; height: 8px; background: #7aa7ff; border-radius: 2px; vertical-align: 0; }
+#design .warnings, #design .errors { margin: 0 0 8px; padding: 6px 6px 6px 22px; border-radius: 6px; background: rgba(240, 160, 80, 0.12); color: #f3c38a; }
+#design .errors { background: rgba(255, 90, 90, 0.12); color: #ff9c9c; }
+#design .bad { color: #ff9c9c; }
+#design .block { display: block; margin: 8px 0; }
+#design textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; font-size: 11px; }
+
+@media (max-width: 900px) {
+  /* Panel docks at the bottom; HUD controls and info sit above its collapsed header. */
+  #design { width: auto; left: 12px; top: auto; bottom: 12px; max-height: 60vh; }
+  #design.collapsed { bottom: 12px; }
+  #hud .views { max-width: calc(100% - 24px); }
+  #hud .controls { bottom: 64px; }
+  #hud .info { top: auto; bottom: 170px; }
+}
+
 @media (max-width: 640px) {
   #hud .views { max-width: calc(100% - 24px); }
-  #hud .info { top: auto; bottom: 140px; right: 12px; left: 12px; }
+  #hud .info { right: 12px; left: 12px; max-width: none; }
 }

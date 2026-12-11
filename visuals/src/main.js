@@ -10,6 +10,10 @@ import { Renderer } from './render/renderer.js';
 import { OrbitCamera } from './render/camera.js';
 import { FlyCamera } from './render/flyCamera.js';
 import { createHud } from './ui/hud.js';
+import { createDesignPanel } from './ui/designPanel.js';
+import { presets, defaultPreset } from './design/presets.js';
+import { analyzeDesign } from './design/analysis.js';
+import { buildRocketMesh } from './design/rocketMesh.js';
 import { startFallback2d } from './fallback2d.js';
 import { add, sub, scale, dot, cross, normalize, length } from './core/math.js';
 
@@ -40,6 +44,55 @@ const state = {
   tDays: Number(params.get('day')) || sceneConfig.startDay,
   viewId: params.get('view') || sceneConfig.initialView,
 };
+
+// --- Vehicle design: kept in localStorage, analysed on every edit, drawn as the 'vehicle' node ---
+const DESIGN_KEY = 'mergen.design.v1';
+function loadDesign() {
+  try {
+    const d = JSON.parse(localStorage.getItem(DESIGN_KEY));
+    if (d && Array.isArray(d.components)) return d;
+  } catch { /* corrupt or unavailable storage: fall back to the preset */ }
+  return structuredClone(presets[defaultPreset]);
+}
+let design = loadDesign();
+let analysis = analyzeDesign(design);
+const vehicleNode = scene.byId.get('vehicle');
+const earthCfg = scene.byId.get('earth').cfg;
+const unitsPerMetre = earthCfg.radius / (earthCfg.realRadiusKm * 1000);
+
+// Push a valid analysis into the scene: size the node and rebuild the meshes.
+function applyDesign() {
+  if (!analysis.ok) return; // keep the last valid rocket on screen while inputs are invalid
+  const c = vehicleNode.cfg, oldRadius = c.radius;
+  c.name = design.name;
+  c.meshScale = unitsPerMetre;
+  c.radius = (Math.max(analysis.totals.length, analysis.totals.finSpan) / 2) * unitsPerMetre;
+  c.realRadiusKm = Math.max(analysis.totals.length, analysis.totals.finSpan) / 2000;
+  if (renderer) renderer.setVehicle(buildRocketMesh(design, analysis));
+  if (state.mode === 'orbit' && orbit.followId === 'vehicle') {
+    // Keep the framing when the rocket changes size.
+    orbit.minDistance = c.radius * 1.15;
+    orbit.targetDistance = Math.max(orbit.targetDistance * (c.radius / oldRadius), orbit.minDistance);
+    showOrbitInfo(vehicleNode);
+  }
+}
+let designTimer = 0;
+function onDesignChange() {
+  analysis = analyzeDesign(design);
+  panel.renderAnalysis(analysis);
+  clearTimeout(designTimer);
+  designTimer = setTimeout(() => {
+    applyDesign();
+    try { localStorage.setItem(DESIGN_KEY, JSON.stringify(design)); } catch { /* storage full/blocked: edits stay in memory */ }
+  }, 150);
+}
+const panel = createDesignPanel(document.getElementById('design'), {
+  getDesign: () => design,
+  setDesign: (d) => (design = d),
+  onChange: onDesignChange,
+  presets,
+});
+panel.renderAnalysis(analysis);
 
 const qualityName = pickQuality();
 const gl = params.get('renderer') === '2d' ? null : createContext(canvas);
@@ -75,6 +128,15 @@ function setMode(mode) {
 
 function showOrbitInfo(node) {
   const c = node.cfg;
+  if (c.kind === 'vehicle') {
+    const t = analysis.ok ? analysis.totals : null;
+    hud.setInfo(`<strong>${c.name}</strong>` +
+      (t ? `<br>${t.length.toLocaleString('tr-TR', { maximumFractionDigits: 1 })} m · ${(t.totalMass / 1000).toLocaleString('tr-TR', { maximumFractionDigits: 1 })} t` : '') +
+      `<br>Yörünge: ${scene.byId.get(c.parent).cfg.name}, ~400 km (gösterim)` +
+      `<br><small>Fizik motoru bağlanınca araç simülasyonla hareket edecek.</small>` +
+      `<br>${qualityNote}`);
+    return;
+  }
   hud.setInfo(`<strong>${c.name}</strong>` +
     (c.realRadiusKm ? `<br>Yarıçap: ${c.realRadiusKm.toLocaleString('tr-TR')} km` : '') +
     (c.parent ? `<br>Yörünge: ${scene.byId.get(c.parent).cfg.name}` : '') +
@@ -112,9 +174,12 @@ function setView(id, snap = false) {
   const node = scene.byId.get(view.target);
   // yawDeg is measured from the target-to-Sun direction, so 0 = fully lit, 90 = half lit.
   const sun = scene.nodes.find((n) => n.cfg.kind === 'star');
-  const toSun = sun ? [sun.position[0] - node.position[0], sun.position[2] - node.position[2]] : [0, 0];
+  // Vehicle views use the vehicle's own frame (see OrbitCamera.update), so no Sun offset there.
+  const toSun = sun && node.cfg.kind !== 'vehicle' ? [sun.position[0] - node.position[0], sun.position[2] - node.position[2]] : [0, 0];
   const sunYawDeg = (Math.atan2(toSun[0], toSun[1]) * 180) / Math.PI;
-  orbit.setView({ ...view, yawDeg: (view.yawDeg || 0) + sunYawDeg }, node.position, (node.cfg.radius || node.cfg.size || 0.05) * 1.15);
+  const radius = node.cfg.radius || node.cfg.size || 0.05;
+  const distance = view.distanceRadii ? view.distanceRadii * radius : view.distance;
+  orbit.setView({ ...view, distance, yawDeg: (view.yawDeg || 0) + sunYawDeg }, node.position, radius * 1.15);
   if (snap) {
     orbit.offset = [0, 0, 0];
     orbit.distance = orbit.targetDistance;
@@ -168,7 +233,7 @@ function frame(now) {
     updateFlyInfo(dt);
   } else {
     const follow = scene.byId.get(orbit.followId);
-    orbit.update(dt, follow ? follow.position : [0, 0, 0]);
+    orbit.update(dt, follow ? follow.position : [0, 0, 0], follow && follow.cfg.kind === 'vehicle' ? follow.rotation : null);
   }
   if (!cam.eye.every(Number.isFinite) || !cam.forward.every(Number.isFinite)) {
     // Guard from CLAUDE.md: stop on NaN instead of drawing garbage, and log the last state.
@@ -192,6 +257,7 @@ async function boot() {
       progress.value = f;
       status.textContent = label ? `Doku hazırlanıyor: ${label}` : 'Hazır';
     });
+    applyDesign();
   } else {
     fallbackDraw = startFallback2d(canvas, scene, () => ({
       focusId: state.mode === 'fly' ? fly.anchorId : orbit.followId,
@@ -204,7 +270,7 @@ async function boot() {
 }
 
 // Public hooks for other code on the page (simulation bridge, tests, console).
-window.mergenVisuals = { bridge, scene, state, setView, setMode, orbit, fly, quality: qualityName };
+window.mergenVisuals = { bridge, scene, state, setView, setMode, orbit, fly, quality: qualityName, getDesign: () => design, getAnalysis: () => analysis };
 
 boot().catch((err) => {
   console.error(err);

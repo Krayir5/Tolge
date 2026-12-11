@@ -2,7 +2,7 @@
 // This "ambient motion" is decorative (circular orbits, constant spin). When the simulation
 // bridge supplies a state for a body, that state wins (see bridge/simBridge.js).
 
-import { DEG, add, sub, quatFromAxisAngle, quatMultiply, quatRotate, quatIdentity } from '../core/math.js';
+import { DEG, add, sub, quatFromAxisAngle, quatMultiply, quatRotate, quatIdentity, quatLookRotation } from '../core/math.js';
 
 const Y = [0, 1, 0];
 
@@ -23,6 +23,11 @@ export function orbitPosition(orbit, tDays) {
 export function spinRotation(cfg, tDays, position, parentPosition) {
   const spin = cfg.spin;
   if (!spin) return quatIdentity();
+  if (spin.prograde && cfg.orbit) {
+    // Body +x (the rocket's nose) along the orbital velocity, body +y radially outward.
+    const a = orbitPosition(cfg.orbit, tDays), b = orbitPosition(cfg.orbit, tDays + 1e-4);
+    return quatMultiply(quatLookRotation(sub(b, a), a), quatFromAxisAngle(Y, Math.PI / 2));
+  }
   if (spin.lockedToParent && parentPosition) {
     // Local +z faces the parent (near side of the Moon, nadir side of a satellite).
     const d = sub(parentPosition, position);

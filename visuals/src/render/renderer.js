@@ -23,7 +23,7 @@ const DETAIL = { high: 1, normal: 0.6, low: 0.35 };
 // Far plane for the logarithmic depth buffer (visual units). The projection's own near/far only
 // affect z, which the shaders replace, so near can be tiny without hurting precision.
 export const FAR = 100000;
-const LOG_DEPTH = 2 / Math.log2(FAR + 1);
+const LOG_DEPTH = 2 / Math.log2(S.LOG_C * FAR + 1);
 const nextFrame = () => new Promise((r) => setTimeout(r, 0));
 
 async function loadImage(url) {
@@ -105,6 +105,10 @@ export class Renderer {
       onProgress(cfg.name, i / nodes.length);
       await nextFrame();
       const item = {};
+      if (cfg.kind === 'vehicle') {
+        this.items.set(cfg.id, item); // meshes arrive later through setVehicle()
+        continue;
+      }
       if (cfg.kind === 'craft') {
         item.parts = (models[cfg.model] || models.probe).map((part) => ({
           mesh: uploadMesh(this.gl, createBoxes([{ size: part.size, offset: part.offset }])),
@@ -119,6 +123,15 @@ export class Renderer {
       this.items.set(cfg.id, item);
     }
     onProgress('', 1);
+  }
+
+  // Replace the designed vehicle's meshes (parts from design/rocketMesh.js).
+  setVehicle(parts) {
+    const gl = this.gl;
+    for (const p of this.vehicleParts || []) {
+      for (const b of [p.gpu.pos, p.gpu.nrm, p.gpu.uv, p.gpu.idx]) if (b) gl.deleteBuffer(b);
+    }
+    this.vehicleParts = parts.map((p) => ({ ...p, gpu: uploadMesh(gl, p.mesh) }));
   }
 
   resize(width, height, pixelRatio) {
@@ -238,6 +251,17 @@ export class Renderer {
       }
       b.set('uLightColor', lightColor);
       b.set('uAmbient', this.config.ambient);
+      if (cfg.kind === 'vehicle') {
+        if (!this.vehicleParts) continue;
+        b.set('uAmbient', [0.06, 0.07, 0.09]); // earthshine fill: keeps the design readable on the night side
+        const model = mat4Compose(t, node.rotation, cfg.meshScale || 1);
+        for (const part of this.vehicleParts) {
+          if (part.doubleSided) gl.disable(gl.CULL_FACE);
+          drawBody(model, part.gpu, this.white, [0, 0], { tint: part.color, spec: part.spec, specPower: 40, wrap: 0.05 }, 0);
+          if (part.doubleSided) gl.enable(gl.CULL_FACE);
+        }
+        continue;
+      }
       if (cfg.kind === 'craft') {
         const model = mat4Compose(t, node.rotation, cfg.size || 0.05);
         for (const part of item.parts) {
