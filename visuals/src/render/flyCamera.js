@@ -6,11 +6,11 @@
 // the Moon even though the Moon itself is moving around the Earth.
 //
 // Controls: W/S forward/back, A/D strafe, R/F up/down, Q/E roll, Shift boost,
-// mouse wheel = speed multiplier, click = capture mouse for look (Esc releases).
+// mouse wheel = speed multiplier, drag = look (the cursor is never hidden).
 
 import {
   add, sub, scale, dot, length, normalize, lerp, quatMultiply, quatFromAxisAngle, quatRotate,
-  quatNormalize, quatLookRotation,
+  quatNormalize, quatLookRotation, quatConjugate,
 } from '../core/math.js';
 
 const MOVE_KEYS = {
@@ -54,8 +54,9 @@ export class FlyCamera {
     this.up = [0, 1, 0];
     this.scaleHint = 10;
     this.surfaceDistance = Infinity;
+    this._anchorRot = null; // anchor's rotation last frame (to ride along with its spin)
     this.speed = 0;
-    this.locked = false;
+
     // Optional terrain: (node, unitDirWorld) -> ground height [m] above the body's radius, or null.
     this.groundHeight = null;
     if (element) this._attach(element);
@@ -69,6 +70,7 @@ export class FlyCamera {
     this.orientation = quatLookRotation(sub(lookAt, eye), upHint);
     this.velocity = [0, 0, 0];
     this.pendingLook = [0, 0];
+    this._anchorRot = node ? node.rotation : null;
     this._sync(scene);
   }
 
@@ -90,6 +92,26 @@ export class FlyCamera {
     if (near.node && near.node.cfg.id !== this.anchorId) {
       this.anchorId = near.node.cfg.id;
       this.rel = sub(world, near.node.position);
+      this._anchorRot = null;
+    }
+    // Terrain bodies: turn with the planet when low (fully below 500 km, none above 3000 km),
+    // so the ground does not slide past at the spin speed (18°/s at the default time scale).
+    if (near.node) {
+      const c = near.node.cfg, rot = near.node.rotation;
+      if (c.terrain && c.realRadiusKm && this._anchorRot) {
+        const altKm = (length(this.rel) / bodyRadius(c) - 1) * c.realRadiusKm;
+        const ride = Math.min(Math.max((3000 - altKm) / 2500, 0), 1);
+        let dq = quatMultiply(rot, quatConjugate(this._anchorRot));
+        if (dq[3] < 0) dq = dq.map((v) => -v);
+        const sinH = length([dq[0], dq[1], dq[2]]);
+        if (ride > 0 && sinH > 1e-12) {
+          const step = quatFromAxisAngle(scale([dq[0], dq[1], dq[2]], 1 / sinH), 2 * Math.acos(Math.min(1, dq[3])) * ride);
+          this.rel = quatRotate(step, this.rel);
+          this.velocity = quatRotate(step, this.velocity);
+          this.orientation = quatNormalize(quatMultiply(step, this.orientation));
+        }
+      }
+      this._anchorRot = rot;
     }
     // Terrain bodies: measure to the ground under the camera, not to the bare sphere.
     let groundUnits = 0;
@@ -148,20 +170,14 @@ export class FlyCamera {
     let dragging = false;
     el.addEventListener('pointerdown', (e) => {
       if (!this.enabled) return;
-      dragging = true;
-      // Pointer lock gives unlimited 360-degree look; dragging still works without it.
-      if (e.pointerType === 'mouse' && el.requestPointerLock && !this.locked) {
-        const p = el.requestPointerLock();
-        if (p && p.catch) p.catch(() => {});
-      }
+      dragging = true; // drag to look; the cursor stays visible (no pointer lock)
     });
     win.addEventListener('pointerup', () => (dragging = false));
     win.addEventListener('pointermove', (e) => {
-      if (!this.enabled || (!this.locked && !dragging)) return;
+      if (!this.enabled || !dragging) return;
       this.pendingLook[0] += e.movementX || 0;
       this.pendingLook[1] += e.movementY || 0;
     });
-    doc.addEventListener('pointerlockchange', () => (this.locked = doc.pointerLockElement === el));
     el.addEventListener('wheel', (e) => {
       if (!this.enabled) return;
       e.preventDefault();
@@ -181,6 +197,5 @@ export class FlyCamera {
   release() {
     this.keys.clear();
     this.velocity = [0, 0, 0];
-    if (typeof document !== 'undefined' && document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
   }
 }

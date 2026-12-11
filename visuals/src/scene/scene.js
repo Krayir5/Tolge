@@ -2,7 +2,9 @@
 // This "ambient motion" is decorative (circular orbits, constant spin). When the simulation
 // bridge supplies a state for a body, that state wins (see bridge/simBridge.js).
 
-import { DEG, add, sub, quatFromAxisAngle, quatMultiply, quatRotate, quatIdentity, quatLookRotation } from '../core/math.js';
+import {
+  DEG, add, sub, scale, dot, cross, normalize, length, quatFromAxisAngle, quatMultiply, quatRotate, quatIdentity, quatLookRotation,
+} from '../core/math.js';
 
 const Y = [0, 1, 0];
 
@@ -71,12 +73,42 @@ export function createScene(bodies) {
   return { nodes, byId: new Map(nodes.map((n) => [n.cfg.id, n])) };
 }
 
+// Standing on a body: cfg.ground = { body, dir, heightM, liftM }. dir is a unit vector in the
+// body's own (spinning) frame, heightM the ground height there, liftM the node centre above the
+// ground (a rocket's CM). Rides along with the body's spin. Body +x points up (the nose);
+// node.cameraFrame has +y up instead, for chase cameras that treat +y as "up".
+export function groundPose(cfg, body) {
+  const g = cfg.ground, b = body.cfg;
+  const upm = b.radius / (b.realRadiusKm * 1000);
+  const up = quatRotate(body.rotation, g.dir);
+  const position = add(body.position, scale(up, b.radius + ((g.heightM || 0) + (g.liftM || 0)) * upm));
+  const axis = quatRotate(body.rotation, Y); // toward the body's north pole
+  let north = sub(axis, scale(up, dot(axis, up)));
+  north = length(north) > 1e-9 ? normalize(north) : normalize(cross(up, [1, 0, 0]));
+  const ry = quatFromAxisAngle(Y, Math.PI / 2); // lookRotation's -z becomes +x
+  return {
+    position,
+    rotation: quatMultiply(quatLookRotation(up, north), ry), // +x up, +y north
+    cameraFrame: quatMultiply(quatLookRotation(north, up), ry), // +x north, +y up
+  };
+}
+
 // overrides: Map id -> { position?: [x,y,z] world units, quaternion?: [x,y,z,w] }
 export function updateScene(scene, tDays, overrides) {
   for (const node of scene.nodes) {
     const { cfg } = node;
     const parent = cfg.parent ? scene.byId.get(cfg.parent) : null;
     const ov = overrides && overrides.get(cfg.id);
+    const onGround = !ov && cfg.ground && scene.byId.get(cfg.ground.body);
+    node.cameraFrame = null;
+    if (onGround) {
+      const p = groundPose(cfg, onGround);
+      node.position = p.position;
+      node.rotation = p.rotation;
+      node.cameraFrame = p.cameraFrame;
+      node.external = false;
+      continue;
+    }
     if (ov && ov.position) node.position = ov.position;
     else if (parent && cfg.orbit) node.position = add(parent.position, orbitPosition(cfg.orbit, tDays));
     else node.position = cfg.position || (parent ? parent.position : [0, 0, 0]);

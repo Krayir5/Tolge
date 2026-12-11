@@ -3,10 +3,15 @@ html, body { margin: 0; height: 100%; background: #000; color: #e6e8ee; font: 13
 #view:active { cursor: grabbing; }
 
 #hud { position: fixed; inset: 0; pointer-events: none; }
-#hud .views, #hud .controls, #hud .info { pointer-events: auto; position: absolute; background: rgba(10, 12, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 6px; }
+#hud .views, #hud .controls, #hud .info, #hud .drop { pointer-events: auto; position: absolute; background: rgba(10, 12, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 6px; }
 #hud .views { top: 12px; left: 12px; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 440px); }
 #hud .controls { bottom: 12px; left: 12px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 #hud .info { top: 96px; left: 12px; min-width: 180px; max-width: 260px; padding: 8px 10px; }
+#hud .drop { bottom: 62px; left: 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; max-width: calc(100% - 24px); }
+#hud .drop[hidden] { display: none; }
+#hud .drop select { font: inherit; color: inherit; background: #151923; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 3px 6px; }
+#hud .drop .hint { color: #b9c2d6; }
+body.dropping #view { cursor: crosshair; }
 #hud .info small { color: #8a90a0; }
 #hud .info summary { cursor: pointer; color: #b9c2d6; }
 #hud button { font: inherit; color: inherit; background: rgba(255, 255, 255, 0.06); border: 1px solid transparent; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
@@ -82,6 +87,7 @@ html, body { margin: 0; height: 100%; background: #000; color: #e6e8ee; font: 13
   #design.collapsed { bottom: 12px; }
   #hud .views { max-width: calc(100% - 24px); }
   #hud .controls { bottom: 64px; }
+  #hud .drop { bottom: 116px; }
   #hud .info { top: auto; bottom: 170px; }
 }
 

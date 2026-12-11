@@ -17,6 +17,7 @@ import { presets, defaultPreset } from './design/presets.js';
 import { analyzeDesign } from './design/analysis.js';
 import { buildRocketMesh } from './design/rocketMesh.js';
 import { startFallback2d } from './fallback2d.js';
+import { pickTerrain } from './terrain/pick.js';
 import { add, sub, scale, dot, cross, normalize, length, quatRotate, quatConjugate, quatMultiply, quatFromAxisAngle, DEG } from './core/math.js';
 
 const params = new URLSearchParams(location.search);
@@ -70,6 +71,7 @@ function applyDesign() {
   c.meshScale = unitsPerMetre;
   c.radius = (Math.max(analysis.totals.length, analysis.totals.finSpan) / 2) * unitsPerMetre;
   c.realRadiusKm = Math.max(analysis.totals.length, analysis.totals.finSpan) / 2000;
+  if (c.ground) c.ground.liftM = analysis.totals.cmX; // stand on its base: CM is cmX above it
   if (renderer) renderer.setVehicle(buildRocketMesh(design, analysis));
   if (state.mode === 'orbit' && orbit.followId === 'vehicle') {
     // Keep the framing when the rocket changes size.
@@ -195,7 +197,9 @@ function showOrbitInfo(node) {
     hud.setInfo(`<strong>${c.name}</strong>` +
       (t ? `<br>${t.length.toLocaleString('tr-TR', { maximumFractionDigits: 1 })} m · ${(t.totalMass / 1000).toLocaleString('tr-TR', { maximumFractionDigits: 1 })} t` : '') +
       `<br>Üs: ${siteOf(mission).name}` +
-      `<br>Yörünge: ${mission.orbit.perigeeKm.toLocaleString('tr-TR')} km, eğim ${mission.orbit.inclinationDeg.toLocaleString('tr-TR')}° <small>(gösterim)</small>` +
+      (c.ground
+        ? `<br>Yerde: ${Math.round(c.ground.heightM).toLocaleString('tr-TR')} m rakım <small>(B: başka yere bırak)</small>`
+        : `<br>Yörünge: ${mission.orbit.perigeeKm.toLocaleString('tr-TR')} km, eğim ${mission.orbit.inclinationDeg.toLocaleString('tr-TR')}° <small>(gösterim)</small>`) +
       `<br><small>Fizik motoru bağlanınca araç simülasyonla hareket edecek.</small>` +
       `<br>${qualityNote}`);
     return;
@@ -298,12 +302,92 @@ function setView(id, snap = false) {
   showOrbitInfo(node);
 }
 
+// --- Drop the vehicle on the ground ("Araç bırak"): choose a vehicle, click a spot on Earth. ---
+const GROUND_KEY = 'mergen.ground.v1';
+const dropState = { open: false };
+const groundCfg = () => vehicleNode.cfg.ground;
+try {
+  const g = JSON.parse(localStorage.getItem(GROUND_KEY));
+  if (g && Array.isArray(g.dir)) vehicleNode.cfg.ground = { body: 'earth', dir: g.dir, heightM: g.heightM || 0, liftM: analysis.totals.cmX };
+} catch { /* no saved spot */ }
+
+function saveGround() {
+  const g = groundCfg();
+  try {
+    if (g) localStorage.setItem(GROUND_KEY, JSON.stringify({ dir: g.dir, heightM: g.heightM }));
+    else localStorage.removeItem(GROUND_KEY);
+  } catch { /* storage blocked: placement stays for this visit */ }
+}
+
+function setDropOpen(open) {
+  dropState.open = open;
+  document.body.classList.toggle('dropping', open);
+  hud.setDrop({
+    open, grounded: Boolean(groundCfg()),
+    hint: renderer ? 'Yeryüzünde bir yere tıkla · Esc kapatır' : 'Yere bırakma WebGL gerektirir',
+  });
+}
+
+// World ray through a canvas pixel, from the active camera (same fov/aspect as the renderer).
+function screenRay(cam, x, y) {
+  const r = canvas.getBoundingClientRect();
+  const t = Math.tan((sceneConfig.fovDeg * DEG) / 2), aspect = r.width / r.height;
+  const nx = ((x - r.left) / r.width) * 2 - 1, ny = 1 - ((y - r.top) / r.height) * 2;
+  const right = normalize(cross(cam.forward, cam.up)), up = cross(right, cam.forward);
+  return normalize(add(cam.forward, add(scale(right, nx * t * aspect), scale(up, ny * t))));
+}
+
+function dropAt(x, y) {
+  const earth = scene.byId.get('earth'), terrain = renderer && renderer.terrains.get('earth');
+  if (!terrain) return;
+  const c = earth.cfg, Rm = c.realRadiusKm * 1000, upm = c.radius / Rm;
+  const cam = activeCamera(), inv = quatConjugate(earth.rotation);
+  const eye = scale(quatRotate(inv, sub(cam.eye, earth.position)), 1 / upm);
+  const hit = pickTerrain(terrain, eye, quatRotate(inv, screenRay(cam, x, y)), Rm);
+  if (!hit) return hud.setDrop({ open: true, grounded: Boolean(groundCfg()), hint: 'Dünya yüzeyine tıkla (gökyüzü değil)' });
+  if (hit.water) return hud.setDrop({ open: true, grounded: Boolean(groundCfg()), hint: 'Orası deniz: karada bir yer seç' });
+  vehicleNode.cfg.ground = { body: 'earth', dir: hit.dir, heightM: hit.heightM, liftM: analysis.totals.cmX };
+  saveGround();
+  // The drop point becomes the mission's launch site (custom site on the start screen).
+  const lat = Math.asin(hit.dir[1]) / DEG, lon = Math.atan2(hit.dir[0], hit.dir[2]) / DEG;
+  mission.siteId = 'custom';
+  mission.customSite = { ...mission.customSite, name: 'Bırakılan nokta', lat: Math.round(lat * 1000) / 1000, lon: Math.round(lon * 1000) / 1000, elevationM: Math.round(hit.heightM) };
+  try { localStorage.setItem(MISSION_KEY, JSON.stringify(mission)); } catch { /* storage blocked */ }
+  start.update();
+  setDropOpen(false);
+  setView('vehicle');
+}
+
+// A click (not a drag) on the canvas drops the vehicle while the bar is open.
+let downAt = null;
+canvas.addEventListener('pointerdown', (e) => (downAt = [e.clientX, e.clientY]));
+canvas.addEventListener('pointerup', (e) => {
+  if (dropState.open && downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 5) dropAt(e.clientX, e.clientY);
+  downAt = null;
+});
+
 const hud = createHud(hudRoot, {
   views: cameraViews,
   state,
   onView: setView,
   onToggleMode: () => setMode(state.mode === 'fly' ? 'orbit' : 'fly'),
   onMission: () => start.open(),
+  drop: {
+    vehicles: [{ value: 'current', label: 'Mevcut tasarım' }, ...Object.entries(presets).map(([k, p]) => ({ value: k, label: p.name }))],
+    onToggle: setDropOpen,
+    onVehicle: (value) => {
+      if (value === 'current') return;
+      design = structuredClone(presets[value]);
+      panel.renderComponents();
+      onDesignChange();
+    },
+    onToOrbit: () => {
+      delete vehicleNode.cfg.ground;
+      saveGround();
+      setDropOpen(false);
+      setView('vehicle');
+    },
+  },
 });
 
 function resize() {
@@ -326,7 +410,7 @@ function updateFlyInfo(dt) {
   hud.setInfo(`<strong>Serbest uçuş</strong>` +
     (anchor ? `<br>En yakın: ${anchor.cfg.name}<br>İrtifa: ${km(Math.max(fly.surfaceDistance, 0))}` : '') +
     `<br>Hız: ${kms} <small>(×${fly.speedMul.toFixed(2)})</small>` +
-    `<br><small>${fly.locked ? 'Fare yakalandı · Esc bırakır' : 'Tıkla: fareyle 360° bakış'}</small>` +
+    '<br><small>Sürükle: bakış</small>' +
     `<details${helpOpen ? ' open' : ''}><summary>Kontroller</summary><small>W/S/A/D hareket · R/F yukarı/aşağı · Q/E yuvarlanma · ` +
     `Shift hız · Tekerlek hız çarpanı · C mod · 1–0 görünümler</small></details>` +
     `<br>${qualityNote}`);
@@ -380,7 +464,14 @@ function frame(now) {
   } else {
     const follow = scene.byId.get(orbit.followId);
     if (follow) orbitGround(follow);
-    orbit.update(dt, follow ? follow.position : [0, 0, 0], follow && follow.cfg.kind === 'vehicle' ? follow.rotation : null);
+    if (follow && follow.cfg.ground) {
+      // Standing vehicle: keep the chase camera above the ground (CM is liftM up).
+      const dM = orbit.distance / (follow.cfg.meshScale || unitsPerMetre);
+      orbit.pitch = Math.max(orbit.pitch, Math.asin(Math.max(-1, Math.min(1, (3 - follow.cfg.ground.liftM) / dM))));
+    }
+    // Vehicles: yaw/pitch in their frame; a standing one uses its up-is-+y camera frame.
+    const frame = follow && follow.cfg.kind === 'vehicle' ? follow.cameraFrame || follow.rotation : null;
+    orbit.update(dt, follow ? follow.position : [0, 0, 0], frame);
   }
   if (!cam.eye.every(Number.isFinite) || !cam.forward.every(Number.isFinite)) {
     // Guard from CLAUDE.md: stop on NaN instead of drawing garbage, and log the last state.

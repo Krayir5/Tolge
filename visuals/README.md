@@ -44,7 +44,7 @@ Bir form alanına yazarken kısayollar çalışmaz.
 
 | Serbest uçuş | |
 |---|---|
-| Tıkla | Fareyi yakala (pointer lock), sınırsız 360° bakış. `Esc` bırakır. Yakalamadan sürüklemek de çalışır. |
+| Sürükle | 360° bakış (imleç gizlenmez) |
 | `W` `S` / `↑` `↓` | İleri / geri |
 | `A` `D` / `←` `→` | Sola / sağa kay |
 | `R` `F` | Yukarı / aşağı |
