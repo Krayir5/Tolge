@@ -1,7 +1,7 @@
 // Orbit camera that follows a (moving) target body. Drag to rotate, wheel / pinch to zoom.
 // Switching views eases position and distance instead of jumping.
 
-import { DEG, add, sub, scale, normalize, quatRotate } from '../core/math.js';
+import { DEG, add, sub, scale, normalize, lerp, quatRotate } from '../core/math.js';
 
 const PITCH_LIMIT = 89 * DEG;
 
@@ -15,6 +15,11 @@ export class OrbitCamera {
     this.distance = 5;
     this.targetDistance = 5;
     this.minDistance = 0.01;
+    // Surface radius of the target: zoom and easing act on the height above it, so the wheel
+    // keeps the same feel from orbit down to a few hundred metres (0 = zoom on centre distance).
+    this.floor = 0;
+    // 0..1: near the ground the view turns from the planet's centre toward the horizon.
+    this.horizonTilt = 0;
     this.followId = null;
     this.offset = [0, 0, 0]; // eases to zero after a view switch
     this.target = [0, 0, 0];
@@ -42,7 +47,9 @@ export class OrbitCamera {
     const k = 1 - Math.exp(-dt * 4);
     this.offset = scale(this.offset, 1 - k);
     this.target = add(followPosition, this.offset);
-    this.distance = Math.exp(Math.log(this.distance) + (Math.log(this.targetDistance) - Math.log(this.distance)) * k);
+    const f = Math.min(this.floor, this.minDistance * 0.999);
+    const h = Math.max(this.distance - f, 1e-9), ht = Math.max(this.targetDistance - f, 1e-9);
+    this.distance = Math.max(f + Math.exp(Math.log(h) + (Math.log(ht) - Math.log(h)) * k), this.minDistance);
     if (this._angleGoal) {
       const dy = Math.atan2(Math.sin(this._angleGoal[0] - this.yaw), Math.cos(this._angleGoal[0] - this.yaw));
       this.yaw += dy * k;
@@ -55,11 +62,21 @@ export class OrbitCamera {
     this.up = frame ? quatRotate(frame, [0, 1, 0]) : [0, 1, 0];
     this.eye = add(this.target, scale(dir, this.distance));
     this.forward = normalize(sub(this.target, this.eye));
+    if (this.horizonTilt > 0) {
+      // Tangent along increasing pitch: always defined, it is "ahead" on the screen.
+      const sp = Math.sin(this.pitch);
+      let ahead = [-sp * Math.sin(this.yaw), cp, -sp * Math.cos(this.yaw)];
+      if (frame) ahead = quatRotate(frame, ahead);
+      const t = this.horizonTilt;
+      this.forward = normalize(lerp(this.forward, ahead, t * 0.95));
+      this.up = normalize(lerp(this.up, dir, t));
+    }
     this.scaleHint = this.distance;
   }
 
   _zoom(factor) {
-    this.targetDistance = Math.min(Math.max(this.targetDistance * factor, this.minDistance), 20000);
+    const f = Math.min(this.floor, this.minDistance * 0.999);
+    this.targetDistance = Math.min(Math.max(f + (this.targetDistance - f) * factor, this.minDistance), 20000);
   }
 
   _attach(el) {
@@ -96,7 +113,7 @@ export class OrbitCamera {
       (e) => {
         if (!this.enabled) return;
         e.preventDefault();
-        this._zoom(Math.exp(e.deltaY * 0.0012));
+        this._zoom(Math.exp(e.deltaY * 0.0025)); // ~22 % per notch: orbit to ground in ~50 notches
       },
       { passive: false },
     );

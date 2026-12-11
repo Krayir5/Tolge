@@ -18,8 +18,11 @@ verisi yalnızca `src/bridge/simBridge.js` üzerinden sahneye girer.
 
 ```bash
 cd visuals
-python3 -m http.server 8060      # sonra http://localhost:8060
+npm start      # = node serve.mjs 8060, sonra http://localhost:8060
 ```
+
+`serve.mjs` önbelleği kapatır (`Cache-Control: no-store`). `python3 -m http.server` da çalışır,
+ama tarayıcı eski modülleri tutabilir. Değişiklik görünmezse sayfayı Cmd/Ctrl+Shift+R ile yenileyin.
 
 npm paketi, CDN ya da derleme adımı yoktur. WebGL1 (GLSL ES 1.00) kullanılır; eski tümleşik
 GPU'larda da çalışır. WebGL yoksa otomatik olarak **2B üstten görünüm** (canvas, CPU) açılır.
@@ -230,7 +233,9 @@ Onun yerine `distanceRadii` verilirse uzaklık hedefin yarıçapının katı olu
 `yawDeg` **Güneş yönünden** ölçülür: 0 = tam aydınlık yüz, 90 = yarım, 180 = gece tarafı.
 `pitchDeg` yörünge düzleminden yükseklik.
 Kamera hedefi izler, görünüm değişiminde yumuşak geçiş yapar, cisme `yarıçap × 1,15`'ten fazla
-yaklaşmaz (arazili cisimlerde, Dünya'da, en yüksek dağın üstüne, 12 km'ye kadar iner). **Araç görünümlerinde** (`vehicle`, `vehicle-earth`) yaw/pitch aracın kendi çerçevesinde
+yaklaşmaz. Arazili cisimlerde (Dünya) tekerlek **irtifayı** ölçekler: yörüngeden yere ~50 çentikte
+inilir, alt sınır altındaki zeminin 150 m üstüdür. 150 km'nin altında bakış gezegenin merkezinden
+ufka döner; 3000 km'nin altında kamera Dünya ile birlikte döner, zemin altından kaymaz. **Araç görünümlerinde** (`vehicle`, `vehicle-earth`) yaw/pitch aracın kendi çerçevesinde
 ölçülür (+x burun, +y Dünya'dan dışarı). Böylece takip açısı yörünge boyunca korunur; `pitchDeg > 0`
 araca yukarıdan, Dünya'yı arka plana alarak bakar. Konumlar kameraya göre çizilir; Ay orijinden ≈1260 birim uzakta olsa da titreme olmaz.
 

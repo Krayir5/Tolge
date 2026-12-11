@@ -17,7 +17,7 @@ import { presets, defaultPreset } from './design/presets.js';
 import { analyzeDesign } from './design/analysis.js';
 import { buildRocketMesh } from './design/rocketMesh.js';
 import { startFallback2d } from './fallback2d.js';
-import { add, sub, scale, dot, cross, normalize, length, quatRotate, quatConjugate, DEG } from './core/math.js';
+import { add, sub, scale, dot, cross, normalize, length, quatRotate, quatConjugate, quatMultiply, quatFromAxisAngle, DEG } from './core/math.js';
 
 const params = new URLSearchParams(location.search);
 
@@ -285,8 +285,10 @@ function setView(id, snap = false) {
   const sunYawDeg = (Math.atan2(toSun[0], toSun[1]) * 180) / Math.PI;
   const radius = node.cfg.radius || node.cfg.size || 0.05;
   const distance = view.distanceRadii ? view.distanceRadii * radius : view.distance;
-  // Terrain bodies: zoom down to just above the highest peaks (12 km); others stop at 1.15 radii.
-  const minDistance = node.cfg.terrain ? radius * (1 + 12 / node.cfg.realRadiusKm) : radius * 1.15;
+  // Terrain bodies: zoom down to the ground (limit follows the terrain, see orbitGround); others stop at 1.15 radii.
+  const minDistance = node.cfg.terrain ? radius * (1 + 0.15 / node.cfg.realRadiusKm) : radius * 1.15;
+  orbit.floor = node.cfg.kind === 'vehicle' ? 0 : radius;
+  orbit.horizonTilt = 0;
   orbit.setView({ ...view, distance, yawDeg: (view.yawDeg || 0) + sunYawDeg }, node.position, minDistance);
   if (snap) {
     orbit.offset = [0, 0, 0];
@@ -330,6 +332,41 @@ function updateFlyInfo(dt) {
     `<br>${qualityNote}`);
 }
 
+// Orbit camera over a terrain body: stay 150 m above the ground under the eye, and turn the
+// view toward the horizon below ~150 km so the descent ends looking across the land.
+let lastSpin = null; // { id, rotation } of the followed body on the previous frame
+function orbitGround(node) {
+  const c = node.cfg;
+  const prev = lastSpin && lastSpin.id === c.id ? lastSpin.rotation : null;
+  lastSpin = { id: c.id, rotation: node.rotation };
+  if (!c.terrain || !c.realRadiusKm) return;
+  const Rm = c.realRadiusKm * 1000;
+  // Ride along with the planet's spin when low (fully below 500 km, none above 3000 km), so the
+  // ground stays put under the camera instead of sliding past at the spin speed.
+  const alt0 = (orbit.distance / c.radius - 1) * c.realRadiusKm;
+  const ride = Math.min(Math.max((3000 - alt0) / 2500, 0), 1);
+  if (prev && ride > 0) {
+    let dq = quatMultiply(node.rotation, quatConjugate(prev));
+    if (dq[3] < 0) dq = dq.map((v) => -v); // same rotation, shortest way round
+    const angle = 2 * Math.acos(Math.min(1, dq[3]));
+    const sinH = Math.hypot(dq[0], dq[1], dq[2]);
+    if (sinH > 1e-12) {
+      const step = quatFromAxisAngle([dq[0] / sinH, dq[1] / sinH, dq[2] / sinH], angle * ride);
+      const cp = Math.cos(orbit.pitch);
+      const dir = quatRotate(step, [cp * Math.sin(orbit.yaw), Math.sin(orbit.pitch), cp * Math.cos(orbit.yaw)]);
+      orbit.pitch = Math.min(Math.max(Math.asin(Math.max(-1, Math.min(1, dir[1]))), -89 * DEG), 89 * DEG);
+      orbit.yaw = Math.atan2(dir[0], dir[2]);
+    }
+  }
+  const toEye = sub(orbit.eye, node.position), d = length(toEye);
+  const h = fly.groundHeight(node, scale(toEye, 1 / d)) || 0;
+  orbit.minDistance = c.radius * (1 + (Math.max(h, 0) + 150) / Rm);
+  if (orbit.targetDistance < orbit.minDistance) orbit.targetDistance = orbit.minDistance;
+  const altKm = (orbit.distance / c.radius - 1) * c.realRadiusKm;
+  const t = Math.min(Math.max((150 - altKm) / (150 - 2), 0), 1);
+  orbit.horizonTilt = t * t * (3 - 2 * t);
+}
+
 let last = performance.now();
 function frame(now) {
   const dt = Math.min((now - last) / 1000, 0.1);
@@ -342,6 +379,7 @@ function frame(now) {
     updateFlyInfo(dt);
   } else {
     const follow = scene.byId.get(orbit.followId);
+    if (follow) orbitGround(follow);
     orbit.update(dt, follow ? follow.position : [0, 0, 0], follow && follow.cfg.kind === 'vehicle' ? follow.rotation : null);
   }
   if (!cam.eye.every(Number.isFinite) || !cam.forward.every(Number.isFinite)) {
