@@ -8,7 +8,7 @@
 //   onArm(value | null)                      next ground click adds `value`
 //   onSelect(id), onField(id, key, value), onMove(id), onFocus(id), onRemove(id), onClose()
 //   extra(p): html | ''                      extra block under the editor (physics flight)
-//   onExtra(id, cmd)                         a button[data-extra] in that block was clicked
+//   onExtra(id, cmd, value?)                 a button[data-extra] was clicked / a select[data-extra] changed
 // }
 
 import { placementTypes } from '../scene/placements.js';
@@ -46,6 +46,10 @@ export function createPlacePanel(root, opts) {
     const p = opts.getList().find((x) => x.id === id);
     const item = p && list.querySelector(`[data-id="${CSS.escape(id)}"]`);
     if (item) item.textContent = opts.describe(p).name;
+  });
+  editor.addEventListener('change', (e) => {
+    const s = e.target.closest('select[data-extra]');
+    if (s) opts.onExtra(opts.getSelected(), s.dataset.extra, s.value);
   });
   editor.addEventListener('click', (e) => {
     const x = e.target.closest('button[data-extra]');

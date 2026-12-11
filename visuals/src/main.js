@@ -4,7 +4,7 @@
 import { bodies } from './config/bodies.js';
 import { sceneConfig, qualityPresets, cameraViews } from './config/scene.js';
 import { createScene, updateScene, addNode, removeNode } from './scene/scene.js';
-import { PLACEMENTS_KEY, placementTypes, newPlacement, setField, sanitizePlacements, windAt } from './scene/placements.js';
+import { PLACEMENTS_KEY, placementTypes, newPlacement, setField, sanitizePlacements, windAt, windToWeather } from './scene/placements.js';
 import { SimBridge } from './bridge/simBridge.js';
 import { createFlightLink } from './bridge/flightLink.js';
 import { createContext } from './render/gl.js';
@@ -357,7 +357,10 @@ try {
 // armed: null, { add: 'vehicle:<key>' | '<type>' } (next ground click adds) or { move: id }.
 const place = { open: false, selectedId: null, armed: null };
 // Physics flight of one placement (see "Physics flight" below). pose: { enuM, nose, side }.
-const flight = { config: null, placementId: null, pose: null, last: null, events: [], status: '', report: '', landed: '' };
+const flight = {
+  config: null, designs: [], weathers: [], design: 'sounding_rocket', weather: 'scene', // choices (server lists)
+  placementId: null, pose: null, last: null, events: [], status: '', report: '', landed: '', // the run
+};
 const placedIds = new Set(); // scene nodes created for placements
 const presetAnalyses = new Map();
 const presetAnalysis = (key) => {
@@ -660,22 +663,27 @@ let placeSaveTimer = 0;
 placePanel.render();
 
 // --- Physics flight: the engine in physics/ flies a placed vehicle (visuals/server.py). ---
-// The server runs ui/server.py's scenario (reference sounding rocket, launch latitude = the
-// placement's) and streams frames; each frame sets the node's pose relative to its pad
-// (scene.js groundPose, ground.flight). The physics has no wind input: winds stay visual.
+// The server runs ui/server.py's scenario: a physics design (designs/presets, chosen here),
+// launched from the placement's latitude, in a weather: the winds placed over the pad
+// (placements.js windToWeather) or one of the engine's weather files. Each streamed frame sets
+// the node's pose relative to its pad (scene.js groundPose, ground.flight).
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-const EVENT_NAMES = { 'bird strike': 'Kuş çarpması', 'debris grazing': 'Enkaz sıyırması', detach: 'Parça koptu', 'part detachment': 'Parça koptu' };
-const FLIGHT_RUN = { t_end: 120, speed: 2 }; // [s] simulated, x real time: ~1 min on screen
+const IMPACT_NAMES = { 'bird strike': 'Kuş çarpması', 'debris grazing': 'Enkaz sıyırması' };
+const SEVERITY = { ok: 'iyi', injury: 'yaralanma', fatal: 'ölümcül' };
+const ON_SCREEN_S = 90; // a flight plays at least 2x real time and in at most ~90 s
+const trn = (v, d) => (Number.isFinite(v) ? trNum(v, d) : '–');
 
 const flightLink = createFlightLink({
   frame(f) {
     if (!flight.placementId || flight.landed) return; // reset or down: later frames are dropped
     if (f.t > 1 && f.enu[2] <= 0) {
-      // physics/ has no ground contact (it flies on below the surface): stop at touchdown.
+      // Designs without recovery have no ground contact in physics/ (they fly on below the
+      // surface): stop at touchdown. Crewed designs stop there themselves (touchdown event).
       f.enu[2] = 0;
       f.alt = 0;
-      flight.landed = `Yere düştü (${trNum(f.t, 1)} s)`;
-      flightLink.stop();
+      const td = flight.events.find((e) => e.kind === 'proximity' && e.event === 'touchdown'); // logged before this frame
+      flight.landed = td ? `Yere indi (${trNum(f.t, 1)} s, ${trNum(td.speed, 1)} m/s)` : `Yere düştü (${trNum(f.t, 1)} s)`;
+      if (!td) flightLink.stop();
     }
     flight.last = f;
     flight.pose = { enuM: f.enu, nose: f.axes_enu[0], side: f.axes_enu[1] };
@@ -702,21 +710,39 @@ const flightLink = createFlightLink({
   },
   end: () => placePanel.renderExtra(),
 });
-flightLink.config().then((c) => {
-  flight.config = c;
+Promise.all([flightLink.config(), flightLink.designs(), flightLink.weathers()]).then(([c, designs, weathers]) => {
+  Object.assign(flight, { config: c, designs, weathers });
+  if (designs.length && !designs.some((d) => d.name === flight.design)) flight.design = designs[0].name;
   placePanel.render();
 });
 
+function eventText(e) {
+  switch (e.kind) {
+    case 'impact': return `${IMPACT_NAMES[e.label] || e.label} (${e.part})${e.fractured ? ', kırıldı' : ''}`;
+    case 'detach': return `Parça koptu (${e.part})`;
+    case 'aero_overload': return `Aerodinamik aşırı yük, ${e.part} koptu`;
+    case 'rail_exit': return `Rampadan çıkış: ${trn(e.speed, 1)} m/s, rüzgâr ${trn(e.wind_mps, 1)} m/s, hücum ${trn(e.aoa_deg, 1)}°`;
+    case 'crew': return `Yolcu ${e.passenger}: ${SEVERITY[e.severity] || e.severity} (${e.cause})`;
+    case 'recovery': return `Paraşüt açıldı: ${e.stage}, ${trn(e.alt / 1000, 2)} km`;
+    case 'icing': return `Buzlanma: ${trn(e.ice_kg, 2)} kg buz`;
+    case 'proximity':
+      if (e.event === 'touchdown') return `Yere indi: ${trn(e.speed, 1)} m/s (${e.outcome})`;
+      return e.event === 'collision' ? `Çarpışma: ${e.hazard}` : `Yakın geçiş: ${e.hazard}, ${trn(e.distance, 0)} m`;
+    default: return e.label || e.kind;
+  }
+}
+
 function telemetryHtml() {
-  const f = flight.last, n = (v, d) => (Number.isFinite(v) ? trNum(v, d) : '–');
+  const f = flight.last;
   const lines = flight.status ? [esc(flight.status)] : [];
   if (f) {
-    lines.push(`t ${n(f.t, 1)} s · irtifa ${n(f.alt / 1000, 2)} km · hız ${n(f.speed, 0)} m/s`,
-      `itki ${n(f.thrust_kn, 1)} kN · kütle ${n(f.mass, 0)} kg · eğim ${n(f.elev_deg, 1)}° · hücum ${n(f.aoa_deg, 1)}°`);
+    lines.push(`t ${trn(f.t, 1)} s · irtifa ${trn(f.alt / 1000, 2)} km · hız ${trn(f.speed, 0)} m/s`,
+      `itki ${trn(f.thrust_kn, 2)} kN · kütle ${trn(f.mass, 1)} kg · eğim ${trn(f.elev_deg, 1)}° · hücum ${trn(f.aoa_deg, 1)}°` +
+      (f.wind != null ? ` · rüzgâr ${trn(f.wind, 1)} m/s` : ''));
+    const c = f.crew;
+    if (c) lines.push(`yolcu: ${trn(c.g, 2)} g · doz ${trn(c.dose, 1)} · ${SEVERITY[c.worst] || c.worst}${c.chute > 0 ? ' · paraşüt açık' : ''}`);
   }
-  for (const e of flight.events.slice(-3)) {
-    lines.push(`${n(e.t, 1)} s: ${esc(EVENT_NAMES[e.label || e.kind] || e.label || e.kind)} (${esc(e.part)})${e.fractured ? ', kırıldı' : ''}`);
-  }
+  for (const e of flight.events.slice(-4)) lines.push(`${trn(e.t, 1)} s: ${esc(eventText(e))}`);
   if (flight.report) lines.push(`<small>${esc(flight.report.split('\n')[0])}</small>`);
   return lines.join('<br>');
 }
@@ -727,17 +753,35 @@ function refreshTelemetry() {
   if (out && place.selectedId === flight.placementId) out.innerHTML = telemetryHtml();
 }
 
+// The weather a launch from placement p would get.
+function weatherFor(p) {
+  return flight.weather === 'scene' ? windToWeather(placements, p.dir, earthCfg.realRadiusKm * 1000) || 'calm' : flight.weather;
+}
+
 function flightHtml(p) {
   if (p.type !== 'vehicle') return '';
   if (!flight.config) return '<p class="muted">Fizik motoruyla uçurmak için sayfayı <code>.venv/bin/python visuals/server.py</code> ile aç.</p>';
   const mine = flight.placementId === p.id, live = mine && flightLink.running;
   const btn = (cmd, label, title = '') => `<button type="button" data-extra="${cmd}" title="${esc(title)}">${label}</button>`;
+  const select = (key, label, items, cur) => `<label class="pick">${label} <select data-extra="${key}">${items
+    .map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
+  let setup = '';
+  if (!live) {
+    const w = weatherFor(p);
+    const note = flight.weather !== 'scene' ? ''
+      : w === 'calm' ? 'Rampanın üstünde rüzgâr yok: sakin hava.'
+        : `Rampada ${trNum(w.surface_wind_mps, 1)} m/s, ${Math.round(w.wind_from_deg)}° yönünden, ${Math.round(w.shear_layers[0].alt_m / 0.9)} m'ye kadar` +
+          (w.gust_sigma_mps ? `, türbülans σ ${trNum(w.gust_sigma_mps, 1)} m/s` : '') + '. Dikey açı motora gitmez.';
+    setup = select('design', 'Fizik aracı', flight.designs.map((d) => [d.name, d.label]), flight.design) +
+      select('weather', 'Hava', [['scene', 'Sahnedeki rüzgâr'], ...flight.weathers.map((x) => [x.name, x.label])], flight.weather) +
+      (note ? `<p class="muted">${esc(note)}</p>` : '');
+  }
   const cmds = live
     ? [btn('stop', 'Durdur'), btn('bird', 'Kuş çarpması', '1,8 kg kuş, kanatçık hücum kenarına'),
       btn('debris', 'Enkaz', '5 g, 3 km/s sıyırma'), btn('detach', 'Kanatçık kopar')]
-    : [btn('launch', mine && flight.pose ? 'Yeniden fırlat' : 'Fırlat (fizik)', 'physics/: referans sonda roketi (2,9 t, 60 kN), bu noktanın enleminden'),
+    : [btn('launch', mine && flight.pose ? 'Yeniden fırlat' : 'Fırlat (fizik)', 'physics/ bu tasarımı bu noktanın enleminden ve seçilen havada uçurur'),
       ...(mine && flight.pose ? [btn('reset', 'Rampaya al')] : [])];
-  return `<h4>Fizik uçuşu</h4><div class="cmds">${cmds.join('')}</div><p class="telemetry" data-out="telemetry" aria-live="polite">${mine ? telemetryHtml() : ''}</p>`;
+  return `<h4>Fizik uçuşu</h4>${setup}<div class="cmds">${cmds.join('')}</div><p class="telemetry" data-out="telemetry" aria-live="polite">${mine ? telemetryHtml() : ''}</p>`;
 }
 
 function resetFlight() {
@@ -745,20 +789,26 @@ function resetFlight() {
   Object.assign(flight, { placementId: null, pose: null, last: null, events: [], status: '', report: '', landed: '' });
 }
 
-async function onFlight(id, cmd) {
+async function onFlight(id, cmd, value) {
   const p = placements.find((q) => q.id === id);
   if (!p) return;
+  if (cmd === 'design' || cmd === 'weather') {
+    flight[cmd] = value;
+    return placePanel.renderExtra();
+  }
   if (cmd === 'reset') {
     resetFlight();
     return commit();
   }
   if (cmd === 'stop') return flightLink.stop();
   if (cmd !== 'launch') {
-    // Live disturbance on the first fin still attached (ui/server.py trigger, applied now).
-    const part = (flight.last && flight.last.parts || [])[cmd === 'debris' ? 2 : 0] || (flight.last && flight.last.parts[0]);
+    // Live disturbance on a fin still attached (ui/server.py trigger, applied now).
+    const parts = (flight.last && flight.last.parts) || [];
+    const part = parts[cmd === 'debris' ? 2 : 0] || parts[0];
     if (part) await flightLink.trigger(cmd, part);
     return;
   }
+  const weather = weatherFor(p);
   resetFlight();
   flight.placementId = p.id;
   flight.status = 'Fizik motoru hesaplıyor…';
@@ -767,7 +817,12 @@ async function onFlight(id, cmd) {
   focusPlacement(p.id);
   const lat = Math.max(-89, Math.min(89, Math.asin(p.dir[1]) / DEG)); // pad frame undefined at the poles
   try {
-    await flightLink.start({ params: { launch_lat_deg: lat }, ...FLIGHT_RUN, low_power: qualityName === 'low' });
+    const cfg = await flightLink.config(flight.design);
+    const tEnd = Math.min((cfg && cfg.t_end) || 120, (cfg && cfg.max_t_end) || 900);
+    await flightLink.start({
+      design: flight.design, params: { launch_lat_deg: lat }, t_end: tEnd, speed: Math.max(2, tEnd / ON_SCREEN_S),
+      weather, low_power: qualityName === 'low',
+    });
   } catch (err) {
     flight.status = `Hata: ${err.message}`;
   }

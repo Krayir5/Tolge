@@ -630,8 +630,9 @@ hazırlık denetimi) ve araç tasarım arayüzü `visuals/` klasöründedir. Rok
 ham madde, boyut, kütle/ağırlık merkezi ve kademe Δv analizi canlı hesaplanır. Kamera aracı
 Dünya yörüngesinde takip eder. Dünya yörüngeden yeryüzüne kesintisiz yakınlaşır (dağlar, kıyılar, ormanlar, mavi gökyüzü). "Yerleştir" ile araçlar ve rüzgâr (yön, hız, dikey açı, hamle) Dünya'nın istenen yerine elle konur. Sahnede serbest uçuş kamerası; Dünya, Ay, Mars ve uyduları, yıldız alanı da var. Fizik motoruna
 bağlıdır: `.venv/bin/python visuals/server.py` ile açılınca yere konan araç "Fırlat (fizik)" ile bu
-motorla uçar. Canlı telemetri, kuş çarpması, enkaz ve kanatçık kopması olayları ile teşhis raporu
-sahnede görünür. `physics/`, `diagnostics/` ve `ui/` değiştirilmez. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.
+motorla uçar. Fizik aracı (`designs/` roket tasarımları) ve hava (sahneye konan rüzgâr ya da
+`designs/weather` dosyaları) panelden seçilir. Canlı telemetri (insanlı rokette yolcu G/doz,
+paraşüt), kuş çarpması, enkaz ve kanatçık kopması olayları ile teşhis raporu sahnede görünür. `physics/`, `diagnostics/` ve `ui/` değiştirilmez. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.
 Çalıştırma ve özelleştirme: [visuals/README.md](visuals/README.md).
 
 ## Modelleme notları / mevcut sınırlar

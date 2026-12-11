@@ -193,3 +193,4 @@ body.start-open #hud, body.start-open #design { visibility: hidden; }
 #hud .place .extra .telemetry { margin: 6px 0 0; color: #cfd6e4; font-variant-numeric: tabular-nums; line-height: 1.45; }
 #hud .place .extra .telemetry small { color: #8a90a0; }
 #hud .place .extra .muted { color: #8a90a0; margin: 8px 0 0; }
+#hud .place .extra .pick { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }

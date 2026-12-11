@@ -1,5 +1,6 @@
 // Link to the physics engine through visuals/server.py, which serves ui/server.py's API:
-//   GET /api/config, POST /api/runs {params, events, t_end, speed, low_power},
+//   GET /api/config[?design=], GET /api/designs?kind=rocket, GET /api/weather?kind=weather,
+//   POST /api/runs {design, params, events, t_end, speed, weather, low_power},
 //   GET /api/runs/<id>/stream (SSE: nominal | frame | event | done | report | error | end),
 //   POST /api/runs/<id>/trigger {type: bird|debris|detach, part}, POST /api/runs/<id>/stop.
 // Frames carry `enu` (m from the pad, East/North/Up) and `axes_enu` ([nose, starboard] unit
@@ -17,15 +18,18 @@ export function createFlightLink(handlers) {
     if (es) es.close();
     es = null;
   };
+  const get = async (url) => {
+    try {
+      const r = await fetch(url);
+      return r.ok ? await r.json() : null;
+    } catch {
+      return null;
+    }
+  };
   return {
-    async config() {
-      try {
-        const r = await fetch('/api/config');
-        return r.ok ? await r.json() : null;
-      } catch {
-        return null;
-      }
-    },
+    config: (design) => get(`/api/config${design ? `?design=${encodeURIComponent(design)}` : ''}`),
+    designs: async () => ((await get('/api/designs?kind=rocket')) || { designs: [] }).designs.filter((d) => !d.error && d.kind === 'rocket'),
+    weathers: async () => ((await get('/api/weather?kind=weather')) || { weather: [] }).weather.filter((w) => !w.error && w.name[0] !== '_'),
     async start(body) {
       close();
       const { id, error } = await post('/api/runs', body);

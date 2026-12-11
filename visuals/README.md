@@ -368,34 +368,49 @@ toplanır. `getPlacements()` listenin kendisini verir. Görsel taraf bu rüzgâr
 Sayfa `server.py` ile açıldıysa, "Yerleştir" panelinde seçili her aracın altında "Fizik uçuşu"
 bölümü çıkar.
 
-1. **Fırlat (fizik)**: `physics/` motoru aracın bulunduğu enlemden bir uçuş başlatır
-   (`ui/server.py` ile aynı senaryo: RK4, J2, değişken kütle, aerodinamik, olaylar).
-   120 s uçuş, 2× hızda (yaklaşık 1 dk) akar. Sahne zamanı bu sırada durur, kamera araca geçer.
-2. Uçarken: **Kuş çarpması**, **Enkaz** (sıyırma), **Kanatçık kopar** olayı o anda motora eklenir.
-   Durdur uçuşu keser.
-3. Panelde canlı telemetri: zaman, irtifa, hız, itki, kütle, eğim (ufuktan), hücum açısı ve son olaylar.
-4. Uçuş bitince `diagnostics/` teşhisi gelir. Kök neden satırı panelde yazar (İngilizce, motorun çıktısı).
-5. **Rampaya al** aracı yerine geri koyar. Taşımak ya da silmek de uçuşu sıfırlar.
+1. **Fizik aracı**: motorun roket tasarımları (`designs/presets`, `designs/custom`):
+   sonda roketi, lise roketi, üniversite roketi, 2 yolculu insanlı roket, yüklü sonda roketi.
+2. **Hava**:
+   - **Sahnedeki rüzgâr** (varsayılan): rampanın üstüne yerleştirdiğin rüzgârlar motorun hava
+     biçimine çevrilir (`placements.js` → `windToWeather`): bölgenin içinde sabit hız ve yön,
+     üst sınırın son %20'sinde bir kesme katmanıyla söner, hamle türbülans σ ≈ hamle / 2 olur.
+     Rampada rüzgâr yoksa sakin hava. Panel rampadaki rüzgârı yazar.
+   - ya da motorun hazır havaları (`designs/weather`): yan rüzgâr, rüzgâr kesmesi, fırtına,
+     buzlanma, sıcak/soğuk gün…
+3. **Fırlat (fizik)**: motor aracı bulunduğu enlemden uçurur. Süre tasarımın görev süresidir
+   (insanlı roket inişe kadar), ekranda en az 2× hızda ve en çok ~90 s akar. Sahne zamanı durur,
+   kamera araca geçer.
+4. Uçarken: **Kuş çarpması**, **Enkaz** (sıyırma), **Kanatçık kopar** o anda motora eklenir. Durdur uçuşu keser.
+5. Canlı telemetri: zaman, irtifa, hız, itki, kütle, eğim, hücum açısı, rüzgâr; insanlı rokette
+   yolcunun hissettiği G, doz, durum ve paraşüt. Olaylar: rampadan çıkış (hız, rüzgâr, hücum),
+   paraşüt açılışı, yolcu uyarıları, iniş, buzlanma, aerodinamik aşırı yükle kopma, çarpma ve kopma.
+6. Uçuş bitince `diagnostics/` teşhisinin kök neden satırı panelde yazar (İngilizce, motorun çıktısı).
+7. **Rampaya al** aracı yerine geri koyar. Taşımak ya da silmek de uçuşu sıfırlar.
 
 Nasıl bağlanır:
 
-- `server.py`, `ui/server.py` API'sini aynen sunar (`/api/config`, `/api/runs`, SSE akışı,
-  `/trigger`, `/stop`). Her telemetri karesine yalnızca `axes_enu` eklenir: aracın burun (+x) ve
-  sancak (+y) eksenleri, rampa merkezli doğu/kuzey/yukarı çerçevesinde. Konum zaten karede
-  (`enu`, `physics.telemetry.enu_from_pad`).
+- `server.py`, `ui/server.py` API'sini aynen sunar (`/api/config`, `/api/designs`, `/api/weather`,
+  `/api/runs`, SSE akışı, `/trigger`, `/stop`; `/api/station/*` de açıktır). Her fırlatma
+  karesine yalnızca `axes_enu` eklenir: aracın burun (+x) ve sancak (+y) eksenleri, rampa merkezli
+  doğu/kuzey/yukarı çerçevesinde. Konum zaten karede (`enu`, `physics.telemetry.enu_from_pad`).
+- İstek: `{design, params: {launch_lat_deg}, t_end, speed, weather, low_power}`. `weather` ya
+  hazır havanın adı ya da `windToWeather` çıktısı (satır içi `mergen.weather/1` değerleri).
 - Tarayıcı tarafı: `src/bridge/flightLink.js` (istek ve akış), `main.js` → "Physics flight".
   Her kare `ground.flight = {enuM, nose, side}` olarak düğüme yazılır; `scene.js` → `groundPose`
   bunu aracın Dünya'daki yerel doğu/kuzey/yukarı eksenlerine çevirir. Araç Dünya ile birlikte döner.
 
-Sınırlar (motorda olmayan şeyler, fizik koduna dokunulmadı):
+Sınırlar:
 
-- Motor kendi **referans sonda roketini** uçurur (2,9 t, 60 kN, Isp 250 s, 4 kanatçık).
-  Ekranda görünen model senin tasarımındır; tasarımın kütle/itki değerleri henüz motora gitmez
-  (`analysis.js` → `toPhysicsParts` bunun için hazır).
-- **Rüzgâr** motorda girdi değildir. Yerleştirilen rüzgâr yalnız görseldir; `windAt` hazırdır.
-- Motorda **zemin teması** yoktur. Araç yere inince sahne uçuşu durdurur ve "Yere düştü" yazar.
-- Kopan kanatçıklar modelde görünmeye devam eder (motorun parçaları tasarımın parçalarıyla eşleşmez).
+- Ekranda görünen model senin tasarımındır, uçan ise seçilen fizik tasarımıdır (boy ve görünüş
+  farklı olabilir). Sahnedeki tasarımın değerleri motora gitmez (`analysis.js` → `toPhysicsParts` hazır).
+- Motorun rüzgârı yatay ve rampanın çevresinde her yerde aynıdır: rüzgârın **dikey açısı** ve
+  bölgenin yarıçapı motora gitmez. Rüzgârlar farklı yüksekliklere kadar çıkıyorsa en yükseği alınır.
+- Paraşütsüz tasarımlarda motorda zemin teması yoktur. Araç yere inince sahne uçuşu durdurur
+  ve "Yere düştü" yazar. İnsanlı roket inişi motor kendisi bildirir ("Yere indi").
+- Kopan kanatçıklar ve açılan paraşütler modelde görünmez (yalnızca telemetride).
 - Rampa yüksekliği motorda deniz seviyesidir. Sahnede araç rampanın rakımından kalkar.
+- Uzay istasyonu (`/station`) ve uydu kampanyası sahneye bağlı değildir; istasyon sayfası
+  `server.py` üzerinden de açılmaz (yalnız `python -m ui`).
 
 ### Kalite
 

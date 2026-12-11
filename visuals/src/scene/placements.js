@@ -96,3 +96,23 @@ export function windAt(list, dir, aglM, R) {
   }
   return sum;
 }
+
+// Placed winds over a launch pad as a physics weather mapping (physics/environment.py Weather,
+// sent inline as a run's "weather"). Same convention (from-direction, clockwise from north).
+// Speed is constant up to the zone top and fades out over its top 20 % through a shear layer,
+// as windAt does; gusts become turbulence σ ≈ peak / 2. The engine's wind is horizontal and the
+// same all around the pad, so the vertical angle and the zone's edge are dropped.
+// null: no wind over the pad.
+export function windToWeather(list, dir, R) {
+  const d = normalize(dir);
+  const over = list.filter((w) => w.type === 'wind' && Math.acos(Math.min(1, dot(d, w.dir))) * R < w.radiusM);
+  const [e, n] = windAt(list, d, 10, R), speed = Math.min(Math.hypot(e, n), 80); // engine limit 80 m/s
+  if (!over.length || speed < 0.05) return null;
+  const from = ((Math.atan2(-e, -n) / DEG) % 360 + 360) % 360;
+  const top = Math.max(...over.map((w) => w.topM)), gust = Math.max(...over.map((w) => w.gustMs || 0));
+  return {
+    label: 'Sahnedeki rüzgâr', surface_wind_mps: speed, wind_from_deg: from, shear_exponent: 0, boundary_layer_m: 10,
+    gust_sigma_mps: gust / 2,
+    shear_layers: [{ alt_m: 0.9 * top, thickness_m: 0.2 * top, delta_mps: -speed, from_deg: from }],
+  };
+}

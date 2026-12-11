@@ -486,3 +486,17 @@ test('groundPose in flight: physics ENU offset and axes move the vehicle off its
   assert.ok(Math.abs(M.dot(nose, up) - Math.cos(k)) < 1e-6 && Math.abs(M.dot(nose, east) - Math.sin(k)) < 1e-6);
   assert.ok(Math.abs(M.dot(side, north) - 1) < 1e-6);
 });
+
+test('windToWeather: placed winds over the pad become a physics weather mapping', async () => {
+  const { windToWeather } = await import('../src/scene/placements.js');
+  const R = 6371000, pad = latLon(10, 20);
+  const w = { ...newPlacement('wind', { dir: pad, heightM: 0 }), fromDeg: 300, speedMs: 12, gustMs: 6, radiusM: 2000, topM: 500 };
+  const doc = windToWeather([w], pad, R);
+  assert.ok(Math.abs(doc.surface_wind_mps - 12) < 1e-6 && Math.abs(doc.wind_from_deg - 300) < 1e-6);
+  assert.equal(doc.gust_sigma_mps, 3);
+  assert.deepEqual(doc.shear_layers, [{ alt_m: 450, thickness_m: 100, delta_mps: -doc.surface_wind_mps, from_deg: doc.wind_from_deg }]);
+  assert.equal(windToWeather([w], latLon(10, 21), R), null); // pad outside the zone
+  assert.equal(windToWeather([], pad, R), null);
+  const north = windToWeather([{ ...w, fromDeg: 0 }], pad, R);
+  assert.ok(north.wind_from_deg < 1e-6 || north.wind_from_deg > 359.999);
+});

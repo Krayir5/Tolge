@@ -44,3 +44,16 @@ def test_frames_carry_axes():
     nose, side = f["axes_enu"]
     assert abs(np.linalg.norm(nose) - 1) < 1e-9 and abs(np.dot(nose, side)) < 1e-9
     assert nose[2] > 0.99  # still near vertical right after liftoff
+
+
+def test_scene_wind_weather_is_valid_physics_weather():
+    # Same shape as visuals/src/scene/placements.js windToWeather: 12 m/s from 300° up to 500 m.
+    from physics.environment import from_dict
+    doc = {"label": "Sahnedeki rüzgâr", "surface_wind_mps": 12.0, "wind_from_deg": 300.0, "shear_exponent": 0,
+           "boundary_layer_m": 10, "gust_sigma_mps": 3.0,
+           "shear_layers": [{"alt_m": 450.0, "thickness_m": 100.0, "delta_mps": -12.0, "from_deg": 300.0}]}
+    w = from_dict(doc, kind="weather")
+    a = np.radians(300.0)
+    np.testing.assert_allclose(w.mean_wind(100.0)[:2], 12.0 * np.array([-np.sin(a), -np.cos(a)]), atol=1e-3)  # tanh tail of the top layer
+    assert np.linalg.norm(w.mean_wind(2000.0)) < 1e-6      # gone above the zone top
+    assert 5.0 < np.linalg.norm(w.mean_wind(450.0)) < 7.0  # half way through the fade
