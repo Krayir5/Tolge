@@ -244,13 +244,17 @@ Sayfa açılınca **Görev kurulumu** ekranı gelir (`M` ya da HUD'daki **Görev
 Seçimler `localStorage` (`mergen.mission.v1`) altında saklanır. Hesaplar `src/mission/environment.js`
 içindedir. Saf fonksiyonlardır ve birim testleri vardır.
 
-| Bölüm | Girdiler | Hesaplananlar |
-|---|---|---|
-| 1 · Fırlatma yeri | 8 üs ya da özel enlem/boylam/rakım (haritaya tıkla) | dönüş hızı `ω·R·cos φ`, yerel g (WGS-84 Somigliana + serbest hava düzeltmesi), doğrudan ulaşılabilen en düşük eğim (= enlem), güvenli fırlatma koridoru |
-| 2 · Ortam | yer sıcaklığı, yağış/yıldırım, ortalama rüzgâr, hamle, rüzgâr yönü, üst rüzgâr (~12 km), yerçekimi modeli, Dünya'nın dönüşü | ISA+ΔT hava yoğunluğu, basınç, ses hızı; rüzgârın karşı/yan bileşeni |
-| 3 · Hedef yörünge | hazır yörünge (LEO, ISS, SSO, GTO, alt yörünge) ya da yerberi/yeröte/eğim, pitch kick | periyot, dışmerkezlik, yerberi hızı, fırlatma yönü `sin β = cos i / cos φ` (kuzey/güney kolu), dönüş katkısı |
-| 4 · Araç | tasarım panelinden | boyutlar, kütle, ideal Δv, yerel g ile kalkış T/W, ana ham maddeler |
-| 5 · Uçuşa hazırlık | — | Δv bütçesi ve UYGUN / DİKKAT / UYGUN DEĞİL denetimi |
+Ekran üç bölümdür. Az kullanılan ayarlar **Gelişmiş ayarlar** altında kapalı durur.
+
+| Bölüm | Girdiler |
+|---|---|
+| 1 · Nereden? | 8 üs ya da özel konum (haritaya tıkla; enlem, boylam, rakım) |
+| 2 · Hava ve yörünge | sıcaklık, rüzgâr, rüzgâr yönü, hedef yörünge (LEO, ISS, SSO, GTO, alt yörünge ya da özel), irtifa, eğim. Gelişmiş: rüzgâr hamlesi, üst rüzgâr (~12 km), yağış, yeröte, pitch kick, yerçekimi modeli, Dünya'nın dönüşü |
+| 3 · Araç ve hazırlık | araç özeti, gerekli ve mevcut Δv çubukları, yalnızca sorunlu denetimler |
+
+Arka planda üssün yerel g'si (WGS-84), ISA+ΔT hava yoğunluğu, fırlatma yönü
+`sin β = cos i / cos φ` (kuzey/güney kolu) ve rüzgâr bileşenleri hesaplanır. "İrtifa" daire
+yörüngeyi daire tutar (yeröte de aynı değere çekilir).
 
 **Δv bütçesi:** gerekli = yerberi hızı + yükseliş kayıpları − Dünya dönüşünün katkısı. Kayıplar
 tipik küçük fırlatıcı değerleridir: yerçekimi 1300, sürükleme 150 × (ρ/1,225), yönlendirme
