@@ -90,7 +90,8 @@ export const bodies = [
     kind: 'vehicle',
     parent: 'earth',
     radius: 0.00001,
-    orbit: { radius: 3.67 * (6371 + 400) / 6371, periodDays: 0.9, inclinationDeg: 28.5, phaseDeg: 300 },
+    orbit: { radius: 3.67 * (6371 + 400) / 6371, periodDays: 5, // slow on purpose: ~100 s per lap at the default time scale
+    inclinationDeg: 28.5, phaseDeg: 300 },
     spin: { prograde: true },
   },
   {
