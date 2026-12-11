@@ -1,0 +1,7 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "calm",
+  "label": "Calm, clear, standard day",
+  "description": "No wind, no cloud, ISA."
+}

@@ -127,9 +127,9 @@ def nominal_run():
 
 def test_nominal_design_passes_all_checks_fast(nominal_run):
     assert nominal_run.failed() == []
-    assert len(nominal_run.checks) == 13
+    assert len(nominal_run.checks) == 14            # incl. orbit decay rate (space weather)
     assert nominal_run.elapsed_s < 3.0
-    assert {"thermal", "power", "ADCS", "optics"} == {c.subsystem for c in nominal_run.checks}
+    assert {"thermal", "power", "ADCS", "optics", "orbit"} == {c.subsystem for c in nominal_run.checks}
 
 
 def test_undersized_heater_flags_thermal_and_alignment(nominal_run):

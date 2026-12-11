@@ -1,8 +1,9 @@
-"""HST-like satellite configuration, design parameters and test limits.
+"""Satellite design parameters, test limits and the mass layout from its design file.
 
-Mass layout (≈ 11 t): OTA + support-systems module as one cylinder, two solar
-array wings, two high-gain antennas and the aperture door. Body axes: x =
-telescope boresight, y = array span, z = sun-facing side (arrays face +z).
+Default design file ``designs/presets/hst_satellite.json`` (≈ 11 t): OTA +
+support-systems module as one cylinder, two solar array wings, two high-gain
+antennas and the aperture door. Body axes: x = telescope boresight, y = array
+span, z = sun-facing side (arrays face +z).
 """
 from __future__ import annotations
 
@@ -10,9 +11,11 @@ from dataclasses import asdict, dataclass, fields, replace
 
 import numpy as np
 
-from ..mass_properties import Assembly, Part, box_inertia, cylinder_inertia
+from config import load_design
 
-ARRAYS = ("solar_array_p", "solar_array_m")
+from ..mass_properties import Assembly
+
+DEFAULT_PRESET = "hst_satellite"
 
 
 @dataclass(frozen=True)
@@ -45,6 +48,13 @@ class SatDesign:
     ctrl_damping: float = 0.7
     snap_torque: float = 0.02          # N·m terminator "thermal snap" per array wing
     acq_error_deg: float = 0.1         # initial acquisition error
+    # space environment (set by physics.environment.SpaceWeather.apply_satellite; not design)
+    solar_flux_scale: float = 1.0      # × 1361 W/m² (TSI variation / Sun distance)
+    albedo: float = 0.30
+    earth_ir_wm2: float = 237.0
+    array_degradation: float = 0.0     # fractional array power loss (particle event)
+    density_scale: float = 1.0         # thermospheric density / reference (orbit decay)
+    preset: str = DEFAULT_PRESET       # design file with the mass layout
 
     def with_(self, **kw) -> "SatDesign":
         return replace(self, **kw)
@@ -54,8 +64,19 @@ class SatDesign:
 
     @classmethod
     def from_dict(cls, d):
-        names = {f.name for f in fields(cls)}
-        return cls(**{k: float(v) for k, v in (d or {}).items() if k in names})
+        d = dict(d or {})
+        base = cls.from_preset(d.pop("preset")) if d.get("preset") else cls()
+        names = {f.name for f in fields(cls)} - {"preset"}
+        return base.with_(**{k: float(v) for k, v in d.items() if k in names})
+
+    @classmethod
+    def from_preset(cls, name) -> "SatDesign":
+        design = load_design(name, kind="satellite")
+        return cls(**design.params(), preset=design.ref)
+
+    @property
+    def design(self):
+        return load_design(self.preset, kind="satellite")
 
 
 # name -> (label, subsystem, unit, finite-difference step, ±3σ tolerance)
@@ -96,30 +117,38 @@ class TestLimits:
     jitter_peak_arcsec: float = 0.05
     min_strehl: float = 0.80           # Maréchal: diffraction limited
     max_tilt_urad: float = 1.0         # secondary-mirror tilt from truss gradient
+    max_decay_m_per_day: float = 100.0  # orbit decay rate from drag (reboost planning)
 
 
-def build_assembly(design: SatDesign | None = None, joint_strength: float = 2e3) -> Assembly:
-    parts = [
-        Part("ota_ssm", 9000.0, [0.0, 0.0, 0.0], cylinder_inertia(9000.0, 2.1, 13.2)),
-        Part("solar_array_p", 350.0, [-2.0, 5.7, 0.0], box_inertia(350.0, 2.5, 7.1, 0.05), joint_strength=joint_strength),
-        Part("solar_array_m", 350.0, [-2.0, -5.7, 0.0], box_inertia(350.0, 2.5, 7.1, 0.05), joint_strength=joint_strength),
-        Part("hga_p", 60.0, [1.0, 0.0, 2.9], box_inertia(60.0, 0.6, 0.6, 0.6)),
-        Part("hga_m", 60.0, [1.0, 0.0, -2.9], box_inertia(60.0, 0.6, 0.6, 0.6)),
-        Part("aperture_door", 150.0, [6.9, 0.0, 1.0], box_inertia(150.0, 0.1, 3.0, 3.0)),
-    ]
-    return Assembly(parts)
+def build_assembly(design: SatDesign | None = None, joint_strength: float | None = None) -> Assembly:
+    """Mass layout from the design file; ``joint_strength`` overrides every detachable joint."""
+    design = design or SatDesign()
+    return design.design.assembly(design, joint_strength=joint_strength)
+
+
+def array_names(design: SatDesign | None = None) -> tuple:
+    return (design or SatDesign()).design.names("array")
 
 
 def sun_surfaces(assembly: Assembly, design: SatDesign):
-    """Sun-facing surfaces (area m², centroid body, reflectivity) for SRP."""
+    """Sun-facing surfaces (area m², centroid body, reflectivity) for SRP, from the
+    components that declare ``sun_area`` and are still attached."""
     names = {p.name for p in assembly.parts}
-    surf = [(13.2 * 4.2, np.array([0.0, 0.0, 2.1]), 0.3)]            # body side (MLI)
-    for a in ARRAYS:
-        if a in names:
-            surf.append((design.array_area, assembly.part(a).cm, 0.1))
+    surf = []
+    for c in design.design.components():
+        if c.get("sun_area") is None or c["name"] not in names:
+            continue
+        centroid = np.array(c["sun_centroid"], float) if "sun_centroid" in c else assembly.part(c["name"]).cm
+        surf.append((design.design.value(c["sun_area"], design), centroid, float(c.get("reflectivity", 0.3))))
     return surf
 
 
-def array_count(assembly: Assembly) -> int:
+def array_count(assembly: Assembly, design: SatDesign | None = None) -> int:
     names = {p.name for p in assembly.parts}
-    return sum(a in names for a in ARRAYS)
+    return sum(a in names for a in array_names(design))
+
+
+def __getattr__(name):           # backward compatibility: ARRAYS of the default satellite
+    if name == "ARRAYS":
+        return array_names()
+    raise AttributeError(name)

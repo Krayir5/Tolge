@@ -73,6 +73,30 @@ class Dynamics:
     control_torque: Callable | None = None   # f(t, y, mass_props) -> M_B
     atm_delta_T: float = 0.0            # K, non-standard day (ISA + ΔT)
     atm_density_scale: float = 1.0      # 1 + δρ, density dispersion
+    chute: tuple | None = None          # (area_from, area_to, t_deploy, inflation_s): recovery drag C_D·A, m²
+    weather: object | None = None       # physics.environment.Weather (None = calm standard day)
+    rail: tuple | None = None           # (length m, pad position ECEF = ECI at t=0, rail axis unit vector ECEF)
+
+    def rail_travel(self, t, r) -> float:
+        """Distance travelled along the launch rail (Earth-fixed frame); inf without a rail."""
+        if self.rail is None:
+            return np.inf
+        L, r_pad, u = self.rail
+        c, s = np.cos(OMEGA_EARTH * t), np.sin(OMEGA_EARTH * t)
+        d = np.array([c * r[0] + s * r[1], -s * r[0] + c * r[1], r[2]]) - r_pad
+        return float(d @ u)
+
+    def with_chute(self, cd_area: float, t: float, inflation_s: float) -> "Dynamics":
+        """Deploy a recovery stage at t; C_D·A ramps linearly from the current stage's
+        value to ``cd_area`` over the inflation time (a later stage replaces the earlier)."""
+        return replace(self, chute=(self.chute_area(t), float(cd_area), float(t), float(inflation_s)))
+
+    def chute_area(self, t) -> float:
+        if self.chute is None:
+            return 0.0
+        a0, a1, t0, tau = self.chute
+        s = 1.0 if tau <= 0 else min(max((t - t0) / tau, 0.0), 1.0)
+        return a0 + (a1 - a0) * s
 
     def with_vehicle(self, vehicle: Vehicle) -> "Dynamics":
         return replace(self, vehicle=vehicle)
@@ -102,14 +126,30 @@ class Dynamics:
         g = np.zeros(3) if self.gravity == "none" else accel_gravity(r, j2=self.gravity == "j2")
         alt = float(np.linalg.norm(r) - R_EARTH)
         v_air_I = v - cross(_OMEGA_E, r) if self.earth_rotation else v
+        wx = self.weather
+        if wx is not None and self.atmosphere_on:
+            v_air_I = v_air_I - wx.wind_inertial(r)          # wind relative to the rotating Earth
         v_air_B = C.T @ v_air_I
 
         zero = np.zeros(3)
         F_aero, M_aero, rho, circ, sound = zero, zero, 0.0, {}, 0.0
+        F_wx = zero
         if self.atmosphere_on:
-            _, _, rho, sound = atmosphere.properties(alt, self.atm_delta_T, self.atm_density_scale)
+            if wx is None:
+                _, _, rho, sound = atmosphere.properties(alt, self.atm_delta_T, self.atm_density_scale)
+            else:
+                _, _, rho, sound = wx.properties(alt, self.atm_delta_T, self.atm_density_scale)
             loads = aero_loads(veh.surfaces, veh.body, v_air_B, w, props.cm, rho)
             F_aero, M_aero, circ = loads.force, loads.moment, loads.circulation
+            if wx is not None and veh.body is not None:
+                w_rain = wx.rain_water(alt)
+                if w_rain > 0:      # swept-up drop momentum + wetted-surface roughness drag
+                    k = w_rain + 0.5 * rho * veh.body.cd * wx.rain_cd_per_mmh * wx.rain_rate_mmh
+                    F_wx = -k * veh.body.ref_area * np.linalg.norm(v_air_B) * v_air_B
+        F_chute = zero
+        if self.chute is not None and rho > 0:
+            # canopy trails the vehicle: force along −v_air, through the CM (riser moments neglected)
+            F_chute = -0.5 * rho * self.chute_area(t) * np.linalg.norm(v_air_B) * v_air_B
 
         thrust, mdot = 0.0, 0.0
         F_thr, M_thr = zero, zero
@@ -124,7 +164,7 @@ class Dynamics:
 
         I, Iinv = props.inertia, props.inertia_inv
         gyro = -cross(w, I @ w)
-        F_B = F_aero + F_thr
+        F_B = F_aero + F_thr + F_chute + F_wx
         M_B = M_aero + M_thr + M_ctrl
         dy = np.empty(STATE_SIZE)
         dy[R] = v
@@ -132,6 +172,19 @@ class Dynamics:
         dy[Q] = quat_derivative(q, w)
         dy[W] = Iinv @ (M_B + gyro)
         dy[M] = -mdot
+        if self.rail is not None:
+            s_rail = self.rail_travel(t, r)
+            if s_rail < self.rail[0]:
+                # on the rail: no rotation, motion only along the (Earth-fixed) rail axis
+                c, sn = np.cos(OMEGA_EARTH * t), np.sin(OMEGA_EARTH * t)
+                u0 = self.rail[2]
+                u = np.array([c * u0[0] - sn * u0[1], sn * u0[0] + c * u0[1], u0[2]])
+                a_earth = cross(_OMEGA_E, cross(_OMEGA_E, r))
+                a_along = float(dy[V] @ u)
+                if s_rail <= 0.0 and a_along < 0.0:
+                    a_along = 0.0                       # resting on the launcher until thrust > weight
+                dy[V] = a_along * u + a_earth - float(a_earth @ u) * u
+                dy[W] = 0.0
         speed = float(np.linalg.norm(v_air_B))
         diag = {
             "alt": alt, "rho": rho, "q_dyn": 0.5 * rho * speed**2, "airspeed": speed,
@@ -139,7 +192,8 @@ class Dynamics:
             "v_air_B": v_air_B, "thrust": thrust, "mdot": mdot, "mass": m, "cm": props.cm,
             "force_B": F_B, "moment_B": M_B, "circulation": circ,
             # per-term contributions to the equations of motion (for fault attribution)
-            "terms_trans": {"gravity": g, "aero": C @ F_aero / m, "thrust": C @ F_thr / m},
+            "terms_trans": {"gravity": g, "aero": C @ F_aero / m, "thrust": C @ F_thr / m,
+                            "recovery": C @ F_chute / m, "weather": C @ F_wx / m},
             "terms_rot": {"aero": Iinv @ M_aero, "thrust": Iinv @ M_thr,
                           "control": Iinv @ M_ctrl, "gyroscopic": Iinv @ gyro},
         }

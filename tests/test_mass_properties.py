@@ -69,3 +69,19 @@ def test_invalid_parts_rejected():
         Part("x", 1.0, [0, 0, 0], np.diag([1.0, 1.0, 5.0]))  # triangle inequality
     with pytest.raises(ValueError):
         Assembly([Part("a", 1, [0, 0, 0]), Part("a", 1, [1, 0, 0])])
+
+
+def test_attach_is_exact_inverse_of_detach():
+    from physics.mass_properties import Assembly, Part, box_inertia
+    base = Assembly([Part("a", 100.0, [0, 0, 0], box_inertia(100.0, 2, 1, 1)),
+                     Part("b", 40.0, [3.0, 0.5, 0], box_inertia(40.0, 1, 1, 1))])
+    v = Part("visitor", 25.0, [-4.0, 0.0, 1.0], box_inertia(25.0, 1, 2, 1))
+    docked, d_att = base.attach(v)
+    back, part, d_det = docked.detach("visitor")
+    assert part is v
+    assert d_att.dm == pytest.approx(25.0)
+    np.testing.assert_allclose(d_att.dcm, -d_det.dcm, atol=1e-12)
+    np.testing.assert_allclose(d_att.dI, -d_det.dI, atol=1e-9)
+    np.testing.assert_allclose(back.properties().inertia, base.properties().inertia, atol=1e-9)
+    with pytest.raises(ValueError):
+        docked.attach(v)

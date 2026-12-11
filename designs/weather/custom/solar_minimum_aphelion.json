@@ -1,0 +1,13 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "space_weather",
+  "name": "solar_minimum_aphelion",
+  "label": "Solar minimum at aphelion (cold, thin thermosphere)",
+  "description": "Deep solar minimum (F10.7 70, Ap 4) in early July: lower drag, 3.3 % less sunlight — a power and cold-case thermal check.",
+  "f107": 70.0,
+  "ap": 4.0,
+  "sun_distance_au": 1.0167,
+  "tsi_scale": 0.9995,
+  "albedo": 0.28,
+  "earth_ir_wm2": 230.0
+}

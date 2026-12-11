@@ -1,0 +1,47 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Weather template: copy this file, rename it (e.g. my_site.yaml) and edit it.
+# Every key is optional; anything you leave out keeps the value of the file
+# named in `extends` (or the calm standard day if there is no `extends`).
+# Directions are meteorological: the direction the wind blows FROM, in
+# degrees clockwise from north (0 = north wind, 90 = east, 270 = west).
+# Files here show up in the Weather list of the UI and can be used with
+#   Scenario(..., weather="my_site")   or   environment: {weather: my_site}
+# ─────────────────────────────────────────────────────────────────────────────
+schema: mergen.weather/1
+kind: weather
+name: _template
+label: "Template: copy & edit (same as calm)"
+description: Every weather key with its default value and meaning.
+extends: calm
+
+# mean wind: U(h) = surface_wind · (h / 10 m)^shear_exponent up to boundary_layer_m
+surface_wind_mps: 0.0       # 0–80, wind at 10 m
+wind_from_deg: 270.0
+shear_exponent: 0.143       # 0.10 open sea … 0.14 open land … 0.30 city
+boundary_layer_m: 1000.0
+# jet stream: Gaussian band around jet_alt_m
+jet_mps: 0.0
+jet_alt_m: 11000.0
+jet_width_m: 3000.0
+jet_from_deg: 270.0
+# sharp shear layers: wind changes by delta_mps across thickness_m around alt_m
+shear_layers: []            # e.g. [{alt_m: 3000, thickness_m: 400, delta_mps: 20, from_deg: 180}]
+# single (1 − cos) gusts at an altitude band
+discrete_gusts: []          # e.g. [{alt_m: 1500, thickness_m: 300, amplitude_mps: 15, from_deg: 0}]
+# continuous turbulence (von Kármán), RMS gust_sigma_mps up to gust_top_m
+gust_sigma_mps: 0.0
+gust_length_m: 300.0
+gust_top_m: 3000.0
+seed: 1                     # change for another (repeatable) turbulence realisation
+# off-nominal atmosphere: T = T_ISA + delta_T, p = p_ISA · pressure_scale
+delta_T: 0.0
+pressure_scale: 1.0
+density_scale: 1.0          # extra multiplier on top of the gas law
+# cloud / rain / icing (icing happens in cloud or rain between −40 °C and 0 °C)
+cloud_base_m: 0.0
+cloud_top_m: 0.0
+lwc_gm3: 0.0                # cloud liquid water, g/m³ (needs a cloud layer)
+rain_rate_mmh: 0.0
+rain_top_m: 0.0
+rain_cd_per_mmh: 0.002      # wet-surface drag increase per mm/h
+ice_collection_eff: 0.6

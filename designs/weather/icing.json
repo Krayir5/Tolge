@@ -1,0 +1,15 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "icing",
+  "label": "Supercooled cloud (icing)",
+  "description": "Cold day (ISA −20 K): stratus 300–4500 m with 0.8 g/m³ supercooled water, light drizzle; light wind.",
+  "surface_wind_mps": 4.0,
+  "wind_from_deg": 300.0,
+  "cloud_base_m": 300.0,
+  "cloud_top_m": 4500.0,
+  "lwc_gm3": 0.8,
+  "rain_rate_mmh": 2.0,
+  "rain_top_m": 4500.0,
+  "delta_T": -20.0
+}

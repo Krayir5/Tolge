@@ -1,0 +1,11 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "space_weather",
+  "name": "solar_max",
+  "label": "Solar maximum",
+  "description": "F10.7 230, Ap 25, TSI +0.1 %; perihelion (0.983 AU).",
+  "f107": 230.0,
+  "ap": 25.0,
+  "tsi_scale": 1.001,
+  "sun_distance_au": 0.983
+}

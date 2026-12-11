@@ -1,0 +1,13 @@
+{
+  "schema": "mergen.design/1",
+  "name": "sounding_rocket_heavy_payload",
+  "extends": "sounding_rocket",
+  "label": "Sounding rocket + 120 kg nose payload",
+  "description": "Example custom design: the reference sounding rocket with a 120 kg experiment in the nose and stiffer fin roots.",
+  "params": {"fin_strength": 80000.0},
+  "components": [
+    {"name": "nose_payload", "type": "payload", "mass": 120.0, "position": [4.6, 0.0, 0.0],
+     "inertia": {"shape": "cylinder", "radius": 0.5, "length": 1.2}},
+    {"name": "fin_mz", "fin": {"normal": [0.0, 1.0, 0.0], "chord": 0.9, "span": 0.6, "cn_alpha": 4.0, "cant_sign": 1}}
+  ]
+}

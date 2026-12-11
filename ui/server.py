@@ -1,10 +1,20 @@
 """Dependency-free web server: REST + Server-Sent Events telemetry stream.
 
-    GET  /                          UI
-    GET  /api/config                parameter specs, defaults, parts, compute backend
+    GET  /                          launch UI          GET /station   space-station UI
+    GET  /api/config[?design=]      parameter specs, defaults, fins/geometry, compute backend
+    GET  /api/station/config[?design=]  station parameter specs, part layout, ports, period
+    GET  /api/designs[?kind=]       presets + custom design files (designs/), with load errors
+    GET  /api/weather[?kind=]       weather / space-weather presets, custom files (designs/weather/custom/) and
+                                    uploads, each with its full values; plus the editable field specs
+    POST /api/weather               {doc} or {text, filename} upload a weather file (validated, kept in memory)
+                                    runs take "weather" / "space_weather" as a name or an inline mapping
+                                    ({"extends": "storm_gusts", "surface_wind_mps": 20, ...})
+    POST /api/designs               {doc} or {text, filename} upload a custom design (validated, kept in memory)
     POST /api/runs                  {params, events, t_end, speed, parametric, low_power} -> {id}
+    POST /api/station/runs          {params, events, orbits, speed, parametric, low_power} -> {id}
     GET  /api/runs/<id>/stream      SSE: nominal | frame | event | done | report | error
-    POST /api/runs/<id>/trigger     {type: bird|debris|detach, part}  (applied at current sim time)
+    POST /api/runs/<id>/trigger     launch: {type: bird|debris|detach, part}
+                                    station: {type: mmod|debris|detach|dock|undock|reboost, ...}
     POST /api/runs/<id>/stop
 """
 from __future__ import annotations
@@ -24,12 +34,18 @@ import numpy as np
 from diagnostics import diagnose
 from physics.backend import select_backend
 from physics.guard import RunGuard, SimulationAborted
-from physics.scenario import FINS, PARAM_SPECS, DesignParams, Scenario, event_from_dict, pad_frame
+from urllib.parse import parse_qs
+
+from config import DesignError, list_designs, parse_text, register_design
+from physics.scenario import (CREW_PARAMS, PARAM_SPECS, RECOVERY_PARAMS, DesignParams, Scenario, event_from_dict,
+                              pad_frame)
 from physics.telemetry import deviation_lvlh, enu_from_pad, sample_states
 from physics.vehicle import M, Q, R, V, W
 
+from . import station as st
+
 STATIC = Path(__file__).parent / "static"
-MAX_T_END = 150.0
+MAX_T_END = 900.0         # crewed flights run to touchdown (they stop there)
 _NOMINAL_CACHE: "OrderedDict[tuple, object]" = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 
@@ -75,6 +91,8 @@ def event_summary(e: dict) -> dict:
                    fractured=bool(f and f.fractured), margin=f.margin if f else None)
     elif e["kind"] == "detach":
         out.update(dm=e["dm"], dcm_mm=np.asarray(e["dcm_B"]) * 1e3)
+    elif e["kind"] in ("crew", "proximity", "recovery", "icing", "aero_overload", "rail_exit"):
+        out.update({k: v for k, v in e.items() if k not in out})
     return out
 
 
@@ -124,14 +142,21 @@ class Run:
         sim = self.sim = scn.simulation(guard=guard)
         wall0 = time.perf_counter()
         next_frame, roll, p_prev, t_prev = 0.0, 0.0, 0.0, 0.0
-        while sim.t < scn.t_end - 1e-12 and not self.stop_flag.is_set():
+        n_log = 0
+        while sim.t < scn.t_end - 1e-12 and not self.stop_flag.is_set() and not sim.stopped:
             applied = sim.step(scn.t_end)
             for e in applied:
                 self.push("event", event_summary(e))
+            if len(sim.log) > n_log:          # crew / proximity / recovery entries logged during the step
+                for e in sim.log[n_log:]:
+                    if e["kind"] in ("crew", "proximity", "recovery", "icing", "aero_overload", "rail_exit") \
+                            or (e["kind"] == "detach" and e.get("cause") == "aero_overload"):
+                        self.push("event", event_summary(e))
+                n_log = len(sim.log)
             p = sim.y[W][0]
             roll += 0.5 * (p + p_prev) * (sim.t - t_prev)
             p_prev, t_prev = p, sim.t
-            if sim.t + 1e-9 >= next_frame or sim.t >= scn.t_end - 1e-12:
+            if sim.t + 1e-9 >= next_frame or sim.t >= scn.t_end - 1e-12 or sim.stopped:
                 self.push("frame", self._frame(sim, nom, r_pad0, math.degrees(roll)))
                 next_frame += self.frame_dt
                 if self.speed > 0:
@@ -145,6 +170,12 @@ class Run:
             rep = diagnose(nom, result, scn, parametric=self.parametric, sample_dt=0.2,
                            param_dt=0.05, budget_s=20.0)
             self.push("report", rep.to_dict())
+
+    def trigger(self, body):
+        if self.sim is None:
+            raise ValueError("run not started")
+        self.sim.inject(event_from_dict(dict(body, t=0.0)).to_sim(self.scn.params.design))
+        return {"ok": True, "t": self.sim.t}
 
     def _frame(self, sim, nom, r_pad0, roll_deg):
         t, y, dyn = sim.t, sim.y, sim.dyn
@@ -167,17 +198,58 @@ class Run:
             "dev": deviation_lvlh(y[R], yn[R], yn[V]), "att_err": att,
             "load_y": F[1] / weight, "load_z": F[2] / weight,
             "cm_mm": d["cm"] * 1e3, "parts": [s.part for s in dyn.vehicle.surfaces],
+            "crew": self._crew_frame(sim),
+            "wind": float(np.linalg.norm(dyn.weather.wind_enu(d["alt"]))) if dyn.weather is not None else None,
         }
 
+    @staticmethod
+    def _crew_frame(sim):
+        m = sim.crew
+        if m is None or not m.spec.passengers:
+            return None
+        return {"g": max(st.last_g for st in m.pax.values()), "dose": max(st.dose for st in m.pax.values()),
+                "worst": max((st.severity for st in m.pax.values()), key=lambda v: ("ok", "injury", "fatal").index(v)),
+                "chute": sim.dyn.chute_area(sim.t)}
 
-RUNS: dict[str, Run] = {}
+
+RUNS: dict = {}          # one active run (launch or station) at a time
 
 
-def config():
+def _replace_run(run):
+    for r in RUNS.values():
+        r.stop_flag.set()
+    RUNS.clear()
+    RUNS[run.id] = run
+    run.thread.start()
+    return run
+
+
+def config(design: str | None = None):
     b = select_backend()
-    return {"params": {k: {"label": v[0], "min": v[1], "max": v[2], "step": v[3], "unit": v[4],
-                           "default": getattr(DesignParams(), k)} for k, v in PARAM_SPECS.items()},
-            "parts": list(FINS), "max_t_end": MAX_T_END,
+    p = DesignParams.from_preset(design) if design else DesignParams()
+    d = p.design
+    ranges = d.section("ui_ranges")
+    params = {}
+    for k, v in PARAM_SPECS.items():
+        if (k in CREW_PARAMS and not d.crewed) or (k in RECOVERY_PARAMS and not d.section("recovery")):
+            continue                               # sliders only for designs that have a crew / parachutes
+        lo, hi, step = ranges.get(k, (v[1], v[2], v[3]))
+        default = getattr(p, k)
+        params[k] = {"label": v[0], "min": min(lo, default), "max": max(hi, default), "step": step, "unit": v[4],
+                     "default": default}
+    fins = [{"name": c["name"], "y": c["position"][1], "z": c["position"][2], "x": c["position"][0],
+             "span": c["fin"]["span"], "chord": c["fin"]["chord"]} for c in d.components("fin")]
+    g = d.section("geometry")
+    return {"design": {**d.summary(), "ref": p.preset}, "params": params, "parts": list(d.names("fin")), "fins": fins,
+            "targets": list(d.names("fin")) + list(d.names("core")), "core": d.names("core")[0],
+            "geometry": {"nose_x": g["nose_x"], "length": g["length"],
+                         "radius": float(np.sqrt(d.section("aero")["ref_area"] / np.pi))},
+            "t_end": d.section("mission").get("t_end", 60.0), "max_t_end": MAX_T_END,
+            "crew": [{"name": x["name"], "mass_kg": x["mass_kg"], "pos_m": x["pos_m"], "g_tol_max": x["g_tol_max"],
+                      "g_dose_limit": x["g_dose_limit"]} for x in d.passengers()],
+            "hazards": d.section("mission").get("hazards", []),
+            "weather": d.section("environment").get("weather") if isinstance(d.section("environment").get("weather"), str)
+            else ("custom" if d.section("environment").get("weather") else "calm"),
             "backend": {"name": b.name, "detail": b.detail, "cpus": os.cpu_count()}}
 
 
@@ -200,9 +272,25 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
     def do_GET(self):
-        path = self.path.split("?")[0]
-        if path == "/api/config":
-            return self._json(config())
+        path, _, query = self.path.partition("?")
+        q = {k: v[0] for k, v in parse_qs(query).items()}
+        try:
+            if path == "/api/config":
+                return self._json(config(q.get("design")))
+            if path == "/api/station/config":
+                return self._json(st.station_config(q.get("design")))
+            if path == "/api/designs":
+                return self._json({"designs": list_designs(q.get("kind"))})
+            if path == "/api/weather":
+                from physics.environment import field_specs, list_weather
+                kind = q.get("kind")
+                return self._json({"weather": list_weather(kind),
+                                   "fields": field_specs(kind) if kind else
+                                   {k: field_specs(k) for k in ("weather", "space_weather")}})
+        except DesignError as exc:
+            return self._json({"error": str(exc), "problems": exc.problems}, 400)
+        if path in ("/station", "/station/"):
+            path = "/station.html"
         if path.startswith("/api/runs/") and path.endswith("/stream"):
             return self._stream(path.split("/")[3])
         name = "index.html" if path == "/" else path.lstrip("/").removeprefix("static/")
@@ -222,16 +310,46 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._body()
             if path == "/api/runs":
-                scn = Scenario(DesignParams.from_dict(body.get("params")),
-                               tuple(event_from_dict(e) for e in body.get("events", [])),
-                               t_end=min(float(body.get("t_end", 60.0)), MAX_T_END), dt=0.02)
-                for r in RUNS.values():          # one active run at a time (low-end friendly)
-                    r.stop_flag.set()
-                run = Run(scn, float(body.get("speed", 4.0)), bool(body.get("parametric", True)),
-                          bool(body.get("low_power", False)))
-                RUNS.clear()
-                RUNS[run.id] = run
-                run.thread.start()
+                params = dict(body.get("params") or {})
+                if body.get("design"):
+                    params["preset"] = body["design"]
+                scn = Scenario.for_design(DesignParams.from_dict(params),
+                                          tuple(event_from_dict(e) for e in body.get("events", [])),
+                                          t_end=min(float(body.get("t_end", 60.0)), MAX_T_END),
+                                          weather=body.get("weather") or None)
+                scn.resolved_weather()                       # unknown / invalid weather → 400 now
+                run = _replace_run(Run(scn, float(body.get("speed", 4.0)), bool(body.get("parametric", True)),
+                                       bool(body.get("low_power", False))))
+                return self._json({"id": run.id})
+            if path == "/api/designs":
+                name = str(body.get("filename") or "<uploaded>")
+                doc = body.get("doc")
+                if doc is None and isinstance(body.get("text"), str):
+                    doc = parse_text(body["text"], name, yaml=not name.lower().endswith(".json"))
+                d = register_design(doc, source=name)
+                return self._json({"ok": True, "design": d.summary()})
+            if path == "/api/weather":
+                from physics.environment import register_weather
+                name = str(body.get("filename") or "<uploaded>")
+                doc = body.get("doc")
+                if doc is None and isinstance(body.get("text"), str):
+                    doc = parse_text(body["text"], name, yaml=not name.lower().endswith(".json"))
+                w = register_weather(doc, source=name)
+                kind = "weather" if type(w).__name__ == "Weather" else "space_weather"
+                return self._json({"ok": True, "name": w.name, "kind": kind, "label": w.label})
+            if path == "/api/station/runs":
+                orbits = min(max(float(body.get("orbits", 1.0)), 0.1), st.MAX_ORBITS)
+                events = [(st.event_from_dict(e), e.get("type")) for e in body.get("events", [])]
+                params = dict(body.get("params") or {})
+                if body.get("design"):
+                    params["preset"] = body["design"]
+                design = st.StationDesign.from_dict(params)
+                if body.get("space_weather"):
+                    from physics.environment import load as load_env
+                    design = load_env(body["space_weather"], "space_weather").apply_station(design)
+                run = _replace_run(st.StationRun(design, events, orbits * st.orbital_period(design.altitude),
+                                                 float(body.get("speed", 300.0)), bool(body.get("parametric", True)),
+                                                 bool(body.get("low_power", False)), clean))
                 return self._json({"id": run.id})
             parts = path.split("/")
             if len(parts) == 5 and parts[1:3] == ["api", "runs"] and parts[3] in RUNS:
@@ -240,10 +358,10 @@ class Handler(BaseHTTPRequestHandler):
                     run.stop_flag.set()
                     return self._json({"ok": True})
                 if parts[4] == "trigger" and run.sim is not None:
-                    ev = event_from_dict(dict(body, t=0.0)).to_sim()
-                    run.sim.inject(ev)
-                    return self._json({"ok": True, "t": run.sim.t})
+                    return self._json(run.trigger(body))
             return self._json({"error": "not found"}, 404)
+        except DesignError as exc:
+            return self._json({"error": str(exc), "problems": exc.problems}, 400)
         except (KeyError, ValueError, TypeError) as exc:
             return self._json({"error": str(exc)}, 400)
 

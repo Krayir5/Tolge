@@ -1,0 +1,21 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "wind_shear",
+  "label": "Jet stream + wind shear",
+  "description": "Westerly 8 m/s surface, 45 m/s jet at 11 km, and a 25 m/s southerly shear step over 400 m at 3 km.",
+  "surface_wind_mps": 8.0,
+  "wind_from_deg": 270.0,
+  "jet_mps": 45.0,
+  "jet_alt_m": 11000.0,
+  "jet_width_m": 3000.0,
+  "jet_from_deg": 280.0,
+  "shear_layers": [
+    {
+      "alt_m": 3000.0,
+      "thickness_m": 400.0,
+      "delta_mps": 25.0,
+      "from_deg": 180.0
+    }
+  ]
+}

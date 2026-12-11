@@ -1,0 +1,12 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "crosswind",
+  "label": "Strong crosswind (north, 14 m/s surface)",
+  "description": "Steady northerly 14 m/s at 10 m, 1/7 power-law boundary layer to 1 km (≈ 37 m/s aloft); light turbulence.",
+  "surface_wind_mps": 14.0,
+  "wind_from_deg": 0.0,
+  "boundary_layer_m": 1000.0,
+  "gust_sigma_mps": 1.5,
+  "gust_length_m": 300.0
+}

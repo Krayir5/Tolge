@@ -1,0 +1,227 @@
+{
+  "schema": "mergen.design/1",
+  "kind": "rocket",
+  "name": "high_school_rocket",
+  "label": "High-school rocket (3.2 kg, I-class motor)",
+  "description": "Representative high-school competition rocket: 1.6 m × 100 mm airframe, ~3.2 kg at lift-off, 150 N / Isp 170 s solid motor (≈830 N·s, I class), four fibreglass fins, rail launch at 85°, no active control. Apogee ≈ 1–1.5 km.",
+  "params": {
+    "thrust_scale": 1.0,
+    "isp_scale": 1.0,
+    "fin_cant_deg": 0.0,
+    "cm_offset_y": 0.0,
+    "thrust_misalign_deg": 0.0,
+    "body_cd_scale": 1.0,
+    "fin_cn_alpha_scale": 1.0,
+    "fin_strength": 400.0,
+    "control_torque_max": 0.0,
+    "pitch_kick_deg": 5.0,
+    "launch_lat_deg": 39.0,
+    "atm_density_scale": 1.0,
+    "atm_delta_T": 0.0
+  },
+  "ui_ranges": {
+    "fin_strength": [
+      20.0,
+      2000.0,
+      10.0
+    ],
+    "cm_offset_y": [
+      -0.01,
+      0.01,
+      0.0005
+    ],
+    "control_torque_max": [
+      0.0,
+      2.0,
+      0.05
+    ]
+  },
+  "engine": {
+    "thrust": 150.0,
+    "isp": 170.0,
+    "nozzle": [
+      -0.8,
+      0.0,
+      0.0
+    ],
+    "direction": [
+      1.0,
+      0.0,
+      0.0
+    ]
+  },
+  "aero": {
+    "ref_area": 0.007853981633974483,
+    "cd": 0.5,
+    "cp": [
+      0.2,
+      0.0,
+      0.0
+    ]
+  },
+  "geometry": {
+    "nose_x": 0.8,
+    "length": 1.6,
+    "rail_m": 1.5
+  },
+  "control": {
+    "rate_damper_gain": 0.0
+  },
+  "mission": {
+    "t_end": 25.0
+  },
+  "components": [
+    {
+      "name": "core",
+      "type": "core",
+      "mass": 2.4,
+      "position": [
+        0.2,
+        0.0,
+        0.0
+      ],
+      "inertia": {
+        "shape": "cylinder",
+        "radius": 0.05,
+        "length": 1.6
+      },
+      "note": "airframe, recovery, avionics, payload; receives cm_offset_y"
+    },
+    {
+      "name": "prop",
+      "type": "propellant",
+      "mass": 0.5,
+      "position": [
+        -0.5,
+        0.0,
+        0.0
+      ],
+      "inertia": {
+        "shape": "cylinder",
+        "radius": 0.035,
+        "length": 0.45
+      },
+      "note": "solid motor grain"
+    },
+    {
+      "name": "fin_py",
+      "type": "fin",
+      "mass": 0.075,
+      "position": [
+        -0.68,
+        0.085,
+        0.0
+      ],
+      "inertia": {
+        "shape": "box",
+        "size": [
+          0.12,
+          0.07,
+          0.004
+        ]
+      },
+      "joint_strength": "fin_strength",
+      "fin": {
+        "normal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "chord": 0.12,
+        "span": 0.07,
+        "cn_alpha": 2.0,
+        "cant_sign": 1
+      }
+    },
+    {
+      "name": "fin_my",
+      "type": "fin",
+      "mass": 0.075,
+      "position": [
+        -0.68,
+        -0.085,
+        0.0
+      ],
+      "inertia": {
+        "shape": "box",
+        "size": [
+          0.12,
+          0.07,
+          0.004
+        ]
+      },
+      "joint_strength": "fin_strength",
+      "fin": {
+        "normal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "chord": 0.12,
+        "span": 0.07,
+        "cn_alpha": 2.0,
+        "cant_sign": -1
+      }
+    },
+    {
+      "name": "fin_pz",
+      "type": "fin",
+      "mass": 0.075,
+      "position": [
+        -0.68,
+        0.0,
+        0.085
+      ],
+      "inertia": {
+        "shape": "box",
+        "size": [
+          0.12,
+          0.07,
+          0.004
+        ]
+      },
+      "joint_strength": "fin_strength",
+      "fin": {
+        "normal": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "chord": 0.12,
+        "span": 0.07,
+        "cn_alpha": 2.0,
+        "cant_sign": -1
+      }
+    },
+    {
+      "name": "fin_mz",
+      "type": "fin",
+      "mass": 0.075,
+      "position": [
+        -0.68,
+        0.0,
+        -0.085
+      ],
+      "inertia": {
+        "shape": "box",
+        "size": [
+          0.12,
+          0.07,
+          0.004
+        ]
+      },
+      "joint_strength": "fin_strength",
+      "fin": {
+        "normal": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "chord": 0.12,
+        "span": 0.07,
+        "cn_alpha": 2.0,
+        "cant_sign": 1
+      }
+    }
+  ]
+}

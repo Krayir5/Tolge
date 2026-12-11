@@ -1,0 +1,27 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "storm_gusts",
+  "label": "Thunderstorm: gusts, rain, turbulence",
+  "description": "Gusty 15 m/s surface wind, severe turbulence (σ 6 m/s) to 6 km, a 22 m/s discrete gust at 1.5 km, 40 mm/h rain under a 0.6–8 km cloud, warm (no icing).",
+  "surface_wind_mps": 15.0,
+  "wind_from_deg": 225.0,
+  "gust_sigma_mps": 6.0,
+  "gust_length_m": 400.0,
+  "gust_top_m": 6000.0,
+  "discrete_gusts": [
+    {
+      "alt_m": 1500.0,
+      "thickness_m": 300.0,
+      "amplitude_mps": 22.0,
+      "from_deg": 0.0
+    }
+  ],
+  "cloud_base_m": 600.0,
+  "cloud_top_m": 8000.0,
+  "lwc_gm3": 1.0,
+  "rain_rate_mmh": 40.0,
+  "rain_top_m": 4000.0,
+  "delta_T": 8.0,
+  "seed": 7
+}
