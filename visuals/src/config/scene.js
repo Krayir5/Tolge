@@ -13,7 +13,6 @@ export const sceneConfig = {
   showLabels: true,
   showOrbits: true,
   showAtmoLayers: true, // atmosphere layer rings and labels (scene/atmosphereLayers.js)
-  showContours: true,   // terrain contour lines and height tint (render/shaders.js terrainFrag)
   maxPixelRatio: 1.5,
 };
 

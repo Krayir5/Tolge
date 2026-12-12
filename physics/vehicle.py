@@ -96,12 +96,15 @@ class Dynamics:
     engine_cutoff: bool = False         # commanded main-engine cutoff (MECO)
     ignition_hold: bool = False         # upper stage separated, not lit yet (physics.separation.IgnitionEvent)
     atm_t_inf: float = atmosphere.T_INF_REF   # K, exospheric temperature (solar activity, physics.atmosphere)
+    elevation_m: float = 0.0            # pad height above mean sea level: the air is read at alt + this
 
-    def air(self, alt):
-        """(T, p, ρ, a) at altitude ``alt`` with this run's day, dispersion, weather and solar activity."""
+    def air(self, alt, t: float = 0.0):
+        """(T, p, ρ, a) at altitude ``alt`` and mission time ``t`` with this run's day, dispersion,
+        weather (its timeline, physics.environment) and solar activity."""
+        h = alt + self.elevation_m                  # height above sea level (alt is above the pad)
         if self.weather is None:
-            return atmosphere.properties(alt, self.atm_delta_T, self.atm_density_scale, self.atm_t_inf)
-        return self.weather.properties(alt, self.atm_delta_T, self.atm_density_scale, self.atm_t_inf)
+            return atmosphere.properties(h, self.atm_delta_T, self.atm_density_scale, self.atm_t_inf)
+        return self.weather.at(t).properties(h, self.atm_delta_T, self.atm_density_scale, self.atm_t_inf)
 
     def rarefied(self, F_aero, M_aero, rho, alt, v_air_B):
         """Continuum → free-molecular bridge on the body (Knudsen number on the body diameter) and the
@@ -193,7 +196,7 @@ class Dynamics:
         g = np.zeros(3) if self.gravity == "none" else accel_gravity(r, j2=self.gravity == "j2")
         alt = float(np.linalg.norm(r) - R_EARTH)
         v_air_I = v - cross(_OMEGA_E, r) if self.earth_rotation else v
-        wx = self.weather
+        wx = self.weather.at(t) if self.weather is not None else None      # weather at this time (timeline)
         if wx is not None and self.atmosphere_on:
             v_air_I = v_air_I - wx.wind_inertial(r)          # wind relative to the rotating Earth
         v_air_B = C.T @ v_air_I
@@ -203,7 +206,7 @@ class Dynamics:
         T_air, rare = 0.0, _VACUUM
         F_wx = zero
         if self.atmosphere_on:
-            T_air, _, rho, sound = self.air(alt)
+            T_air, _, rho, sound = self.air(alt, t)
             loads = aero_loads(veh.surfaces, veh.body, v_air_B, w, props.cm, rho)
             F_aero, M_aero, rare = self.rarefied(loads.force, loads.moment, rho, alt, v_air_B)
             circ = loads.circulation
@@ -274,7 +277,7 @@ class Dynamics:
         g = np.zeros(3) if self.gravity == "none" else accel_gravity(r, j2=self.gravity == "j2")
         alt = float(np.linalg.norm(r) - R_EARTH)
         v_air_I = v - cross(_OMEGA_E, r) if self.earth_rotation else v
-        wx = self.weather
+        wx = self.weather.at(t) if self.weather is not None else None      # weather at this time (timeline)
         if wx is not None and self.atmosphere_on:
             v_air_I = v_air_I - wx.wind_inertial(r)
         v_air_B = C.T @ v_air_I
@@ -283,7 +286,7 @@ class Dynamics:
         T_air, rare = 0.0, _VACUUM
         F_wx = zero
         if self.atmosphere_on:
-            T_air, p_amb, rho, sound = self.air(alt)
+            T_air, p_amb, rho, sound = self.air(alt, t)
             loads = aero_loads(veh.surfaces, veh.body, v_air_B, w, props.cm, rho)
             F_aero, M_aero, rare = self.rarefied(loads.force, loads.moment, rho, alt, v_air_B)
             circ = loads.circulation

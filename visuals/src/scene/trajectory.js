@@ -141,3 +141,31 @@ export function predictPath(r, v, opts = {}) {
 
 // Point straight below p on a sphere of radius R (same direction).
 export const groundBelow = (p, R) => lin(p, R / norm(p), p, 0);
+
+// --- one clock with the physics (physics/clock.py) ----------------------------------------------
+export const SIDEREAL_DAY_S = (2 * Math.PI) / OMEGA_EARTH;
+// The scene day during a flight: the launch-time scene day plus the physics time, so the Earth's
+// spin and the Sun follow t_sim exactly (no separate scene clock running at its own rate).
+export const flightDays = (tDays0, tSimS) => tDays0 + tSimS / 86400;
+// Points fixed in space (an orbit, its apsides), given in the Earth's own frame (pole +y, as the
+// scene spins it) at some moment, seen dtS later from the turned Earth: rotated by −ω·dtS.
+export function turnWithEarth(points, dtS) {
+  const a = -OMEGA_EARTH * dtS, c = Math.cos(a), s = Math.sin(a);
+  return points.map((p) => [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c]);
+}
+
+// How far an Earth-fixed position r is from a prediction made dt seconds ago [m] (Infinity past
+// its horizon). One interpolation in its samples: the browser calls it every frame to decide
+// whether the cached prediction still holds, instead of predicting again.
+export function predictionDrift(pred, dt, r) {
+  const { times, fixed } = pred;
+  if (!(dt >= 0) || dt > times[times.length - 1]) return Infinity;
+  let i = 1;
+  while (i < times.length - 1 && times[i] < dt) i++;
+  const s = Math.min(Math.max((dt - times[i - 1]) / Math.max(times[i] - times[i - 1], 1e-9), 0), 1);
+  // between samples: the chord, pushed back out to the interpolated radius (a chord of an orbit
+  // sampled 180 times sags ~1 km below it; this leaves metres)
+  const a = fixed[i - 1], b = fixed[i], c = lin(a, 1 - s, b, s), rc = norm(a) * (1 - s) + norm(b) * s;
+  const q = lin(c, rc / norm(c), c, 0);
+  return Math.hypot(r[0] - q[0], r[1] - q[1], r[2] - q[2]);
+}

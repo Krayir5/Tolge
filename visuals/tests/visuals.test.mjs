@@ -674,7 +674,7 @@ test('every launch site stands on land, with no sea within ~2 km of the pad', ()
 });
 
 // --- Free-fall prediction (scene/trajectory.js) ---
-import { elementsOf, propagate, predictPath, rotateAbout, MU_EARTH as MU_T, R_EARTH as RE_T } from '../src/scene/trajectory.js';
+import { elementsOf, propagate, predictPath, predictionDrift, rotateAbout, flightDays, turnWithEarth, SIDEREAL_DAY_S, OMEGA_EARTH as OM_T, MU_EARTH as MU_T, R_EARTH as RE_T } from '../src/scene/trajectory.js';
 
 test('trajectory: a circular orbit closes after one period, keeps its energy, apsides and inclination right', () => {
   const r0 = [0, 0, RE_T + 400e3], vc = Math.sqrt(MU_T / (RE_T + 400e3));
@@ -714,4 +714,40 @@ test('trajectory: escape speed stays finite and is never called an orbit', () =>
   assert.ok(!p.orbit && !p.el.bound && p.el.ra === Infinity);
   assert.ok(p.inertial.every((q) => q.every(Number.isFinite)));
   assert.ok(Math.hypot(...p.inertial[p.inertial.length - 1]) > 3 * RE_T);
+});
+
+test('trajectory: a cached prediction holds while the vehicle follows it and goes stale when it leaves it', () => {
+  const lat = 42 * Math.PI / 180, axis = [0, Math.cos(lat), Math.sin(lat)];
+  const r0 = [0, 0, RE_T + 300e3], v0 = [7800, 300, 100];                 // a closed orbit (horizon one period)
+  const p = predictPath(r0, v0, { axis });
+  // The vehicle's own Earth-fixed position later on: the same free fall, Earth turned under it.
+  for (const dt of [0, 37, 600, 2500]) {
+    const s = propagate(r0, v0, dt).r;
+    const here = rotateAbout(s, axis, -7.2921159e-5 * dt);
+    assert.ok(predictionDrift(p, dt, here) < 150, `on the path at ${dt} s: ${predictionDrift(p, dt, here)} m`);
+  }
+  const burn = propagate(r0, [v0[0] + 20, v0[1], v0[2]], 600).r;        // 20 m/s more: kilometres off
+  assert.ok(predictionDrift(p, 600, rotateAbout(burn, axis, -7.2921159e-5 * 600)) > 2000);
+  assert.equal(predictionDrift(p, 1e7, r0), Infinity);                   // past its horizon
+  assert.equal(predictionDrift(p, -1, r0), Infinity);
+});
+
+test('one clock: the scene turns the Earth exactly as the physics does, at any time acceleration', () => {
+  const earthCfg = bodies.find((b) => b.id === 'earth');
+  // the scene's spin period is the physics sidereal day (2π / OMEGA_EARTH)
+  assert.ok(Math.abs(earthCfg.spin.periodDays * 86400 - SIDEREAL_DAY_S) < 0.01, `${earthCfg.spin.periodDays * 86400} s`);
+  // the scene day during a flight comes from t_sim alone: the same t_sim gives the same Earth angle
+  // whether it was reached in 1 frame or in 10 000 (no per-frame accumulation, no frame-rate drift)
+  const d0 = 123.25, tSim = 5400.5;
+  let acc = d0;
+  for (let k = 0; k < 10000; k++) acc = flightDays(d0, (tSim * (k + 1)) / 10000);
+  assert.equal(acc, flightDays(d0, tSim));
+  const angle = (d) => (2 * Math.PI * d) / earthCfg.spin.periodDays;
+  assert.ok(Math.abs(angle(flightDays(d0, tSim)) - angle(d0) - OM_T * tSim) < 1e-6);
+  // a point fixed in space, seen from the turned Earth: turning by the Earth's angle brings it back
+  const p = [1.2, 0.4, -0.7];
+  const q = turnWithEarth([p], tSim)[0], a = angle(flightDays(d0, tSim)) - angle(d0);
+  const back = [q[0] * Math.cos(a) + q[2] * Math.sin(a), q[1], -q[0] * Math.sin(a) + q[2] * Math.cos(a)];
+  assert.ok(Math.hypot(back[0] - p[0], back[1] - p[1], back[2] - p[2]) < 1e-9);
+  assert.equal(turnWithEarth([p], 0)[0].join(), p.join());
 });

@@ -302,10 +302,7 @@ uniform float uMetres;    // metres per visual unit
 uniform vec3 uOffset;     // patch origin offset [m], keeps the noise fixed to the ground across rebuilds
 uniform mat3 uLocalToWorld; // patch frame -> world (normal matrix; result is renormalised)
 uniform float uBump;      // relief strength of the small-scale bumps (0 = off)
-uniform vec3 uUp;         // patch frame: unit "up" at the patch origin (sea level below the camera)
-uniform float uRadiusM;   // planet radius [m]
-uniform float uContourM;  // contour interval [m]; 0 = no contours or height tint (trees, props)
-uniform float uPxAngle;   // radians per screen pixel (contour line width)
+uniform float uOctaves;   // ground detail noise octaves (low quality: 2 of 6, see renderer)
 varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying vec4 vColor;
@@ -328,6 +325,7 @@ float vnoise(vec3 p, float per) {
 float groundDetail(vec3 p, float dist) {
   float s = 0.0;
   for (int i = 0; i < 6; i++) {
+    if (float(i) >= uOctaves) break;
     float w = 1.5625 * pow(4.0, float(i)); // 1.6 m .. 1.6 km
     float fade = 1.0 - smoothstep(w * 60.0, w * 200.0, dist);
     s += (vnoise(p / w, 102400.0 / w) - 0.5) * fade;
@@ -368,26 +366,6 @@ void main() {
   float g = groundDetail(p, distM);
   vec3 base = vColor.rgb * (1.0 + g * 0.55 * (1.0 - water));
   base = mix(base, base * vec3(0.75, 1.05, 0.7), clamp(g * 1.5, 0.0, 1.0) * (1.0 - water)); // greener hollows
-  // Elevation above sea level from the patch frame: |O + L| - R with O = R·up, to second order
-  // (exact enough over a patch, and free of float cancellation at 6 400 km).
-  if (uContourM > 0.0 && water < 0.5) {
-    float lu = dot(vLocal, uUp);
-    float hM = lu + (dot(vLocal, vLocal) - lu * lu) / (2.0 * uRadiusM);
-    // Height tint: lowlands a touch greener, highlands drier and lighter (subtle, on top of the texture).
-    base *= mix(vec3(0.94, 1.03, 0.94), vec3(1.12, 1.04, 0.92), smoothstep(200.0, 3500.0, hM));
-    // Contours: ground distance to the nearest contour = height gap / slope; drawn ~1 px wide,
-    // every 5th one stronger; faded where they would crowd closer than a few pixels.
-    float c = clamp(dot(normalize(vLocalN), uUp), 0.05, 1.0);
-    float slope = max(sqrt(1.0 - c * c) / c, 0.002);
-    float px = max(distM * uPxAngle, 0.01);
-    float k = hM / uContourM;
-    float gap = abs(fract(k + 0.5) - 0.5) * uContourM / slope;
-    float major = step(abs(fract(k / 5.0 + 0.5) - 0.5) * 5.0, 0.5);
-    float w = mix(0.7, 1.3, major) * px;
-    float line = 1.0 - smoothstep(w * 0.5, w * 1.3, gap);
-    float crowd = smoothstep(3.0 * px, 8.0 * px, uContourM / slope);
-    base *= 1.0 - line * crowd * mix(0.28, 0.45, major) * step(1.0, hM);
-  }
   vec3 col = base * (uLightColor * diff + uAmbient);
   // Water: sun glint plus a fresnel reflection of the sky.
   float fres = pow(1.0 - max(dot(n, V), 0.0), 5.0);

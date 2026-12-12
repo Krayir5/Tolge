@@ -395,6 +395,15 @@ toplanır. `getPlacements()` listenin kendisini verir. Görsel taraf bu rüzgâr
 
 ### Fizik motoruyla uçuş
 
+**Tek saat.** Uçuş sırasında sahnenin günü fiziğin zamanından gelir:
+`tDays = fırlatma anındaki gün + t_sim / 86400` (`flightDays`). Her kare, aracın konumunu ve
+Dünya'nın açısını aynı `t_sim`'den alır; sahnenin kendi gün hızı bekler. Böylece kare hızına ya da
+zaman hızlandırmaya bağlı kayma olmaz. Dünya'nın sahnedeki dönme süresi fizikteki yıldız günüdür
+(2π / `OMEGA_EARTH` = 86 164,09 s). Dünya'ya bağlı izler (geçmiş iz, yer izi) Dünya'yla döner.
+Uzayda sabit olan kapalı yörünge elipsi ve Ap/Pe işaretleri, tahminden bu yana Dünya'nın döndüğü
+kadar geri çevrilir (`turnWithEarth`); yeniden tahmin yapılmaz. Sunucunun zaman hızlandırma
+uyarıları (`clock` olayı) olay listesinde Türkçe görünür.
+
 Sayfa `server.py` ile açıldıysa, yerdeki bir aracı seçmek (`B` → listeden) sağdaki
 **Fizik uçuşu** panelini açar (`src/ui/flightPanel.js`).
 
@@ -444,13 +453,27 @@ okunur.
 | Yükseklik çizgisi | beyaz, kesikli | araçtan dosdoğru altındaki zemine |
 | İşaretler | elmas + etiket | Ap / Pe (yörünge), Tepe (alt yörünge), Düşüş ~t+… s |
 
-Tahmin iki cisim Kepler çözümüdür (evrensel değişken; sürtünme ve J2 yok), her uçuş saniyesinde
-yenilenir. Sunucu her kareye `kep` ekler: Dünya merkezli konum ve eylemsiz hız, rampanın
-doğu/kuzey/yukarı eksenlerinde. Telemetri satırı anlık yörüngeyi (Ap, Pe, eğim, periyot) ya da
-serbest düşüş tahminini (tepe, düşüş anı) ve arazi verildiğinde **yerden yüksekliği** (`agl`) yazar.
+**Yörünge baştan hesaplanır, her karede değil.** Sunucu uçuştan önce nominal uçuşu zaten koşar;
+onun yolunu (≤ 600 nokta, rampanın doğu/kuzey/yukarı eksenlerinde) `nominal` mesajıyla bir kez
+gönderir. Motor yanarken sarı çizgi bu **planlı yoldur**: sahneye bir kez çevrilir, her karede
+yalnızca "şu andan sonrası" kesilir. Motor durunca serbest düşüş tahmini (iki cisim Kepler
+çözümü, evrensel değişken; sürtünme ve J2 yok) **bir kez** hesaplanır ve yalnızca büyük bir
+değişiklikte yenilenir:
 
-Fırlatmada sahne, rampa çevresindeki kendi arazisini (`terrainForRun`, ~7 bin örnek, ~20 ms)
-fizik motoruna gönderir; yer teması bu zeminle yapılır (`physics/terrain.py`).
+- yol değiştiren bir uçuş olayı (kademe ayrılması, ayrılma, uydu bırakma, motor kesme, yörünge,
+  ateşleme…; egzoz, hava, gaz kısma gibi olaylar sayılmaz);
+- araç tahminden 2 km'den (ya da tahmin üzerinde gidilen yolun %1'inden) fazla saparsa
+  (atmosfer sürtünmesi, nominalde olmayan bir yanma); bu kontrol tek bir ara değerlemedir;
+- tahminin ufku dolarsa.
+
+Saniyede en çok bir tahmin yapılır. Sunucu her kareye `kep` ekler: Dünya merkezli konum ve
+eylemsiz hız, rampanın doğu/kuzey/yukarı eksenlerinde. Telemetri satırı anlık yörüngeyi (Ap, Pe,
+eğim, periyot) ya da serbest düşüş tahminini (tepe, düşüş anı) yazar.
+
+**Standart yükseklik.** Fırlatmada sahne yalnızca rampanın deniz seviyesinden yüksekliğini
+(`elevation_m`) gönderir; arazi ızgarası örneklenmez. Fizik motorunda zemin rampa yüksekliğindeki
+küredir, hava ise irtifa + rampa yüksekliğinde okunur (yüksek bir rampada hava daha incedir).
+Telemetri **deniz seviyesinden** (`msl`) ve **yerden** (`agl`) yüksekliği yazar.
 
 #### 3B efektler (`src/scene/flightFx.js`, çizim `renderer.js` → `_drawFx`)
 
@@ -501,19 +524,13 @@ Sınırlar:
 - Uzay istasyonu (`/station`) ve uydu kampanyası sahneye bağlı değildir; istasyon sayfası
   `server.py` üzerinden de açılmaz (yalnız `python -m ui`).
 
-### Arazi: eş yükselti çizgileri ve yükseklik tonu
-
-Yakın arazi (`terrainFrag`) yüksekliği yama çerçevesinden hesaplar (|O + L| − R, ikinci
-dereceden; 6 400 km'de kayan nokta kaybı yok) ve iki ucuz ipucu ekler: alçaklar hafif yeşil,
-yüksekler hafif kuru/açık ton, ve eş yükselti çizgileri. Aralık yere yükseklikle büyür (20, 50,
-100, 250, 500 m); her beşinci çizgi daha koyu. Çizgi kalınlığı eğimden ~1 piksele ayarlanır,
-birbirine birkaç pikselden fazla yaklaşan çizgiler söner. Ek doku, ek geometri ya da uzantı
-yoktur. Katmanlar → "Eş yükselti çizgileri" ile kapanır.
-
 ### Kalite
 
 `qualityPresets` (`low` / `medium` / `high`): doku yüksekliği (512/1024/2048 px) ve küre enlem
-dilimleri (48/96/160). Piksel oranı `maxPixelRatio` (1,5) ile sınırlıdır.
+dilimleri (48/96/160). Piksel oranı `maxPixelRatio` (1,5) ile sınırlıdır. Kamera altındaki yer
+yaması 36×72 / 56×96 / 72×128 halka×dilimdir (`low` ≈ 2,6 bin köşe). `low` piksel başına kabartma
+(bump) yapmaz ve yer gürültüsünün 6 katmanından yalnızca 2'sini hesaplar (`uOctaves`). Eş yükselti
+çizgileri ve yükseklik tonu kaldırıldı: yükseklik telemetride sayı olarak gösterilir.
 
 ## Kıtalar ve iklim
 

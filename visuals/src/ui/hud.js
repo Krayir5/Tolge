@@ -24,7 +24,6 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
         <label><input type="checkbox" data-act="labels"> Etiketler <kbd>L</kbd></label>
         <label><input type="checkbox" data-act="orbits"> Yörüngeler ve uçuş izleri <kbd>O</kbd></label>
         <label><input type="checkbox" data-act="atmo"> Atmosfer katmanları <kbd>K</kbd></label>
-        <label><input type="checkbox" data-act="contours"> Eş yükselti çizgileri</label>
       </details>
     </div>
     <section class="place" aria-label="Yerleştir" hidden></section>
@@ -55,9 +54,6 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
   const atmoBox = $('[data-act=atmo]');
   atmoBox.checked = state.showAtmoLayers;
   atmoBox.addEventListener('change', () => (state.showAtmoLayers = atmoBox.checked));
-  const contourBox = $('[data-act=contours]');
-  contourBox.checked = state.showContours !== false;
-  contourBox.addEventListener('change', () => (state.showContours = contourBox.checked));
 
   const baseSpeed = state.timeScale;
   const syncSpeed = () => {

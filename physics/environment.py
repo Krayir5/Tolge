@@ -33,6 +33,15 @@ T∞ shifted by the same Jacchia sensitivities). Weather winds fade out above th
 (proton event). ``apply_satellite`` / ``apply_station`` map these onto the
 environment fields of the satellite and station designs.
 
+Weather that changes during the flight (``timeline``): a list of keys
+``{t_s, ramp_s, label?, preset?, <fields>}``. At ``t_s`` the weather starts to move from the
+previous state to the key's state (the previous state with ``<fields>`` changed, or the named
+``preset`` with them) and gets there ``ramp_s`` later (smoothstep, C¹: RK4 keeps its order).
+``Weather.at(t)`` / ``SpaceWeather.at(t)`` give the weather at mission time t; a weather without a
+timeline returns itself, so nothing changes for it. During a ramp the wind, gusts, rain, cloud
+and icing are blended from the two states' own values and the atmosphere from blended ΔT /
+density / pressure factors: two closed-form evaluations, no grids.
+
 Presets and user files: ``designs/weather/*.json|yaml`` (``schema: mergen.weather/1``,
 ``kind: weather | space_weather``), selected by name or path from a scenario, the
 UI or a design file's ``environment`` section.
@@ -61,6 +70,36 @@ RHO_ICE = 917.0
 WIND_FADE_M = (50e3, 86e3)  # weather winds fade from the stratopause to the mesopause
 SHEAR_FLOOR_M = 150.0      # shear is judged above the surface layer (the power-law profile is not "shear")
 _TURB_SCALES = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0)        # λ / L
+
+
+def _smooth(x: float) -> float:
+    x = min(max(x, 0.0), 1.0)
+    return x * x * (3.0 - 2.0 * x)
+
+
+def _timeline_at(obj, t, blend):
+    """State of a weather with a timeline at time t: a key's weather, or ``blend(a, b, s)``."""
+    prev = obj._static
+    for t_s, ramp, w, _ in obj.timeline:
+        if t < t_s:
+            return prev
+        if ramp > 0 and t < t_s + ramp:
+            return blend(prev, w, _smooth((t - t_s) / ramp))
+        prev = w
+    return prev
+
+
+def _enu_to_inertial(r_I, w):
+    """A local East/North/Up vector at inertial position r_I, in inertial axes."""
+    if not (w[0] or w[1] or w[2]):
+        return w
+    x, y, z = float(r_I[0]), float(r_I[1]), float(r_I[2])
+    rn = math.sqrt(x * x + y * y + z * z)
+    up = np.array([x, y, z]) / rn
+    rh = math.hypot(x, y)
+    east = np.array([-y / rh, x / rh, 0.0]) if rh > 1e-6 else np.array([0.0, 1.0, 0.0])
+    north = cross(up, east)
+    return w[0] * east + w[1] * north + w[2] * up
 
 
 def _from_dir(deg):
@@ -103,7 +142,9 @@ class Weather:
     rain_top_m: float = 0.0
     rain_cd_per_mmh: float = 0.002
     ice_collection_eff: float = 0.6
+    timeline: tuple = ()              # ((t_s, ramp_s, Weather, label), ...) sorted, see the module docstring
     _turb: tuple = field(default=None, repr=False, compare=False)
+    _static: object = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         rng = np.random.default_rng(int(self.seed))
@@ -117,15 +158,25 @@ class Weather:
         object.__setattr__(self, "_turb", (k, a, phases))
         object.__setattr__(self, "shear_layers", tuple(tuple(float(x) for x in s) for s in self.shear_layers))
         object.__setattr__(self, "discrete_gusts", tuple(tuple(float(x) for x in g) for g in self.discrete_gusts))
+        object.__setattr__(self, "_static", replace(self, timeline=()) if self.timeline else self)
+
+    def at(self, t: float):
+        """The weather at mission time t (this one when there is no timeline)."""
+        return _timeline_at(self, t, _WeatherBlend) if self.timeline else self
+
+    def changes(self) -> list[dict]:
+        """The timeline as [{t_s, ramp_s, label}] (empty without one)."""
+        return [{"t_s": t_s, "ramp_s": ramp, "label": label or w.label} for t_s, ramp, w, label in self.timeline]
 
     # ------------------------------------------------------------- state of the air
     @property
     def active(self) -> bool:
         """Anything other than a calm standard day."""
         return any(getattr(self, f.name) != f.default for f in fields(Weather)
-                   if f.name not in ("name", "label", "seed", "_turb", "wind_from_deg", "jet_from_deg",
-                                     "shear_exponent", "boundary_layer_m", "jet_alt_m", "jet_width_m",
-                                     "gust_length_m", "gust_top_m", "rain_cd_per_mmh", "ice_collection_eff"))
+                   if f.name not in ("name", "label", "seed", "_turb", "_static", "timeline", "wind_from_deg",
+                                     "jet_from_deg", "shear_exponent", "boundary_layer_m", "jet_alt_m", "jet_width_m",
+                                     "gust_length_m", "gust_top_m", "rain_cd_per_mmh", "ice_collection_eff")) \
+            or any(w.active for _, _, w, _ in self.timeline)
 
     def mean_wind(self, h: float) -> np.ndarray:
         h = max(h, 0.0)
@@ -165,16 +216,7 @@ class Weather:
 
     def wind_inertial(self, r_I) -> np.ndarray:
         """Wind relative to the rotating Earth at inertial position r_I, in inertial axes."""
-        x, y, z = float(r_I[0]), float(r_I[1]), float(r_I[2])
-        rn = math.sqrt(x * x + y * y + z * z)
-        w = self.wind_enu(rn - R_EARTH)
-        if not (w[0] or w[1] or w[2]):
-            return w
-        up = np.array([x, y, z]) / rn
-        rh = math.hypot(x, y)
-        east = np.array([-y / rh, x / rh, 0.0]) if rh > 1e-6 else np.array([0.0, 1.0, 0.0])
-        north = cross(up, east)
-        return w[0] * east + w[1] * north + w[2] * up
+        return _enu_to_inertial(r_I, self.wind_enu(float(np.linalg.norm(r_I)) - R_EARTH))
 
     def properties(self, h: float, delta_T: float = 0.0, density_scale: float = 1.0,
                    t_inf: float = atmosphere.T_INF_REF):
@@ -205,6 +247,7 @@ class Weather:
 
     def to_dict(self):
         d = {f.name: getattr(self, f.name) for f in fields(Weather) if not f.name.startswith("_")}
+        d["timeline"] = _timeline_docs(self.timeline)
         d["shear_layers"] = [dict(zip(("alt_m", "thickness_m", "delta_mps", "from_deg"), s)) for s in self.shear_layers]
         d["discrete_gusts"] = [dict(zip(("alt_m", "thickness_m", "amplitude_mps", "from_deg"), g))
                                for g in self.discrete_gusts]
@@ -212,6 +255,70 @@ class Weather:
 
 
 CALM = Weather()
+
+
+def _timeline_docs(timeline):
+    out = []
+    for t_s, ramp, w, label in timeline:
+        k = {x: y for x, y in w.to_dict().items() if x not in ("timeline", "name")}
+        out.append({"t_s": t_s, "ramp_s": ramp, **k, "label": label or w.label})
+    return out
+
+
+class _WeatherBlend:
+    """The weather part-way through a timeline ramp: a → b at fraction s (0..1, smoothstep'd).
+    Same interface as ``Weather`` for the physics; numeric fields read as blended values."""
+    __slots__ = ("a", "b", "s")
+
+    def __init__(self, a, b, s):
+        self.a, self.b, self.s = a, b, s
+
+    def _mix(self, x, y):
+        return x + (y - x) * self.s
+
+    @property
+    def active(self):
+        return self.a.active or self.b.active
+
+    def at(self, t):
+        return self
+
+    def mean_wind(self, h):
+        return self._mix(self.a.mean_wind(h), self.b.mean_wind(h))
+
+    def gust(self, h):
+        return self._mix(self.a.gust(h), self.b.gust(h))
+
+    def wind_enu(self, h):
+        return self._mix(self.a.wind_enu(h), self.b.wind_enu(h))
+
+    def wind_inertial(self, r_I):
+        return _enu_to_inertial(r_I, self.wind_enu(float(np.linalg.norm(r_I)) - R_EARTH))
+
+    def properties(self, h, delta_T=0.0, density_scale=1.0, t_inf=atmosphere.T_INF_REF):
+        a, b = self.a, self.b
+        ps = self._mix(a.pressure_scale, b.pressure_scale)
+        T, p, rho, snd = atmosphere.properties(h, self._mix(a.delta_T, b.delta_T) + delta_T,
+                                               self._mix(a.density_scale, b.density_scale) * ps * density_scale, t_inf)
+        return T, p * ps, rho, snd
+
+    def rain_water(self, h):
+        return self._mix(self.a.rain_water(h), self.b.rain_water(h))
+
+    def cloud_water(self, h):
+        return self._mix(self.a.cloud_water(h), self.b.cloud_water(h))
+
+    def rain_rate(self, h):
+        return self._mix(self.a.rain_rate(h), self.b.rain_rate(h))
+
+    def icing_flux(self, h, T, speed):
+        return self._mix(self.a.icing_flux(h, T, speed), self.b.icing_flux(h, T, speed))
+
+    def __getattr__(self, key):
+        va, vb = getattr(self.a, key), getattr(self.b, key)
+        if isinstance(va, (int, float)) and not isinstance(va, bool) and isinstance(vb, (int, float)):
+            return self._mix(float(va), float(vb))
+        return vb if self.s >= 0.5 else va
 
 
 # ======================================================================= space weather
@@ -233,6 +340,33 @@ class SpaceWeather:
     albedo: float = 0.30
     earth_ir_wm2: float = 237.0
     array_degradation: float = 0.0     # fractional solar-array power loss (particle event)
+    timeline: tuple = ()               # ((t_s, ramp_s, SpaceWeather, label), ...), see the module docstring
+    _static: object = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "_static", replace(self, timeline=()) if self.timeline else self)
+
+    def at(self, t: float):
+        """The space weather at mission time t (this one when there is no timeline)."""
+        return _timeline_at(self, t, _space_blend) if self.timeline else self
+
+    def changes(self) -> list[dict]:
+        return [{"t_s": t_s, "ramp_s": ramp, "label": label or w.label} for t_s, ramp, w, label in self.timeline]
+
+    def states(self):
+        """Every state the timeline passes through (this one first)."""
+        return [self._static] + [w for _, _, w, _ in self.timeline]
+
+    def schedule(self, t_end: float, quantity, dt: float = 60.0):
+        """``quantity(state)`` pre-computed every ``dt`` up to ``t_end`` → f(t) (linear between
+        samples, held outside). For long runs (station, satellite): one evaluation per minute of
+        mission instead of one per integration stage."""
+        if not self.timeline:
+            v = float(quantity(self))
+            return lambda t: v
+        ts = np.arange(0.0, max(t_end, dt) + dt, dt)
+        vs = np.array([float(quantity(self.at(t))) for t in ts])
+        return lambda t: float(np.interp(t, ts, vs))
 
     @property
     def active(self) -> bool:
@@ -268,7 +402,16 @@ class SpaceWeather:
                        solar_flux_scale=self.flux_scale, array_degradation=self.array_degradation)
 
     def to_dict(self):
-        return {f.name: getattr(self, f.name) for f in fields(SpaceWeather)}
+        d = {f.name: getattr(self, f.name) for f in fields(SpaceWeather) if not f.name.startswith("_")}
+        d["timeline"] = _timeline_docs(self.timeline)
+        return d
+
+
+_SW_NUM = ("f107", "ap", "sun_distance_au", "tsi_scale", "albedo", "earth_ir_wm2", "array_degradation")
+
+
+def _space_blend(a, b, s):
+    return replace(b, **{k: getattr(a, k) + (getattr(b, k) - getattr(a, k)) * s for k in _SW_NUM})
 
 
 QUIET = SpaceWeather()
@@ -316,14 +459,20 @@ def exceedances(exposure: dict, limits: dict, kind: str = "weather") -> list[dic
 
 
 def space_exposure(sw: SpaceWeather, alt: float) -> dict:
-    return {"ap": sw.ap, "f107": sw.f107, "density_scale": sw.density_scale(alt),
-            "array_degradation": sw.array_degradation, "flux_scale": sw.flux_scale}
+    """Encountered space weather; with a timeline the worst state it passes through."""
+    st = sw.states() if sw.timeline else [sw]
+    return {"ap": max(x.ap for x in st), "f107": max(x.f107 for x in st),
+            "density_scale": max(x.density_scale(alt) for x in st),
+            "array_degradation": max(x.array_degradation for x in st),
+            "flux_scale": max((x.flux_scale for x in st), key=lambda f: abs(f - 1.0))}
 
 
 # ======================================================================= files
 
 _W_KEYS = {f.name for f in fields(Weather) if not f.name.startswith("_")}
-_S_KEYS = {f.name for f in fields(SpaceWeather)}
+_S_KEYS = {f.name for f in fields(SpaceWeather) if not f.name.startswith("_")}
+_TL_KEYS = {"t_s", "ramp_s", "label", "preset"}
+MAX_TIMELINE = 12
 _LOCK = threading.Lock()
 _CACHE: dict = {}
 _RANGES = {   # key -> (lo, hi) inclusive; None = open
@@ -439,6 +588,9 @@ def validate(doc: dict, source: str, kind: str | None = None) -> list[str]:
             if not isinstance(val, int) or isinstance(val, bool):
                 v.err(key, f"must be an integer (got {val!r})")
             continue
+        if key == "timeline":
+            _validate_timeline(v, val, k)
+            continue
         if key not in _RANGES:
             continue
         lo, hi = _RANGES[key]
@@ -456,6 +608,69 @@ def validate(doc: dict, source: str, kind: str | None = None) -> list[str]:
             and not (is_number(doc.get("cloud_top_m")) and doc["cloud_top_m"] > doc.get("cloud_base_m", 0)):
         v.err("lwc_gm3", "cloud liquid water needs a cloud layer (cloud_top_m above cloud_base_m)")
     return v.problems
+
+
+def _validate_timeline(v, val, kind):
+    """Shape of a ``timeline``: keys in time order, ramps that end before the next key starts,
+    known fields in range. The merged state of every key is validated again when it is built."""
+    from config.schema import hint, is_number
+    if not isinstance(val, list) or len(val) > MAX_TIMELINE:
+        v.err("timeline", f"must be a list of at most {MAX_TIMELINE} keys")
+        return
+    fields_ok = (_W_KEYS if kind == "weather" else _S_KEYS) - {"timeline", "name"}
+    end = -math.inf
+    for i, item in enumerate(val):
+        p = f"timeline[{i}]"
+        if not isinstance(item, dict):
+            v.err(p, "must be a mapping")
+            continue
+        for key in sorted(set(item) - fields_ok - _TL_KEYS):
+            v.err(f"{p}.{key}", "unknown key" + hint(key, fields_ok | _TL_KEYS).replace("(known:", "(allowed:"))
+        t_s, ramp = item.get("t_s"), item.get("ramp_s", 30.0)
+        if not (is_number(t_s) and t_s >= 0):
+            v.err(f"{p}.t_s", f"must be a time ≥ 0 s (got {t_s!r})")
+            continue
+        if not (is_number(ramp) and ramp >= 0):
+            v.err(f"{p}.ramp_s", f"must be ≥ 0 s (got {ramp!r})")
+            continue
+        if t_s < end - 1e-9:
+            v.err(f"{p}.t_s", f"starts at {t_s:g} s, before the previous change has finished ({end:g} s)")
+        end = t_s + ramp
+        if "preset" in item and not isinstance(item["preset"], str):
+            v.err(f"{p}.preset", "must be a weather name")
+        if "label" in item and not isinstance(item["label"], str):
+            v.err(f"{p}.label", "must be text")
+        for key, x in item.items():
+            if key in _RANGES and key in fields_ok:
+                lo, hi = _RANGES[key]
+                if v.number(f"{p}.{key}", x) and not lo <= x <= hi:
+                    v.err(f"{p}.{key}", f"must be within {lo:g}–{hi:g} (got {x:g})")
+
+
+def _build_timeline(items, base, kind, source, _depth):
+    """Keys of a timeline → ((t_s, ramp_s, state, label), ...). Each state is the previous one
+    (or the key's ``preset``) with the key's fields changed; it is validated like a file."""
+    from config.schema import DesignError
+    keys, prev = [], {x: y for x, y in _to_doc(base).items() if x not in ("timeline",)}
+    for i, item in enumerate(items):
+        start = prev
+        if item.get("preset"):
+            try:
+                start = {x: y for x, y in _to_doc(load(item["preset"], kind, _depth=_depth + 1)).items() if x != "timeline"}
+            except DesignError as exc:
+                raise DesignError(source, [f"timeline[{i}].preset: {q}" for q in exc.problems], what=kind) from None
+        doc = {**start, **{x: y for x, y in item.items() if x not in _TL_KEYS}}
+        doc.update(name=f"{base.name}@{item['t_s']:g}s", kind=kind)
+        doc.setdefault("label", base.label)
+        if "label" in item:
+            doc["label"] = item["label"]
+        try:
+            w = from_dict(doc, f"{source} timeline[{i}]", kind, _depth + 1)
+        except DesignError as exc:
+            raise DesignError(source, [f"timeline[{i}]: {q}" for q in exc.problems], what=kind) from None
+        keys.append((float(item["t_s"]), float(item.get("ramp_s", 30.0)), w, item.get("label", "")))
+        prev = {x: y for x, y in doc.items()}
+    return tuple(keys)
 
 
 def _to_doc(w) -> dict:
@@ -497,12 +712,17 @@ def from_dict(doc: dict, source: str = "<weather>", kind: str | None = None, _de
     doc = resolve(doc, source, kind, _depth)
     k = doc.get("kind", kind or "weather")
     d = {x: y for x, y in doc.items() if x not in ("schema", "kind", "description", "extends")}
+    timeline = d.pop("timeline", None) or ()
     if k == "weather":
         for key, names in _LAYER_KEYS.items():
             if key in d:
                 d[key] = tuple(tuple(float(item[n]) for n in names) for item in d[key])
-        return Weather(**d)
-    return SpaceWeather(**d)
+        base = Weather(**d)
+    else:
+        base = SpaceWeather(**d)
+    if not timeline:
+        return base
+    return replace(base, timeline=_build_timeline(timeline, base, k, source, _depth))
 
 
 def _find(name: str) -> Path | None:
@@ -632,6 +852,10 @@ class EnvironmentMonitor:
     * aerodynamic overload: every lifting surface's normal force at the step end is
       checked against its joint strength — a gust that breaks a fin detaches it like
       an impact fracture would.
+
+    With a weather timeline every step uses the weather of its end time; each change is logged
+    when it starts (``{"kind": "weather", "t", "label", "ramp_s"}``), and the exposure keeps the
+    extremes met along the way (ΔT furthest from 0, density furthest from 1).
     """
     key = "environment"
     APPLY_FRACTION = 2e-4            # apply accreted ice once it reaches this fraction of the mass
@@ -639,7 +863,9 @@ class EnvironmentMonitor:
     ICED_LIFT_MIN = 0.6
     FIN_STRIP = 0.03                 # m, frontal width of a fin leading edge that collects ice
 
-    def __init__(self, weather: Weather, design=None, limits: dict | None = None, delta_T=0.0, density_scale=1.0):
+    def __init__(self, weather: Weather, design=None, limits: dict | None = None, delta_T=0.0, density_scale=1.0,
+                 elevation_m: float = 0.0):
+        self.elevation_m = float(elevation_m)       # the air (T for icing) is read above sea level
         self.weather, self.design = weather, design
         self.limits = limits or {}
         self.dT, self.ds = delta_T, density_scale
@@ -655,6 +881,9 @@ class EnvironmentMonitor:
         self._prev = None
         self._ice_logged = False
         self._rail_done = False
+        self._changes = list(weather.changes()) if hasattr(weather, "changes") else []
+        if self._changes:
+            self.exp["weather_changes"] = []
 
     def on_events(self, sim, entries, y):
         pass
@@ -662,7 +891,19 @@ class EnvironmentMonitor:
     # ------------------------------------------------------------------ step
     def after_step(self, sim, t0, y0, t1, y1):
         from .frames import quat_to_dcm
-        w = self.weather
+        while self._changes and t1 >= self._changes[0]["t_s"]:
+            ch = self._changes.pop(0)
+            entry = {"kind": "weather", "t": float(ch["t_s"]), "label": ch["label"], "ramp_s": float(ch["ramp_s"])}
+            sim.log.append(entry)
+            self.events.append(entry)
+            self.exp["weather_changes"].append({"t_s": entry["t"], "label": entry["label"]})
+        w = self.weather.at(t1)
+        if w is not self.weather:                      # timeline: the worst atmosphere met so far
+            dT, ds = float(w.delta_T), float(w.density_scale * w.pressure_scale)
+            if abs(dT) > abs(self.exp["delta_T_K"]):
+                self.exp["delta_T_K"] = dT
+            if abs(ds - 1.0) > abs(self.exp["density_scale"] - 1.0):
+                self.exp["density_scale"] = ds
         r = y1[0:3]
         h = float(np.linalg.norm(r) - R_EARTH)
         mean, g = w.mean_wind(h), w.gust(h)
@@ -679,7 +920,7 @@ class EnvironmentMonitor:
         e["max_rain_mmh"] = max(e["max_rain_mmh"], w.rain_rate(h))
         if w.cloud_water(h) > 0:
             e["cloud_s"] += t1 - t0
-        T, _, rho, _ = w.properties(h, self.dT, self.ds)
+        T, _, rho, _ = w.properties(h + self.elevation_m, self.dT, self.ds)
         dyn = sim.dyn
         C = quat_to_dcm(y1[6:10])
         wind_I = w.wind_inertial(r)
@@ -801,5 +1042,6 @@ class EnvironmentMonitor:
     def summary(self) -> dict:
         lim = {**WEATHER_LIMITS, **self.limits}
         return {"weather": self.weather.name, "label": self.weather.label, "exposure": dict(self.exp),
+                "timeline": self.weather.changes() if hasattr(self.weather, "changes") else [],
                 "limits": lim, "exceedances": exceedances(self.exp, lim, "weather"),
                 "ice_parts": dict(self.ice), "events": list(self.events)}

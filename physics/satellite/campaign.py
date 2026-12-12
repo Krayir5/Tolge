@@ -81,7 +81,7 @@ class VerificationResult:
         return "\n".join(L)
 
 
-def _thermal_power(design: SatDesign, assembly, n_orbits, dt, window, guard):
+def _thermal_power(design: SatDesign, assembly, n_orbits, dt, window, guard, sched=None):
     net = hst_network(design)
     y_orb, node, normal = env.orbit_initial_state(design.altitude, design.inclination_deg)
     sun = env.sun_vector(node, normal, design.beta_deg)
@@ -105,7 +105,11 @@ def _thermal_power(design: SatDesign, assembly, n_orbits, dt, window, guard):
         cos_es = float(r @ sun) / math.sqrt(float(r @ r))
         dT, _ = net.rates(T, nu, cos_es)
         _, p_load = loads(t, T)
-        p_gen = array_power(nu, area, design.array_eff * (1.0 - design.array_degradation), design.array_cos, flux)
+        if sched is None:
+            p_gen = array_power(nu, area, design.array_eff * (1.0 - design.array_degradation), design.array_cos, flux)
+        else:                        # space-weather timeline: flux and array damage follow mission time
+            p_gen = array_power(nu, area, design.array_eff * (1.0 - sched["degradation"](t)), design.array_cos,
+                                flux * sched["flux"](t))
         dE, unmet = battery_rates(y[6 + nT], E_cap, p_gen, p_load)
         dy = np.empty_like(y)
         dy[0:3] = y[3:6]
@@ -146,15 +150,27 @@ def run_verification(design: SatDesign = SatDesign(), assembly=None, initial_rat
                      limits: TestLimits = TestLimits(), *, n_orbits: float = 4.0, dt_thermal: float = 30.0,
                      test_window=None, point_duration: float = 400.0, dt_point: float = 0.1,
                      guard: RunGuard | None = None, reuse: "VerificationResult | None" = None,
-                     space_weather=None) -> VerificationResult:
+                     space_weather=None, space_schedule=None) -> VerificationResult:
     """`reuse`: a previous result with the same settings, assembly and initial rates;
     the thermal/power or pointing sub-campaign is copied from it when no design field
     it reads has changed (diagnostics re-run one parameter at a time).
     `space_weather`: a physics.environment.SpaceWeather, preset name or file; its flux, albedo,
-    Earth IR, array degradation and thermospheric density are applied to ``design``."""
+    Earth IR, array degradation and thermospheric density are applied to ``design``. With a
+    timeline its start values go into ``design``; solar flux and array degradation then follow it
+    through the thermal/power run and the decay rate uses the run's mean density
+    (``space_schedule``, pre-computed once a minute)."""
     if space_weather is not None:
         from ..environment import load
-        design = load(space_weather, "space_weather").apply_satellite(design)
+        sw = load(space_weather, "space_weather")
+        alt0 = design.altitude
+        design = sw.apply_satellite(design)
+        if sw.timeline:
+            dur = n_orbits * env.orbital_period(alt0)
+            f0, d0 = sw.flux_scale, sw.density_scale(alt0)
+            dens = sw.schedule(dur, lambda s: s.density_scale(alt0) / d0)
+            space_schedule = {"flux": sw.schedule(dur, lambda s: s.flux_scale / f0),
+                              "degradation": sw.schedule(dur, lambda s: s.array_degradation),
+                              "density_mean": float(np.mean([dens(t) for t in np.linspace(0.0, dur, 61)]))}
     t_start = time.perf_counter()
     guard = (guard or RunGuard(max_wall_s=30.0)).start()
     assembly = assembly if assembly is not None else build_assembly(design)
@@ -167,7 +183,8 @@ def run_verification(design: SatDesign = SatDesign(), assembly=None, initial_rat
     if reuse is not None and not (changed & THERMAL_FIELDS):
         net, (ts, T, soc, unmet_wh, heat, illum) = hst_network(design), reuse._thermal
     else:
-        net, ts, T, soc, unmet_wh, heat, illum, period = _thermal_power(design, assembly, n_orbits, dt_thermal, window, guard)
+        net, ts, T, soc, unmet_wh, heat, illum, period = _thermal_power(design, assembly, n_orbits, dt_thermal, window,
+                                                                        guard, space_schedule)
     ib, ia = net.index("bench_sun"), net.index("bench_anti")
     bench_mean = 0.5 * (T[:, ib] + T[:, ia])
     d_space = despace(bench_mean, design.bench_setpoint, design.truss_cte)
@@ -206,7 +223,8 @@ def run_verification(design: SatDesign = SatDesign(), assembly=None, initial_rat
          "jitter_peak_arcsec": pr.jitter_peak_arcsec, "bias_arcsec": pr.bias_arcsec,
          "wheel_jitter_arcsec": pr.wheel_jitter_arcsec, "saturation_frac": float(pr.saturated.mean()),
          "mass": mp.mass, "cm": mp.cm, "inertia_diag": np.diag(mp.inertia).copy(),
-         "decay_m_per_day": orbit_decay_rate(design, assembly), **opt}
+         "decay_m_per_day": orbit_decay_rate(design, assembly) * (space_schedule["density_mean"] if space_schedule else 1.0),
+         **opt}
 
     L = limits
     chk = [
@@ -232,7 +250,7 @@ def run_verification(design: SatDesign = SatDesign(), assembly=None, initial_rat
               m["decay_m_per_day"] <= L.max_decay_m_per_day, "m/day"),
     ]
     settings = dict(limits=limits, n_orbits=n_orbits, dt_thermal=dt_thermal, test_window=window,
-                    point_duration=point_duration, dt_point=dt_point)
+                    point_duration=point_duration, dt_point=dt_point, space_schedule=space_schedule)
     out = VerificationResult(design, tuple(p.name for p in assembly.parts), ts, net.names, T, soc, heat, illum,
                              pr, opt, m, chk, time.perf_counter() - t_start, assembly,
                              np.asarray(initial_rates, float), settings)
@@ -243,10 +261,14 @@ def run_verification(design: SatDesign = SatDesign(), assembly=None, initial_rat
 def rerun(result: VerificationResult, design: SatDesign | None = None, assembly=None, initial_rates=None):
     """Re-run a verification with identical settings, optionally changing inputs."""
     same_config = assembly is None and initial_rates is None
-    return run_verification(design or result.design,
-                            result.assembly if assembly is None else assembly,
+    d = design or result.design
+    settings = dict(result.settings)
+    env_fields = ("solar_flux_scale", "array_degradation", "density_scale")
+    if any(getattr(d, k) != getattr(result.design, k) for k in env_fields):
+        settings["space_schedule"] = None      # the environment itself is being changed (calm-space counterfactual)
+    return run_verification(d, result.assembly if assembly is None else assembly,
                             result.initial_rates if initial_rates is None else initial_rates,
-                            reuse=result if same_config else None, **result.settings)
+                            reuse=result if same_config else None, **settings)
 
 
 # --- coupling to the flight / orbit event engine -----------------------------------

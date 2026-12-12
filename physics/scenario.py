@@ -9,6 +9,7 @@ Default: the reference single-stage sounding rocket (2.9 t, 60 kN, Isp 250 s,
 """
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, fields, replace
 
 import numpy as np
@@ -476,6 +477,14 @@ class Scenario:
                                     # file path, dict or physics.environment.Weather
     launch_rail: bool | None = None  # None: on when the weather is not calm (calm keeps the legacy free launch)
     terrain: object = None          # None: flat ground at pad height; or physics.terrain.Terrain / its dict
+    elevation_m: float = 0.0        # launch-site height above mean sea level (standard elevation): the ground
+                                    # stays the pad-height sphere, the air is read at altitude + elevation
+
+    def __post_init__(self):
+        e = self.elevation_m
+        if not (isinstance(e, (int, float)) and not isinstance(e, bool) and math.isfinite(e) and -500.0 <= e <= 9000.0):
+            from config.schema import DesignError
+            raise DesignError("elevation_m", [f"elevation_m: must be within -500–9000 m (got {e!r})"], what="scenario")
 
     @classmethod
     def for_design(cls, params: DesignParams, events=(), **kw) -> "Scenario":
@@ -513,6 +522,8 @@ class Scenario:
     def simulation(self, guard: RunGuard | None = None, record_every: int = 1) -> Simulation:
         wx = self.resolved_weather()
         dyn = make_dynamics(self.params, wx, rail=self.launch_rail if self.launch_rail is not None else wx.active)
+        if self.elevation_m:
+            dyn = replace(dyn, elevation_m=float(self.elevation_m))
         pr = dyn.vehicle.propulsion
         if pr is not None:                       # slosh oscillator stiffness bounded by the step (RK4 stability)
             dyn = dyn.with_vehicle(replace(dyn.vehicle, propulsion=pr.with_(omega_max=min(60.0, 1.2 / self.dt))))
@@ -523,7 +534,8 @@ class Scenario:
         if wx.active:
             from .environment import EnvironmentMonitor
             monitors.append(EnvironmentMonitor(wx, design, design.section("environment").get("weather_limits"),
-                                               self.params.atm_delta_T, self.params.atm_density_scale))
+                                               self.params.atm_delta_T, self.params.atm_density_scale,
+                                               elevation_m=float(self.elevation_m)))
         if dyn.vehicle.propulsion is not None:
             from .propulsion import PropulsionMonitor
             monitors.append(PropulsionMonitor(dyn.vehicle.propulsion))

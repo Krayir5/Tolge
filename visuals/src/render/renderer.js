@@ -187,7 +187,8 @@ export class Renderer {
         if (old) old.at = { center: [0, 0, 0], radiusM: 0 };   // rebuild: trees leave the pad
       }
       if (!p || padsChanged || patchIsStale(p.data, local, altM, Rm, aglM)) {
-        const [rings, segments] = this.quality.texture <= 512 ? [56, 96] : [72, 128];
+        // low quality: a coarser ground patch (≈ 2.6k vertices instead of 5.4k / 9.2k)
+        const [rings, segments] = this.quality.texture <= 512 ? [36, 72] : this.quality.texture <= 1024 ? [56, 96] : [72, 128];
         p = upload(p, buildPatch(terrain, local, Math.max(altM, 1), Rm, rings, segments, aglM));
         this.patches.set(id, p);
       }
@@ -231,13 +232,8 @@ export class Renderer {
       t.set('uFogAmount', 1 - smoothstep(30000, 120000, altM));
       t.set('uMetres', 1 / upm);
       t.set('uBump', this.quality.texture <= 512 ? 0 : 1); // weak GPUs skip the per-pixel relief
-      // Contour interval from the height above ground: ~8-15 lines across the view.
-      const contourM = aglM < 1500 ? 20 : aglM < 6000 ? 50 : aglM < 20000 ? 100 : aglM < 60000 ? 250 : 500;
-      t.set('uRadiusM', Rm);
-      t.set('uPxAngle', this._pxk || 0.001);
+      t.set('uOctaves', this.quality.texture <= 512 ? 2 : 6); // and most of the ground noise
       for (const m of meshes) {
-        t.set('uContourM', options.showContours !== false && m.data.center ? contourM : 0);
-        t.set('uUp', m.data.center ? m.data.center : [0, 1, 0]);
         // Mesh origin in world space (doubles), then camera-relative: stays precise at metre scale.
         const originWorld = add(node.position, quatRotate(node.rotation, scale(m.data.origin, upm)));
         const model = mat4Compose(rel(originWorld), node.rotation, upm);

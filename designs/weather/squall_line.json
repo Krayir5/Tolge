@@ -1,0 +1,19 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "weather",
+  "name": "squall_line",
+  "label": "Squall line passing: calm, then gusts and rain, then clearing",
+  "description": "Light 4 m/s breeze at lift-off; from t=20 s a squall line moves in over 15 s (14 m/s wind veering to the north-west, turbulence σ 4 m/s, a 0.8–6 km rain cloud at 25 mm/h, 3 K colder air); from t=90 s it clears over 60 s back to a 6 m/s breeze.",
+  "surface_wind_mps": 4.0,
+  "wind_from_deg": 240.0,
+  "seed": 11,
+  "timeline": [
+    {"t_s": 20.0, "ramp_s": 15.0, "label": "Squall line arrives",
+     "surface_wind_mps": 14.0, "wind_from_deg": 300.0, "gust_sigma_mps": 4.0, "gust_top_m": 4000.0,
+     "cloud_base_m": 800.0, "cloud_top_m": 6000.0, "lwc_gm3": 0.8, "rain_rate_mmh": 25.0, "rain_top_m": 3500.0,
+     "delta_T": -3.0},
+    {"t_s": 90.0, "ramp_s": 60.0, "label": "Squall line clears",
+     "surface_wind_mps": 6.0, "gust_sigma_mps": 0.5, "cloud_base_m": 0.0, "cloud_top_m": 0.0, "lwc_gm3": 0.0,
+     "rain_rate_mmh": 0.0, "rain_top_m": 0.0, "delta_T": 0.0}
+  ]
+}

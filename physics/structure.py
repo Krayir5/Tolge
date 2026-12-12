@@ -95,13 +95,13 @@ class StructureMonitor:
         alt = float(np.linalg.norm(r) - R_EARTH)
         if alt > 150e3 or alt < -10.0:           # no air worth a load (and under the ground: ground.py ends it)
             return
-        rho = dyn.air(alt)[2]
+        rho = dyn.air(alt, t1)[2]
         if rho <= 0:
             return
         C = quat_to_dcm(y1[6:10])
         v_air_I = y1[3:6] - (np.cross(_OMEGA_E, r) if dyn.earth_rotation else 0.0)
         if dyn.weather is not None:
-            v_air_I = v_air_I - dyn.weather.wind_inertial(r)
+            v_air_I = v_air_I - dyn.weather.at(t1).wind_inertial(r)
         v_air_B = C.T @ v_air_I
         V = float(np.linalg.norm(v_air_B))
         if V < 1.0:

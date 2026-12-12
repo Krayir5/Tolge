@@ -35,6 +35,7 @@ import numpy as np
 
 from diagnostics import diagnose
 from physics.backend import select_backend
+from physics.clock import SimClock, drive
 from physics.guard import RunGuard, SimulationAborted
 from urllib.parse import parse_qs
 
@@ -79,7 +80,8 @@ def _terrain_of(d):
 
 def nominal_for(scn: Scenario):
     terr = scn.resolved_terrain()
-    key = (tuple(sorted(scn.params.to_dict().items())), scn.t_end, scn.dt, terr.key if terr is not None else None)
+    key = (tuple(sorted(scn.params.to_dict().items())), scn.t_end, scn.dt, terr.key if terr is not None else None,
+           scn.elevation_m)
     with _CACHE_LOCK:
         if key in _NOMINAL_CACHE:
             _NOMINAL_CACHE.move_to_end(key)
@@ -105,10 +107,10 @@ def propulsion_frame(dyn, d):
             "tanks": {t.name: {"role": t.role, "fill": info["tanks"][t.name] / t.capacity} for t in pr.tanks}}
 
 
-def atmosphere_frame(dyn, d) -> dict:
-    """The air around the vehicle: layer, T, p, ρ, Knudsen number, flow regime, heat flux."""
+def atmosphere_frame(dyn, d, t: float = 0.0) -> dict:
+    """The air around the vehicle at time t: layer, T, p, ρ, Knudsen number, flow regime, heat flux."""
     from physics import atmosphere
-    T, p, rho, _ = dyn.air(d["alt"]) if dyn.atmosphere_on else (0.0, 0.0, 0.0, 0.0)
+    T, p, rho, _ = dyn.air(d["alt"], t) if dyn.atmosphere_on else (0.0, 0.0, 0.0, 0.0)
     kn = d.get("kn", float("inf"))
     return {"layer": atmosphere.layer(d["alt"], dyn.atm_t_inf), "T": T, "p": p, "rho": rho,
             "kn": kn if math.isfinite(kn) else None, "regime": atmosphere.flow_regime(kn),
@@ -131,7 +133,7 @@ def event_summary(e: dict) -> dict:
         out.update(dm=e["dm"], dcm_mm=np.asarray(e["dcm_B"]) * 1e3)
     elif e["kind"] in ("crew", "proximity", "recovery", "icing", "aero_overload", "rail_exit",
                        "leak", "cutoff", "flameout", "throttle", "exhaust", "noop", "staging", "orbit",
-                       "separation", "deploy", "ignition"):
+                       "separation", "deploy", "ignition", "weather"):
         out.update({k: v for k, v in e.items() if k not in out and k not in HEAVY_EVENT_KEYS})
         if e.get("entities"):
             out["entities"] = [{"name": x["name"], "kind": x["kind"], "mass": x["mass"]} for x in e["entities"]]
@@ -146,6 +148,8 @@ class Run:
         self.id = uuid.uuid4().hex[:10]
         self.scn, self.speed, self.parametric = scn, speed, parametric
         self.frame_dt = 0.25 if low_power else 0.1
+        self.low_power = low_power
+        self.clock = None
         self.messages: list[str] = []
         self.cond = threading.Condition()
         self.finished = False
@@ -174,6 +178,10 @@ class Run:
         finally:
             self._finish()
 
+    def _nominal_extra(self, nom, tn, yn, r_pad0) -> dict:
+        """More of the pre-computed nominal flight for a client (visuals/server.py adds its path)."""
+        return {}
+
     def _simulate(self):
         scn = self.scn
         nom = nominal_for(scn)
@@ -181,38 +189,49 @@ class Run:
         tn = np.arange(0.0, nom.t[-1] + 1e-9, 0.5)
         yn = sample_states(nom, tn)
         self.push("nominal", {"t": tn, "alt": [enu_from_pad(t, y[R], r_pad0)[2] for t, y in zip(tn, yn)],
-                              "enu": [enu_from_pad(t, y[R], r_pad0) for t, y in zip(tn, yn)]})
+                              "enu": [enu_from_pad(t, y[R], r_pad0) for t, y in zip(tn, yn)],
+                              **self._nominal_extra(nom, tn, yn, r_pad0)})
 
         guard = RunGuard(max_wall_s=30.0)
         sim = self.sim = scn.simulation(guard=guard)
-        wall0 = time.perf_counter()
-        next_frame, roll, p_prev, t_prev = 0.0, 0.0, 0.0, 0.0
-        n_log = 0
-        while sim.t < scn.t_end - 1e-12 and not self.stop_flag.is_set() and not sim.stopped:
-            applied = sim.step(scn.t_end)
+        # one clock (physics/clock.py): t_sim drives the vehicle, its attitude, the Earth's angle and
+        # the weather; the speed only paces the loop (fixed physics steps at any time acceleration)
+        clock = self.clock = SimClock(self.speed, frame_dt=self.frame_dt, low_power=self.low_power)
+        st = {"roll": 0.0, "p_prev": 0.0, "t_prev": 0.0, "n_log": 0}
+
+        def on_step(applied):
             for e in applied:
                 self.push("event", event_summary(e))
-            if len(sim.log) > n_log:          # crew / proximity / recovery entries logged during the step
-                for e in sim.log[n_log:]:
+            if len(sim.log) > st["n_log"]:     # crew / proximity / recovery entries logged during the step
+                for e in sim.log[st["n_log"]:]:
                     if e["kind"] in ("crew", "proximity", "recovery", "icing", "aero_overload", "rail_exit", "flameout", "throttle",
-                                     "exhaust", "orbit", "ignition") \
+                                     "exhaust", "orbit", "ignition", "weather") \
                             or (e["kind"] == "detach" and e.get("cause") == "aero_overload") \
                             or (e["kind"] == "cutoff" and e.get("label") == "orbit insertion"):
                         self.push("event", event_summary(e))
-                n_log = len(sim.log)
+                st["n_log"] = len(sim.log)
+            for e in clock.drain():               # time-acceleration clamps and step anomalies
+                self.push("event", e)
             p = sim.y[W][0]
-            roll += 0.5 * (p + p_prev) * (sim.t - t_prev)
-            p_prev, t_prev = p, sim.t
-            if sim.t + 1e-9 >= next_frame or sim.t >= scn.t_end - 1e-12 or sim.stopped:
-                self.push("frame", self._frame(sim, nom, r_pad0, math.degrees(roll)))
-                next_frame += self.frame_dt
-                if self.speed > 0:
-                    lag = sim.t / self.speed - (time.perf_counter() - wall0)
-                    if lag > 0:
-                        with guard.paused():
-                            self.stop_flag.wait(lag)
+            st["roll"] += 0.5 * (p + st["p_prev"]) * (sim.t - st["t_prev"])
+            st["p_prev"], st["t_prev"] = p, sim.t
+
+        def on_frame(sim):
+            f = self._frame(sim, nom, r_pad0, math.degrees(st["roll"]))
+            f["clock"] = clock.status(sim.t)
+            self.push("frame", f)
+
+        def wait(s):
+            with guard.paused():
+                self.stop_flag.wait(s)
+
+        drive(sim, scn.t_end, clock, on_step=on_step, on_frame=on_frame, stop=self.stop_flag.is_set,
+              wait=wait, q_slice=Q)
         result = sim.result()
-        self.push("done", {"t": sim.t, "stopped": self.stop_flag.is_set(), "compute_s": guard.elapsed})
+        self.push("done", {"t": sim.t, "stopped": self.stop_flag.is_set(), "compute_s": guard.elapsed,
+                           "clock": {**clock.status(sim.t), "achieved_speed": clock.achieved_speed(sim.t),
+                                     "rebased": clock.n_rebase,
+                                     "anomalies": [a["text"] for a in clock.anomalies[:10]]}})
         if result.t[-1] > 1.0:
             rep = diagnose(nom, result, scn, parametric=self.parametric, sample_dt=0.2,
                            param_dt=0.05, budget_s=20.0)
@@ -253,10 +272,10 @@ class Run:
             "load_y": F[1] / weight, "load_z": F[2] / weight,
             "cm_mm": d["cm"] * 1e3, "parts": [s.part for s in dyn.vehicle.surfaces],
             "crew": self._crew_frame(sim),
-            "wind": float(np.linalg.norm(dyn.weather.wind_enu(d["alt"]))) if dyn.weather is not None else None,
+            "wind": float(np.linalg.norm(dyn.weather.at(t).wind_enu(d["alt"]))) if dyn.weather is not None else None,
             "propulsion": propulsion_frame(dyn, d),
             "chute": dyn.chute_area(t),
-            "atm": atmosphere_frame(dyn, d),
+            "atm": atmosphere_frame(dyn, d, t),
         }
 
     @staticmethod
@@ -398,7 +417,8 @@ class Handler(BaseHTTPRequestHandler):
                                           tuple(event_from_dict(e) for e in body.get("events", [])),
                                           t_end=min(float(body.get("t_end", 60.0)), MAX_T_END),
                                           weather=body.get("weather") or None,
-                                          terrain=_terrain_of(body.get("terrain")))
+                                          terrain=_terrain_of(body.get("terrain")),
+                                          elevation_m=body.get("elevation_m") or 0.0)
                 scn.resolved_weather()                       # unknown / invalid weather → 400 now
                 run = _replace_run(Run(scn, float(body.get("speed", 4.0)), bool(body.get("parametric", True)),
                                        bool(body.get("low_power", False))))

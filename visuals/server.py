@@ -71,14 +71,28 @@ def kepler_state(t, r_I, v_I, r_pad0):
 
 
 class FlightRun(base.Run):
+    NOMINAL_PATH_N = 600       # the nominal path the browser draws during powered flight, sent once
+
+    def _nominal_extra(self, nom, tn, yn, r_pad0):
+        """The pre-computed nominal flight as pad East/North/Up offsets (≤ 600 points, sent once
+        at the start): the browser draws it as the planned path instead of predicting every frame."""
+        k = max(1, -(-len(tn) // self.NOMINAL_PATH_N))
+        idx = list(range(0, len(tn), k))
+        if idx[-1] != len(tn) - 1:
+            idx.append(len(tn) - 1)
+        return {"path_t": [float(tn[i]) for i in idx],
+                "path_enu3": [enu_offset(float(tn[i]), yn[i][0:3], r_pad0) for i in idx]}
+
     def _frame(self, sim, nom, r_pad0, roll_deg):
         f = super()._frame(sim, nom, r_pad0, roll_deg)
         f["axes_enu"] = enu_axes(sim.t, sim.y[Q], r_pad0)
         f["enu3"] = enu_offset(sim.t, sim.y[0:3], r_pad0)
         f["kep"] = kepler_state(sim.t, sim.y[0:3], sim.y[3:6], r_pad0)
         terr = self.scn.resolved_terrain()
-        if terr is not None:                           # height above the ground under the vehicle
-            f["agl"] = float(f["alt"]) - terr.height_rel(sim.t, sim.y[0:3])
+        # standard elevation: alt is above the pad-height ground, msl adds the site's elevation;
+        # with a terrain grid (physics/terrain.py) agl is above the ground under the vehicle
+        f["msl"] = float(f["alt"]) + self.scn.elevation_m
+        f["agl"] = float(f["alt"]) - (terr.height_rel(sim.t, sim.y[0:3]) if terr is not None else 0.0)
         sep = sim.monitor("separation")
         if sep is not None and len(sep.entities):      # separated pieces (physics.separation), a few floats each
             ents = sep.entities

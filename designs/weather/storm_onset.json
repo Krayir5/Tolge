@@ -1,0 +1,13 @@
+{
+  "schema": "mergen.weather/1",
+  "kind": "space_weather",
+  "name": "storm_onset",
+  "label": "Geomagnetic storm arriving mid-mission (CME impact)",
+  "description": "Quiet sun at the start; a coronal mass ejection hits after 1 h: Ap climbs to 240 over 30 min (thermospheric density several × reference, more drag), a particle event costs 2 % of the solar-array power; Ap recovers to 40 by 4 h.",
+  "f107": 150.0,
+  "ap": 15.0,
+  "timeline": [
+    {"t_s": 3600.0, "ramp_s": 1800.0, "label": "CME impact: severe storm", "f107": 180.0, "ap": 240.0, "array_degradation": 0.02},
+    {"t_s": 10800.0, "ramp_s": 3600.0, "label": "Storm recovery", "ap": 40.0}
+  ]
+}

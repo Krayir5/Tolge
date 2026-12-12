@@ -43,7 +43,8 @@ export const bodies = [
     radius: 3.67,
     realRadiusKm: 6371,
     orbit: { radius: 1200, periodDays: 365.25, phaseDeg: 200 },
-    spin: { periodDays: 0.997, tiltDeg: 23.44 },
+    // sidereal day 86 164.09 s = 2π / physics OMEGA_EARTH: the scene and the physics turn the Earth alike
+    spin: { periodDays: 0.9972695602168143, tiltDeg: 23.44 },
     texture: { type: 'earth', seed: 7 },
     material: { bump: 0.6, wrap: 0.04, spec: 0.55, specPower: 36 },
     // Close-up ground (terrain/): heights in metres, drawn below maxAltitudeKm.

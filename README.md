@@ -419,7 +419,15 @@ vadiye ya da denize daha geç çarpılır, araç da o zeminin üstüne konur. Ar
 enlem/boylam ızgarasıdır (~250 m hücre ~7 km'ye, ~2,7 km ~70 km'ye, ~27 km ~700 km'ye kadar);
 yükseklikler deniz seviyesine göredir, deniz yüzeyi zemin sayılır, ızgaraların dışı deniz
 seviyesidir. Arama, gövde zeminin en yüksek noktasından 500 m'den fazla yukarıdayken hiç yapılmaz;
-uzaydaki uçuş bedel ödemez. `terrain` verilmezse sonuç eskisiyle bit bit aynıdır.
+uzaydaki uçuş bedel ödemez. `terrain` verilmezse sonuç eskisiyle bit bit aynıdır. Görsel sahne
+artık bu ızgaraları göndermez (düşük donanım için); arazi ızgarası koddan ya da API'den verilen
+özel senaryolar için kalır.
+
+**Standart yükseklik (`Scenario(elevation_m=…)`):** fırlatma yerinin deniz seviyesinden
+yüksekliği (−500…9000 m). Zemin rampa yüksekliğindeki küre olarak kalır; atmosfer (sıcaklık,
+basınç, yoğunluk, ses hızı) irtifa + `elevation_m` yüksekliğinde okunur. 2 500 m'lik bir rampada
+hava ~%25 daha incedir ve roket daha az sürüklenir. `elevation_m = 0` sonucu bit bit değiştirmez.
+Sunucu karelere `msl` (deniz seviyesinden) ve `agl` (yerden) yüksekliği ekler.
 
 **Kademeler:** bileşenlere `stage: k` verilir; `propulsion.stages` her üst kademenin motorunu
 tanımlar (`thrust`, `isp_vac`, `isp_sl`, `nozzle`, isteğe bağlı gaz sınırları). Yalnızca etkin
@@ -708,6 +716,37 @@ environment:                        # tasarım dosyası (her tür)
 | `carrington_class_storm` | uzay havası: Ap 400, F10.7 300; yoğunluk ×20, panel hasarı |
 | `solar_minimum_aphelion` | uzay havası: Güneş minimumu, Temmuz; az sürükleme, %3 az ışık |
 
+### Zamanla değişen hava (`timeline`)
+
+Hava, uçuş sırasında değişebilir. Bir hava ya da uzay havası dosyasına `timeline` listesi
+eklenir; her anahtar `t_s` anında başlar ve önceki durumdan yeni duruma `ramp_s` saniyede
+(varsayılan 30) yumuşak geçer (smoothstep: sıçrama yok, RK4 mertebesini korur):
+
+```json
+"timeline": [
+  {"t_s": 20, "ramp_s": 15, "label": "Fırtına hattı geliyor", "surface_wind_mps": 14, "rain_rate_mmh": 25, "delta_T": -3},
+  {"t_s": 90, "ramp_s": 60, "preset": "calm", "label": "Açılıyor"}
+]
+```
+
+- Anahtar, önceki durumun yalnızca yazılan alanlarını değiştirir; `preset` verilirse o ön ayardan
+  başlar. Her ara durum bir dosya gibi doğrulanır. Anahtarlar zaman sırasındadır; bir geçiş
+  bitmeden sonraki başlayamaz. En çok 12 anahtar olabilir.
+- Fizik `Weather.at(t)` ile o anki havayı alır: rüzgâr, kesme, hamleler, yağmur, bulut, buzlanma
+  ve atmosfer (ΔT, yoğunluk, basınç). Geçiş sırasında iki durumun kapalı formülü karıştırılır;
+  ızgara ya da tablo yoktur. `timeline` olmayan hava kendisini döndürür, sonuç değişmez.
+- Ortam izleyicisi her değişikliği başladığı anda `{"kind": "weather", ...}` olayı olarak
+  kaydeder; maruziyete `weather_changes` ve geçilen en uç ΔT / yoğunluk yazılır. Teşhis raporu
+  değişiklikleri listeler ve fırlatma penceresinin tahminin en kötü durumuna göre seçilmesini
+  önerir.
+- Uzay havası: `SpaceWeather.at(t)`. İstasyonda yoğunluk çarpanı görev boyunca dakikada bir
+  önceden hesaplanır (`schedule`) ve adımlarda ara değerlenir. Uydu doğrulamasında güneş akısı ve
+  panel bozulması ısıl/güç koşusu boyunca zamanla değişir; yörünge bozunumu görevin ortalama
+  yoğunluğunu kullanır. Teşhisin zarf kararı, zaman çizelgesinin en kötü durumuna bakar.
+
+Ön ayarlar: `squall_line` (sakin kalkış, 20. saniyede fırtına hattı, 90. saniyede açılma) ve
+`storm_onset` (uzay havası: 1. saatte CME çarpması, Ap 15 → 240; 4. saatte toparlanma).
+
 Hava dosyaları da tasarım dosyaları gibi doğrulanır. `extends` zinciri birleştirildikten sonra kontrol edilir; döngü olursa raporlanır. Aralık dışı, NaN,
 bilinmeyen anahtar ("did you mean …?"), bulutsuz sıvı su ve ters bulut
 katmanı satır yoluyla raporlanır.
@@ -881,6 +920,36 @@ gercek = run_station(StationDesign(thruster_offset_z=0.1), events=[Reboost(600.0
 print(diagnose_station(nominal, gercek).text())
 # → propulsion design fault: 'Thrust-line offset from CM' +0.1 m (15σ); equation: thrust torque
 ```
+
+## Tek saat: zaman hızlandırma (`physics/clock.py`)
+
+Bir koşudaki her şey aynı benzetim zamanını (`t_sim`) izler: aracın konumu ve yönelimi (tek RK4
+durumu), Dünya'nın dönme açısı (`OMEGA_EARTH · t`, rampa çerçevesi ve altındaki zemin), Güneş
+geometrisi ve hava (`Weather.at(t)`). Zaman hızlandırma (`speed`, duvar saniyesi başına benzetim
+saniyesi) fiziğe dokunmaz: integratör her hızda senaryonun sabit `dt` adımını (100 km üstünde
+`space_dt`) atar. 1×, 50× ya da işlemcinin yetişebildiği kadar hızlı bir koşu aynı `t_sim`'de bit
+bit aynı duruma varır. Hız yalnızca sunucunun ne zaman bekleyeceğini ve ne sıklıkla kare
+göndereceğini belirler.
+
+`SimClock` bu tempoyu düşük donanım için bir bütçeyle yürütür:
+
+- **Hız sınırı:** 5000×'in üstündeki (ya da sayı olmayan, negatif) hız sınırlanır ve `clock`
+  olayıyla bildirilir.
+- **Kare sıklığı:** kareler duvar saniyesinde en çok 30 kez (düşük güç kipinde 12) ve en az her
+  0,25 s'de (0,5 s) bir gider. Tarayıcı her hızda düzenli bir akış alır.
+- **İşlemci yetişemezse:** geride kalan zaman kovalanmaz (bu makineyi ve sayfayı kilitlerdi).
+  0,5 s'den fazla geride kalınca tempo ulaşılan hıza göre yeniden kurulur. Bu bir kez, ulaşılan
+  hızla bildirilir: "Zaman hızlandırma sınırlandı: işlemci 0,4× yetişiyor (istenen 1000×); fizik
+  adımı aynı".
+- **Uzun hesaplama:** 50 ms'den uzun kesintisiz hesaplamadan sonra kısa bir mola verilir; sayfa
+  yanıt vermeye devam eder.
+- **Anomaliler:** her adım denetlenir; geriye giden zaman, sabit adımdan uzun bir adım ve birim
+  olmayan yönelim kuaterniyonu bildirilir (her türden ilk üçü olay olarak, hepsi sayılır). Sonlu
+  olmayan (NaN/Inf) bir durum koşuyu `RunGuard` ile temiz biçimde durdurur.
+
+Her kare `clock` alanını taşır: `t_sim`, hız, kare aralığı, Dünya açısı (`earth_deg`) ve sınırlama
+nedeni. `done` iletisi ulaşılan hızı ve anomalileri özetler. Roket ve istasyon koşuları aynı
+`drive` döngüsünü kullanır.
 
 ## Arayüz
 

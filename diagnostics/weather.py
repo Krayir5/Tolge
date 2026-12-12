@@ -81,6 +81,9 @@ class WeatherReport:
              f"gust ≤ {x['max_gust_mps']:.1f} m/s, shear ≤ {x['max_shear_mps_per_km']:.1f} m/s/km, "
              f"rain ≤ {x['max_rain_mmh']:.0f} mm/h, ice {x['ice_kg']:.2f} kg, ΔT {x['delta_T_K']:+.0f} K, "
              f"ρ×{x['density_scale']:.2f}."]
+        if x.get("weather_changes"):
+            L.append("Weather changed during the flight: " + "; ".join(
+                f"t={c['t_s']:.0f} s → {c['label']}" for c in x["weather_changes"]) + ".")
         if "rail_exit_speed" in x:
             L.append(f"Rail exit at {x['rail_exit_speed']:.1f} m/s with {x['rail_exit_aoa_deg']:.1f}° angle of attack.")
         if self.effects:
@@ -158,6 +161,10 @@ def diagnose_weather(scenario, actual=None, calm=None) -> WeatherReport | None:
                 recs.append(f"Weathercocking: {aoa:.0f}° angle of attack at rail exit ({exp['rail_exit_speed']:.0f} m/s). "
                             f"Add wind weighting of the launcher, a longer rail / faster lift-off, or active attitude control; "
                             f"otherwise tighten the envelope.")
+    if harmful and exp.get("weather_changes"):
+        ch = exp["weather_changes"][0]
+        recs.append(f"The weather changed in flight (from t={ch['t_s']:.0f} s: {ch['label']}): judge the launch "
+                    f"window against the worst state of the forecast, not only the weather at lift-off.")
     rep = WeatherReport(wx.name, wx.label, exp, exc, effects, v, recs)
     rep.elapsed_s = time.perf_counter() - t0
     return rep

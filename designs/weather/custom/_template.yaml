@@ -45,3 +45,8 @@ rain_rate_mmh: 0.0
 rain_top_m: 0.0
 rain_cd_per_mmh: 0.002      # wet-surface drag increase per mm/h
 ice_collection_eff: 0.6
+# weather that changes during the flight: each key starts at t_s and blends from the previous
+# state to its own over ramp_s seconds; it changes only the keys it names (or starts from `preset`).
+# timeline:
+#   - {t_s: 30, ramp_s: 20, label: "front arrives", surface_wind_mps: 14, rain_rate_mmh: 20, rain_top_m: 3000}
+#   - {t_s: 120, ramp_s: 60, preset: calm, label: "clearing"}

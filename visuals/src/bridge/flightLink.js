@@ -6,7 +6,7 @@
 // Frames carry `enu` (m from the pad, East/North/altitude), `enu3` (straight-line Earth-fixed
 // offset, for drawing) and `axes_enu` ([nose, starboard] unit vectors in the same frame). Served without the API (serve.mjs, static hosting) config() is null.
 //
-// handlers: { frame, event, done, report, error } each (data) => void; end() when the stream closes.
+// handlers: { nominal, frame, event, done, report, error } each (data) => void; end() when the stream closes.
 
 export function createFlightLink(handlers) {
   let es = null, runId = null;
@@ -50,7 +50,7 @@ export function createFlightLink(handlers) {
       if (!id) throw new Error(error || 'uçuş başlatılamadı');
       runId = id;
       es = new EventSource(`/api/runs/${id}/stream`);
-      for (const kind of ['frame', 'event', 'done', 'report']) {
+      for (const kind of ['nominal', 'frame', 'event', 'done', 'report']) {
         es.addEventListener(kind, (e) => handlers[kind] && handlers[kind](JSON.parse(e.data)));
       }
       // 'error' is both the server's event (with data) and a dropped connection (no data).

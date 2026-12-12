@@ -23,6 +23,7 @@ import numpy as np
 from diagnostics.station import diagnose_station
 from physics.constants import OMEGA_EARTH, R_EARTH
 from physics.frames import quat_to_dcm
+from physics.clock import SimClock, drive
 from physics.guard import RunGuard, SimulationAborted
 from physics.satellite.environment import orbital_period
 from physics.station import Detach, Dock, Impact, Reboost, StationDesign, StationModel, StationSim, Undock
@@ -240,27 +241,39 @@ class StationRun:
                                     record_every=RECORD_EVERY)
         self._nom = nom
         self._cm0 = StationModel.nominal(nom_design).props(nom.y[0, M]).cm
-        wall0 = time.perf_counter()
-        next_frame, n_logs = 0.0, 0
+        clock = self.clock = SimClock(self.speed, frame_dt=self.frame_dt, low_power=self.frame_dt > 20.0)
+        st = {"n_logs": 0}
         self.push("frame", self._frame(sim))
-        while sim.t < self.t_end - 1e-9 and not self.stop_flag.is_set():
+
+        def step():
             with self.lock:
-                sim.step(self.t_end)
-            while n_logs < len(sim.logs):
-                self.push("event", event_summary(sim.logs[n_logs]))
-                n_logs += 1
-            if sim.t + 1e-9 >= next_frame + self.frame_dt or sim.t >= self.t_end - 1e-9:
-                next_frame = sim.t
-                self.push("frame", self._frame(sim))
-                if self.speed > 0:
-                    lag = sim.t / self.speed - (time.perf_counter() - wall0)
-                    if lag > 0:
-                        with guard.paused():
-                            self.stop_flag.wait(lag)
+                return sim.step(self.t_end)
+
+        def on_step(_):
+            while st["n_logs"] < len(sim.logs):
+                self.push("event", event_summary(sim.logs[st["n_logs"]]))
+                st["n_logs"] += 1
+            for e in clock.drain():
+                self.push("event", e)
+
+        def on_frame(sim):
+            f = self._frame(sim)
+            f["clock"] = clock.status(sim.t)
+            self.push("frame", f)
+
+        def wait(s):
+            with guard.paused():
+                self.stop_flag.wait(s)
+
+        clock.frame_due(0.0)                      # the t=0 frame went out above
+        drive(sim, self.t_end, clock, step=step, on_step=on_step, on_frame=on_frame,
+              stop=self.stop_flag.is_set, wait=wait, q_slice=Q)
         result = sim.run_until(sim.t)
         result.inputs = {"design": self.design, "events": tuple(e for e, _ in self.events) + tuple(self.injected),
                          "dt": DT, "t_end": sim.t, "record_every": RECORD_EVERY}
-        self.push("done", {"t": sim.t, "stopped": self.stop_flag.is_set(), "compute_s": guard.elapsed})
+        self.push("done", {"t": sim.t, "stopped": self.stop_flag.is_set(), "compute_s": guard.elapsed,
+                           "clock": {**clock.status(sim.t), "achieved_speed": clock.achieved_speed(sim.t),
+                                     "anomalies": [a["text"] for a in clock.anomalies[:10]]}})
         if sim.t > 600.0:
             rep = diagnose_station(nom, result, parametric=self.parametric, budget_s=20.0)
             self.push("report", rep.to_dict())

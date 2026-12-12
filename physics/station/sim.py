@@ -36,6 +36,7 @@ class StationModel:
     docked: dict = field(default_factory=dict)    # vehicle part name → port name
     burns: tuple = ()                             # ((t_start, t_end), ...)
     cm_nominal_z: float = 0.0                     # thrust-line height (aligned at build)
+    density_factor: object = None                 # t -> ρ factor on top of design.density_scale (space-weather timeline)
 
     # --- construction / replacement -----------------------------------------
     @classmethod
@@ -108,6 +109,8 @@ class StationModel:
         rn = math.sqrt(float(r @ r))
         alt = rn - R_EARTH
         rho = atmosphere_density(alt) * d.density_scale
+        if self.density_factor is not None:
+            rho *= self.density_factor(t)
 
         v_rel_B = C.T @ (v - cross(_OMEGA_E, r))
         F_drag, tau_aero = drag_force(rho, v_rel_B, d.cd, self._area, self._centroid, cm)
@@ -308,18 +311,27 @@ class StationSim:
 
 def run_station(design: StationDesign = StationDesign(), t_end: float | None = None, dt: float = 2.0, *,
                 events=(), guard=None, record_every: int = 5, model: StationModel | None = None,
-                space_weather=None):
+                space_weather=None, density_factor=None):
     """Simulate from the nominal initial state (default: one orbit). ``space_weather``
-    (SpaceWeather, preset name or file) scales thermospheric density and solar flux."""
-    if space_weather is not None:
-        from ..environment import load
-        design = load(space_weather, "space_weather").apply_station(design)
-    model = model or StationModel.nominal(design)
+    (SpaceWeather, preset name or file) scales thermospheric density and solar flux; with a
+    timeline the density follows it over the run (pre-computed once a minute, ``density_factor``:
+    t -> factor relative to the start)."""
     if t_end is None:
         t_end = orbital_period(design.altitude)
+    if space_weather is not None:
+        from ..environment import load
+        sw = load(space_weather, "space_weather")
+        alt0 = design.altitude
+        design = sw.apply_station(design)
+        if sw.timeline:
+            d0 = sw.density_scale(alt0)
+            density_factor = sw.schedule(t_end, lambda s: s.density_scale(alt0) / d0)
+    model = model or StationModel.nominal(design)
+    if density_factor is not None:
+        model = model.replace(density_factor=density_factor)
     res = StationSim(model, dt=dt, events=events, guard=guard, record_every=record_every).run_until(t_end)
     res.inputs = {"design": model.design, "events": tuple(events), "dt": dt, "t_end": t_end,
-                  "record_every": record_every}
+                  "record_every": record_every, "density_factor": density_factor}
     return res
 
 
@@ -328,9 +340,13 @@ def rerun(result: StationResult, design: StationDesign | None = None, events=Non
     """Re-simulate with the same settings, optionally another design / event list
     or a shorter horizon."""
     i = result.inputs
-    return run_station(design or i["design"], i["t_end"] if t_end is None else min(t_end, i["t_end"]), i["dt"],
+    d = design or i["design"]
+    # the space-weather schedule stays with the run, unless the density itself is being changed
+    # (diagnostics' calm-space counterfactual resets density_scale)
+    keep = i.get("density_factor") if d.density_scale == i["design"].density_scale else None
+    return run_station(d, i["t_end"] if t_end is None else min(t_end, i["t_end"]), i["dt"],
                        record_every=i["record_every"], events=i["events"] if events is None else events,
-                       guard=guard)
+                       guard=guard, density_factor=keep)
 
 
 def replay_power_thermal(result: StationResult, design: StationDesign):

@@ -4,7 +4,7 @@
 import { bodies } from './config/bodies.js';
 import { sceneConfig, qualityPresets, cameraViews } from './config/scene.js';
 import { createScene, updateScene, addNode, removeNode, groundPose } from './scene/scene.js';
-import { predictPath, R_EARTH as R_PHYS } from './scene/trajectory.js';
+import { predictPath, predictionDrift, flightDays, turnWithEarth, R_EARTH as R_PHYS } from './scene/trajectory.js';
 import { assessMission } from './mission/environment.js';
 import { PLACEMENTS_KEY, placementTypes, newPlacement, setField, sanitizePlacements, windAt, windToWeather, windFromDrag } from './scene/placements.js';
 import { SimBridge } from './bridge/simBridge.js';
@@ -53,7 +53,6 @@ const state = {
   showLabels: sceneConfig.showLabels,
   showOrbits: sceneConfig.showOrbits,
   showAtmoLayers: sceneConfig.showAtmoLayers,
-  showContours: sceneConfig.showContours,
   showDust: false,
   mode: 'orbit',
   tDays: Number(params.get('day')) || sceneConfig.startDay,
@@ -994,6 +993,11 @@ const ON_SCREEN_S = 90; // a flight plays at least 2x real time and in at most ~
 const trn = (v, d) => (Number.isFinite(v) ? trNum(v, d) : '–');
 
 const flightLink = createFlightLink({
+  // The nominal flight, computed by the server before lift-off: drawn as the planned path while
+  // the engines burn (updatePaths), so nothing is re-predicted frame by frame.
+  nominal(n) {
+    flight.nominal = n.path_t && n.path_enu3 ? { t: n.path_t, enu3: n.path_enu3 } : null;
+  },
   frame(f) {
     if (!flight.placementId || flight.landed) return; // reset or down: later frames are dropped
     // physics/ground.py stops every flight on the surface (touchdown event, logged before this frame).
@@ -1002,6 +1006,7 @@ const flightLink = createFlightLink({
       flight.landed = td.outcome === 'crash' ? `Yere çakıldı (${trNum(td.t, 1)} s, ${trNum(td.speed, 0)} m/s)`
         : `Yere indi (${trNum(td.t, 1)} s, ${trNum(td.speed, 1)} m/s${td.outcome === 'hard landing' ? ', sert' : ''})`;
     }
+    if (flight.clock) state.tDays = flightDays(flight.clock.tDays0, f.t);   // same t_sim as the pose below
     const firstProp = f.propulsion && !(flight.last && flight.last.propulsion);
     flight.last = f;
     if (firstProp) placePanel.renderExtra(); // leak / cutoff buttons
@@ -1062,6 +1067,11 @@ function eventText(e) {
     case 'rail_exit': return `Rampadan çıkış: ${trn(e.speed, 1)} m/s, rüzgâr ${trn(e.wind_mps, 1)} m/s, hücum ${trn(e.aoa_deg, 1)}°`;
     case 'crew': return `Yolcu ${e.passenger}: ${SEVERITY[e.severity] || e.severity} (${e.cause})`;
     case 'recovery': return `Paraşüt açıldı: ${e.stage}, ${trn(e.alt / 1000, 2)} km`;
+    case 'clock': return e.reason === 'cpu'
+      ? `Zaman hızlandırma sınırlandı: işlemci ${trn(e.achieved_speed, 1)}× yetişiyor (istenen ${trn(e.requested_speed, 0)}×); fizik adımı aynı`
+      : e.reason === 'max_speed' ? `Zaman hızlandırma ${trn(e.speed, 0)}× ile sınırlandı (istenen ${trn(e.requested_speed, 0)}×)`
+        : e.reason === 'anomaly' ? `Benzetim uyarısı (${e.what}): ${e.text}` : e.text;
+    case 'weather': return `Hava değişiyor: ${e.label}${e.ramp_s > 0 ? ` (${trn(e.ramp_s, 0)} s içinde)` : ''}`;
     case 'icing': return `Buzlanma: ${trn(e.ice_kg, 2)} kg buz`;
     case 'leak': return `Yakıt sızıntısı: ${e.tank}, ${trn(e.rate, 2)} kg/s`;
     case 'cutoff': return e.label === 'orbit insertion' ? `Yörüngeye giriş: motor kesildi, ${trn(e.propellant_left, 0)} kg yakıt kaldı`
@@ -1117,7 +1127,7 @@ function telemetryHtml() {
         (pf.slosh > 0.001 ? ` · çalkalanma ${trn(pf.slosh * 100, 0)} cm` : '') + (pf.leak > 0 ? ` · sızıntı ${trn(pf.leak, 1)} kg/s` : ''),
         'tanklar: ' + Object.entries(pf.tanks).filter(([, v]) => v.fill > 0 || pf.stages === 1).map(([k, v]) => `${esc(tankName(k))} %${trn(100 * v.fill, 0)}`).join(' · '));
     }
-    if (f.agl != null && Math.abs(f.agl - f.alt) > 5) lines.push(`yerden yükseklik ${trn(f.agl / 1000, 2)} km (altındaki arazi ${trn((f.alt - f.agl), 0)} m, rampaya göre)`);
+    if (f.msl != null && Math.abs(f.msl - f.alt) > 1) lines.push(`deniz seviyesinden ${trn(f.msl / 1000, 2)} km · yerden ${trn((f.agl ?? f.alt) / 1000, 2)} km (rampa ${trn(f.msl - f.alt, 0)} m)`);
     const pr = flight.paths && flight.paths.pred;
     if (pr && f.alt > 200) {
       const el = pr.el, km = (m) => trn(m / 1000, 0);
@@ -1237,7 +1247,7 @@ function resetFlight() {
   if (flightLink.running) flightLink.stop();
   for (const n of scene.nodes) delete n.cfg.fx;
   Object.assign(flight, { placementId: null, pose: null, last: null, events: [], status: '', report: '', landed: '',
-    hidden: new Set(), hiddenNames: new Set(), report2: null, orbit: null, visual: null, paths: null });
+    hidden: new Set(), hiddenNames: new Set(), report2: null, orbit: null, visual: null, paths: null, nominal: null, clock: null });
   updateActiveVehicle();
 }
 
@@ -1286,16 +1296,24 @@ function updateFx(node, f) {
 }
 
 // --- Flight paths (renderer _drawFlightFx draws them as ribbons; scene/trajectory.js predicts) ---
-// All points in Earth's own frame, scene units (Earth is held still during a flight):
+// All points in Earth's own frame, scene units. The Earth turns during a flight with the physics
+// clock (flightDays), so Earth-fixed tracks ride along; a closed orbit (fixed in space) is turned
+// back by the Earth's rotation since its prediction (turnWithEarth):
 //   past       the vehicle's track so far, and its ground track below it;
-//   future     free-fall prediction from the latest state: the closed orbit once the periapsis is
-//              above ~100 km, else the arc to the impact point over the turning Earth, plus the
-//              ground track it will draw;
+//   future     while the engines burn: the nominal flight the server computed before lift-off
+//              (sent once, flightLink 'nominal'), from now on. Coasting: a free-fall prediction
+//              (the closed orbit once the periapsis is above ~100 km, else the arc to the impact
+//              point over the turning Earth) plus the ground track it will draw. The prediction is
+//              computed once when the engines stop and again only on a major change: a flight
+//              event (staging, separation, cutoff, orbit…) or the vehicle drifting off it (drag);
+//              never every frame (predictionStale);
 //   pieces     separated stages and fairing halves, each with its own track (other colour);
 //   drop       a line from the vehicle straight down to the ground under it (altitude cue);
 //   markers    apoapsis / periapsis / impact, labelled by main.js's frame loop.
 const PATH_DT_S = 0.5;       // a track point every 0.5 s of flight time
-const PREDICT_DT_S = 1.0;    // a new prediction every 1 s of flight time
+const PREDICT_MIN_DT_S = 1.0; // at most one prediction per second of flight time, whatever happens
+const PREDICT_TOL_M = 2000;   // drift from the prediction that makes it stale (or 1 % of the distance flown on it)
+const PREDICT_SKIP = new Set(['exhaust', 'weather', 'proximity', 'throttle', 'icing', 'crew', 'rail_exit', 'leak']);   // events that do not change the path
 const TRACK_MAX = 4000;
 function padMap(node, earth) {
   // pad East/North/Up offsets [m] -> Earth-frame scene units (affine: the pad does not move)
@@ -1310,9 +1328,42 @@ function surfaceBelow(earth, q, liftM = 15) {
   const h = terrain ? Math.max(terrain.sample(d[0], d[1], d[2]).heightM, 0) : 0;
   return scale(d, Rv + (h + liftM) * upm);
 }
+// Why the cached prediction no longer fits (null: it still does). Cheap: one interpolation.
+function predictionStale(P, f, kep, burning) {
+  if (!P.pred) return 'none';
+  if (burning) return 'thrust';                                 // no nominal path to show: follow the burn
+  const ev = flight.events;
+  for (let k = P.nEvents; k < ev.length; k++) if (!PREDICT_SKIP.has(ev[k].kind)) return 'event';
+  P.nEvents = ev.length;
+  const err = predictionDrift(P.pred, f.t - P.predT, kep.r);
+  if (err === Infinity) return 'horizon';
+  const flown = length(sub(kep.r, P.pred.fixed[0]));
+  return err > Math.max(PREDICT_TOL_M, 0.01 * flown) ? 'drift' : null;
+}
+// A new free-fall prediction from the frame's state; its scene points are mapped here, once.
+function predictNow(P, f, kep, earth) {
+  P.lastPredictT = P.predT = f.t;
+  P.nEvents = flight.events.length;
+  P.planned = false;
+  P.predictions = (P.predictions || 0) + 1;
+  const la = Math.asin(Math.max(-1, Math.min(1, (placements.find((q) => q.id === flight.placementId) || { dir: [0, 0, 0] }).dir[1])));
+  const pred = predictPath(kep.r, kep.v, { axis: [0, Math.cos(la), Math.sin(la)], n: 160 });
+  const toScene = (c) => P.map([c[0], c[1], c[2] - R_PHYS]);
+  P.pred = pred;
+  P.future = (pred.orbit ? [...pred.inertial, pred.inertial[0]] : pred.fixed).map(toScene);
+  P.ring = pred.orbit ? P.future : null;        // fixed in space: turned with the Earth each frame
+  P.futureGround = pred.fixed.map((c) => surfaceBelow(earth, toScene(c)));
+  P.markers = [];
+  const km = (m) => `${trNum(m / 1000, m < 100e3 ? 1 : 0)} km`;
+  if (pred.apo) P.markers.push({ id: 'apo', p: toScene(pred.apo.r), label: `${pred.orbit ? 'Ap' : 'Tepe'} ${km(pred.apo.altM)}`, color: [1, 0.85, 0.35] });
+  if (pred.peri) P.markers.push({ id: 'peri', p: toScene(pred.peri.r), label: `Pe ${km(pred.peri.altM)}`, color: [0.55, 0.85, 1] });
+  P.ringMarks = pred.orbit ? P.markers.slice() : null;
+  if (pred.impact) P.markers.push({ id: 'impact', p: surfaceBelow(earth, toScene(pred.impact.r), 0), label: `Düşüş ~t+${trNum(pred.impact.t + f.t, 0)} s`, color: [1, 0.45, 0.35] });
+}
 function updatePaths(node, earth, f) {
   const P = flight.paths || (flight.paths = { map: padMap(node, earth), past: [], ground: [], pieces: new Map(),
-    future: null, futureGround: null, markers: [], lastT: -Infinity, lastPredictT: -Infinity, pred: null });
+    future: null, futureGround: null, markers: [], lastT: -Infinity, lastPredictT: -Infinity, pred: null,
+    predT: 0, nEvents: 0, predictions: 0 });
   const here = quatRotate(quatConjugate(earth.rotation), sub(groundPose(node.cfg, earth).position, earth.position));
   if (f.t - P.lastT >= PATH_DT_S) {
     P.lastT = f.t;
@@ -1332,21 +1383,36 @@ function updatePaths(node, earth, f) {
     }
   }
   const kep = f.kep;
-  if (kep && f.alt > 200 && f.t - P.lastPredictT >= PREDICT_DT_S) {
-    P.lastPredictT = f.t;
-    const la = Math.asin(Math.max(-1, Math.min(1, (placements.find((q) => q.id === flight.placementId) || { dir: [0, 0, 0] }).dir[1])));
-    const pred = predictPath(kep.r, kep.v, { axis: [0, Math.cos(la), Math.sin(la)], n: 160 });
-    const toScene = (c) => P.map([c[0], c[1], c[2] - R_PHYS]);
-    P.pred = pred;
-    P.future = (pred.orbit ? [...pred.inertial, pred.inertial[0]] : pred.fixed).map(toScene);
-    P.futureGround = pred.fixed.map((c) => surfaceBelow(earth, toScene(c)));
-    P.markers = [];
-    const km = (m) => `${trNum(m / 1000, m < 100e3 ? 1 : 0)} km`;
-    if (pred.apo) P.markers.push({ id: 'apo', p: toScene(pred.apo.r), label: `${pred.orbit ? 'Ap' : 'Tepe'} ${km(pred.apo.altM)}`, color: [1, 0.85, 0.35] });
-    if (pred.peri) P.markers.push({ id: 'peri', p: toScene(pred.peri.r), label: `Pe ${km(pred.peri.altM)}`, color: [0.55, 0.85, 1] });
-    if (pred.impact) P.markers.push({ id: 'impact', p: surfaceBelow(earth, toScene(pred.impact.r), 0), label: `Düşüş ~t+${trNum(pred.impact.t, 0)} s`, color: [1, 0.45, 0.35] });
+  const burning = f.thrust_kn > 0;
+  if (!kep || f.alt <= 200) {
+    P.future = P.futureGround = null;
+    P.pred = P.ring = null;
+  } else if (burning && flight.nominal) {
+    // powered flight: the pre-computed nominal path ahead of now (mapped once, sliced here)
+    const nm = flight.nominal;
+    if (!nm.scene) nm.scene = nm.enu3.map((e) => P.map(e));
+    let i = nm.from || 0;
+    while (i < nm.t.length - 1 && nm.t[i] < f.t) i++;
+    nm.from = i;
+    if (P.futureFrom !== i || !P.planned) {
+      P.futureFrom = i;
+      P.planned = true;
+      P.future = [here, ...nm.scene.slice(i)];
+      P.futureGround = null;
+      P.markers = [];
+    }
+    P.pred = P.ring = null;
+  } else {
+    const why = predictionStale(P, f, kep, burning);
+    if (why && f.t - P.lastPredictT >= PREDICT_MIN_DT_S) predictNow(P, f, kep, earth);
+    // A closed orbit is fixed in space while the Earth (and these Earth-frame points) turn under
+    // it: re-turn the cached ring by the Earth's rotation since the prediction (no re-prediction).
+    if (P.ring) {
+      P.future = turnWithEarth(P.ring, f.t - P.predT);
+      const m = turnWithEarth(P.ringMarks.map((k) => k.p), f.t - P.predT);
+      P.markers = P.ringMarks.map((k, j) => ({ ...k, p: m[j] }));
+    }
   }
-  if (!kep || f.alt <= 200) P.future = P.futureGround = null;
   P.drop = f.alt > 30 ? [here, surfaceBelow(earth, here, 0)] : null;
   return P;
 }
@@ -1398,29 +1464,9 @@ function launchMission() {
   onFlight(p.id, 'launch');
 }
 
-// The scene's ground around the pad for the physics ground contact (physics/terrain.py): three
-// lat/lon grids (~250 m cells out to ~7 km, ~2.7 km to ~70 km, ~27 km to ~700 km), heights above
-// sea level, longitude east of the pad. ~7k terrain samples, a few tens of ms, once per launch.
-const TERRAIN_GRIDS = [[0.06, 49], [0.6, 49], [6, 49]];
-function terrainForRun(p) {
-  const terrain = renderer && renderer.terrains.get('earth');
-  if (!terrain) return null;
-  const lat0 = Math.asin(Math.max(-1, Math.min(1, p.dir[1]))) / DEG, lon0 = Math.atan2(p.dir[0], p.dir[2]) / DEG;
-  const grids = TERRAIN_GRIDS.map(([half, n]) => {
-    const lonHalf = Math.min(half / Math.max(Math.cos(lat0 * DEG), 0.05), 90);
-    const heights = new Array(n * n);
-    for (let j = 0; j < n; j++) {
-      const la = Math.max(-89.9, Math.min(89.9, lat0 - half + (2 * half * j) / (n - 1))) * DEG;
-      for (let i = 0; i < n; i++) {
-        const lo = (lon0 - lonHalf + (2 * lonHalf * i) / (n - 1)) * DEG;
-        const s = terrain.sample(Math.cos(la) * Math.sin(lo), Math.sin(la), Math.cos(la) * Math.cos(lo));
-        heights[j * n + i] = s.water ? 0 : Math.round(Math.max(s.heightM, 0) * 10) / 10;
-      }
-    }
-    return { lat0, lat_half_deg: half, lon_half_deg: lonHalf, n, heights_m: heights };
-  });
-  return { pad_m: p.heightM || 0, grids };
-}
+// Standard elevation: the launch site's height above sea level goes to the physics engine, which
+// keeps the ground at pad height and reads the air at altitude + elevation (no terrain grids).
+const elevationFor = (p) => Math.max(-500, Math.min(9000, Math.round((p.heightM || 0) * 10) / 10));
 
 async function onFlight(id, cmd, value) {
   const p = placements.find((q) => q.id === id);
@@ -1452,7 +1498,10 @@ async function onFlight(id, cmd, value) {
   flight.placementId = p.id;
   flight.status = 'Fizik motoru hesaplıyor…';
   commit();
-  hud.setPaused(true); // a real-time flight: hold the sun and Earth's spin still meanwhile
+  // One clock: from now on the scene day follows the physics time t_sim (Earth spin, Sun), frame by
+  // frame, at whatever time acceleration the server runs; the scene's own day speed waits.
+  hud.setPaused(true);
+  flight.clock = { tDays0: state.tDays };
   focusPlacement(p.id);
   const lat = Math.max(-89, Math.min(89, Math.asin(p.dir[1]) / DEG)); // pad frame undefined at the poles
   try {
@@ -1480,7 +1529,7 @@ async function onFlight(id, cmd, value) {
     await flightLink.start({
       design: name, params: { launch_lat_deg: lat, launch_azimuth_deg: heading || 90, ...(ms ? ms.params : {}) },
       t_end: tEnd, speed: Math.max(2, Math.min(tEnd, 600) / ON_SCREEN_S), weather, low_power: qualityName === 'low',
-      terrain: terrainForRun(p),
+      elevation_m: elevationFor(p),
     });
   } catch (err) {
     flight.status = `Hata: ${err.message}`;
@@ -1553,7 +1602,8 @@ let last = performance.now();
 function frame(now) {
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
-  if (!state.paused) state.tDays += dt * state.timeScale;
+  // During a flight the physics clock drives the scene day (flightLink.frame): no second clock here.
+  if (!state.paused && !flight.clock) state.tDays += dt * state.timeScale;
   updateScene(scene, state.tDays, bridge.resolve(scene));
   const cam = activeCamera();
   if (cam === fly) {
