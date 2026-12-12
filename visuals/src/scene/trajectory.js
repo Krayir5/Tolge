@@ -147,6 +147,22 @@ export const SIDEREAL_DAY_S = (2 * Math.PI) / OMEGA_EARTH;
 // The scene day during a flight: the launch-time scene day plus the physics time, so the Earth's
 // spin and the Sun follow t_sim exactly (no separate scene clock running at its own rate).
 export const flightDays = (tDays0, tSimS) => tDays0 + tSimS / 86400;
+// The scene clock between flights, on the same controls as a flight (hud ❚❚ 1× 2× 3× ⏩):
+// paused 0; 1×/2×/3× real time × the rate, so Earth's spin, the Sun and the weather move as they
+// would in a flight at that rate; ⏩ ('auto') the fast "gün/s" slider. Scene days per wall second.
+export function sceneDayRate({ paused, simRate, timeScale }) {
+  if (paused) return 0;
+  if (simRate === 'auto') return Number.isFinite(timeScale) && timeScale > 0 ? timeScale : 0;
+  const r = Number(simRate);
+  return Number.isFinite(r) && r > 0 ? r / 86400 : 0;
+}
+// Visual motion (plumes, wind streaks) per wall second: the same pause and rate, at most 3×
+// (a fast-forwarded scene keeps natural-looking flicker).
+export function fxRate({ paused, simRate }) {
+  if (paused) return 0;
+  const r = Number(simRate);
+  return simRate === 'auto' ? 1 : Number.isFinite(r) && r > 0 ? Math.min(r, 3) : 0;
+}
 // Points fixed in space (an orbit, its apsides), given in the Earth's own frame (pole +y, as the
 // scene spins it) at some moment, seen dtS later from the turned Earth: rotated by −ω·dtS.
 export function turnWithEarth(points, dtS) {
@@ -168,4 +184,58 @@ export function predictionDrift(pred, dt, r) {
   const a = fixed[i - 1], b = fixed[i], c = lin(a, 1 - s, b, s), rc = norm(a) * (1 - s) + norm(b) * s;
   const q = lin(c, rc / norm(c), c, 0);
   return Math.hypot(r[0] - q[0], r[1] - q[1], r[2] - q[2]);
+}
+
+// --- terminal states: the drawn trajectory is locked, never extended -------------------------------
+// A flight ends in one of these. From then on the paths (main.js updatePaths) are frozen at the
+// last valid state: no new track points, no prediction re-computed from a wreck, debris or a
+// stopped run (those sent stray segments to odd places after the end). A new launch or a
+// parameter change starts fresh paths (main.js resetFlight).
+export const TERMINAL_KINDS = ['landed', 'impact', 'structural_breakup', 'mission_complete', 'aborted', 'ended'];
+// events: the flight's events so far; done: the run's end message (or null), orbit: the orbit
+// event (or null). -> one of TERMINAL_KINDS, or null while the flight goes on.
+export function terminalOf(events, done = null, orbit = null) {
+  const td = (events || []).find((e) => e.kind === 'proximity' && e.event === 'touchdown');
+  if (td) return td.outcome === 'crash' ? 'impact' : 'landed';
+  if ((events || []).some((e) => e.kind === 'breakup')) return 'structural_breakup';
+  if (!done) return null;
+  if (done.stopped) return 'aborted';
+  return orbit ? 'mission_complete' : 'ended';
+}
+// Lock paths P (main.js updatePaths' object) at a terminal state. A closed orbit stays, fixed in
+// space: ringDay0 is the scene day [d] its points were given at, so frozenFuture() keeps turning
+// it back as the Earth turns, even after the scene clock takes over again. Anything else that
+// looked ahead (the arc to an impact, its ground track, the altitude line) is dropped.
+export function freezePaths(P, kind, ringDay0) {
+  if (!P || P.frozen) return P;
+  P.frozen = kind;
+  if (kind === 'mission_complete' && P.ring && Number.isFinite(ringDay0)) {
+    P.ringDay0 = ringDay0;
+    P.markers = (P.ringMarks || []).slice();
+  } else {
+    P.ring = P.ringMarks = null;
+    P.future = null;
+    P.markers = (P.markers || []).filter((m) => m.id !== 'impact' && m.id !== 'apo' && m.id !== 'peri');
+  }
+  P.futureGround = null;
+  P.pred = null;
+  P.drop = null;
+  return P;
+}
+// The frozen orbit ring at scene day tDays (null: nothing ahead to draw).
+export function frozenFuture(P, tDays) {
+  if (!P || !P.frozen || !P.ring || !Number.isFinite(P.ringDay0)) return null;
+  const dt = (tDays - P.ringDay0) * 86400;
+  return { future: turnWithEarth(P.ring, dt), markers: P.ringMarks ? P.ringMarks.map((k, j) => ({ ...k, p: turnWithEarth([k.p], dt)[0] })) : [] };
+}
+
+// --- sphere of influence (physics/soi.py, patched conics) ------------------------------------------
+// Laplace SOI radius of a body of mass (or mu) m on an orbit of radius a about a body of mass M.
+export const soiRadius = (a, m, M) => a * (m / M) ** 0.4;
+// The dominant gravitating body after the flight's events: the last SOI transition's target.
+// Everything this file predicts is an Earth-centred conic, valid only while this is 'earth'.
+export function soiBodyOf(events) {
+  let body = 'earth';
+  for (const e of events || []) if (e && e.kind === 'soi' && e.to) body = e.to;
+  return body;
 }

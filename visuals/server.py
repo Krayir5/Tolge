@@ -10,6 +10,7 @@ sahne roketi bu eksenlerle döndürür.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 from pathlib import Path
@@ -93,6 +94,7 @@ class FlightRun(base.Run):
         # with a terrain grid (physics/terrain.py) agl is above the ground under the vehicle
         f["msl"] = float(f["alt"]) + self.scn.elevation_m
         f["agl"] = float(f["alt"]) - (terr.height_rel(sim.t, sim.y[0:3]) if terr is not None else 0.0)
+        f["stress"] = self._stress(sim, f)
         sep = sim.monitor("separation")
         if sep is not None and len(sep.entities):      # separated pieces (physics.separation), a few floats each
             ents = sep.entities
@@ -100,6 +102,103 @@ class FlightRun(base.Run):
                             "enu3": enu_offset(float(ents.t[i]), ents.r[i], r_pad0)}
                            for i, m in enumerate(ents.meta) if m["status"] == "flying"]
         return f
+
+
+    def _done_extra(self, result, r_pad0):
+        """A deployed satellite or station module stays in orbit after the run (physics/orbiter.py):
+        its handoff state in the pad's East/North/Up axes (as the frames' ``kep``), its kind, power
+        model and one orbit followed on (eclipse, battery), for scene/orbiters.js."""
+        try:
+            from physics.orbiter import deployed_orbiter
+            doc = self.scn.params.design.doc if hasattr(self.scn.params.design, "doc") else None
+            o = deployed_orbiter(result, doc, t_inf=getattr(result.dynamics, "atm_t_inf", None) or 1000.0)
+        except Exception as exc:          # noqa: BLE001 — advisory: the flight itself already finished
+            return {"orbiter_error": f"{type(exc).__name__}: {exc}"}
+        if o is None:
+            return {}
+        f = o.pop("followed")
+        o["kep"] = kepler_state(o["t"], np.asarray(o.pop("r")), np.asarray(o.pop("v")), r_pad0)
+        o["spec"] = f["spec"]
+        o["orbit"] = {k: f[k] for k in ("period_s", "inclination_deg", "eccentricity", "sunlit_fraction",
+                                        "eclipses", "soc_min", "alt_min_km", "alt_max_km", "body", "in_orbit")}
+        return {"orbiter": o}
+
+    def _nose_limit(self):
+        """(material, service temperature K, skin heat capacity J/(m² K)) of the flown design's
+        nose, or None."""
+        if not hasattr(self, "_nose_lim"):
+            from config.visual_design import MATERIALS
+            from diagnostics.design_check import MAX_SERVICE_K
+            self._nose_lim = None
+            try:
+                p = self.scn.params
+                vd = base.VISUAL_SOURCES.get(p.preset) or base._visual_of(p, p.design)
+                nose = next((c for c in (vd or {}).get("components") or [] if c.get("type") == "nose"), None)
+                m = nose and nose.get("material")
+                if m in MAX_SERVICE_K and m in MATERIALS and m in SPECIFIC_HEAT:
+                    cap = MATERIALS[m] * max(float(nose.get("wall") or 1.0), 0.1) / 1000.0 * SPECIFIC_HEAT[m]
+                    self._nose_lim = (m, float(MAX_SERVICE_K[m]), cap)
+            except Exception:                 # noqa: BLE001 — advisory: no thermal ratio then
+                self._nose_lim = None
+        return self._nose_lim
+
+    def _nose_wall(self, t, heat, T_air, speed, cap):
+        """Nose skin temperature, K: a thin wall of heat capacity ``cap`` heated by the stagnation
+        flux toward the air's recovery temperature T + V²/2cₚ (the flux model's cold-wall value
+        scaled by (T_r − T_w) / (T_r − 300 K)) and cooled by re-radiation, integrated between
+        frames. Starts at the pad's air temperature; never above the recovery temperature."""
+        from diagnostics.design_check import EMISSIVITY, SIGMA_SB
+        sk = getattr(self, "_skin", None)
+        if sk is None:
+            sk = self._skin = {"T": T_air if T_air > 0 else 288.15, "t": t}
+        dt, sk["t"] = max(t - sk["t"], 0.0), t
+        Tr = T_air + speed * speed / (2.0 * CP_AIR) if T_air > 0 else 0.0
+        h = max(heat, 0.0) / max(Tr - 300.0, 50.0) if Tr > 0 else 0.0
+        T_env = max(T_air, 200.0)                 # what the skin radiates against (air, else Earth / sky)
+        n = max(1, math.ceil(dt / 0.25))
+        T = sk["T"]
+        for _ in range(n):
+            q_in = h * (Tr - T)
+            T += (q_in - EMISSIVITY * SIGMA_SB * (T ** 4 - T_env ** 4)) / cap * (dt / n)
+            if q_in > 0:
+                T = min(T, Tr)
+            T = max(T, 3.0)
+        sk["T"] = T
+        return T
+
+    def _stress(self, sim, f):
+        """Live load of each part as a fraction of its failure limit (1 = fails), for the damage
+        schematic: fin aero load / joint strength and nose root bending / allowable (the models of
+        physics/structure.py), nose wall temperature / its material's service temperature (the
+        heat flux of the flight's atmosphere model, through a thin-skin heat balance: _nose_wall),
+        axial load factor / the
+        design's max_g, and the breakup entry once the vehicle broke up. A few floats."""
+        from physics.structure import load_fractions
+        mon = sim.monitor("structure")
+        lf = load_fractions(sim.dyn, sim.t, sim.y, mon.nose_length if mon else 0.0, mon.nose_max if mon else 0.0)
+        out = {"fins": lf["fins"], "nose_bending": lf["nose_bending"], "alpha_deg": lf["alpha_deg"],
+               "q_kpa": lf["q_pa"] / 1e3, "nose_thermal": None, "wall_K": None, "limit_K": None,
+               "g_axial": None, "max_g": None, "breakup": mon.breakup if mon else None}
+        lim = self._nose_limit()
+        heat = float((f.get("atm") or {}).get("heat_kw_m2") or 0.0) * 1e3
+        if lim:
+            atm = f.get("atm") or {}
+            wall = self._nose_wall(sim.t, heat, float(atm.get("T") or 0.0), float(f.get("speed") or 0.0), lim[2])
+            out.update(nose_thermal=wall / lim[1], wall_K=wall, limit_K=lim[1])
+        weight = float(sim.y[13]) * 9.80665
+        if weight > 0:
+            _, d = sim.dyn.evaluate(sim.t, sim.y)
+            out["g_axial"] = float(d["force_B"][0]) / weight
+        pr = sim.dyn.vehicle.propulsion
+        mg = getattr(pr, "max_g", None) if pr is not None else None      # design limit load (throttle target)
+        if mg is not None and math.isfinite(mg) and mg > 0:
+            out["max_g"] = float(mg)
+        return out
+
+
+CP_AIR = 1005.0               # J/(kg K): recovery temperature T + V²/2cₚ caps the nose wall
+SPECIFIC_HEAT = {"al2219": 864, "al2195": 900, "ti64": 526, "ss304l": 500, "cfrp": 900, "gfrp": 1000,
+                 "inconel718": 435}   # J/(kg K), room-temperature handbook values: nose skin heat capacity
 
 
 # shortcut: ui.server.Handler.do_POST builds `Run` by module name; swapping it keeps that

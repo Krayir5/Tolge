@@ -1,17 +1,10 @@
-// Launch sites, target-orbit presets and the default mission.
-// Coordinates are rounded public values. azimuthRange [deg from north] is the approximate range-safety
-// corridor where it is well known; null means "not checked".
+// The single launch site (`main_base`, scene/mainBase.js), target-orbit presets and the default mission.
+// One compact map only: no other sites, no site list, no picking a place on the globe. The base sits
+// on a coastal latitude (28.6° N) so the usual orbits are reachable; azimuthRange [deg from north]
+// is its range-safety corridor.
 
-export const sites = [
-  { id: 'ksc', name: 'Kennedy LC-39A', country: 'ABD', lat: 28.608, lon: -80.604, elevationM: 3, azimuthRange: [35, 120] },
-  { id: 'vsfb', name: 'Vandenberg SLC-4E', country: 'ABD', lat: 34.632, lon: -120.611, elevationM: 30, azimuthRange: [140, 210] },
-  { id: 'kourou', name: 'Kourou ELA', country: 'Fransız Guyanası', lat: 5.239, lon: -52.768, elevationM: 10, azimuthRange: null },
-  { id: 'baikonur', name: 'Baykonur', country: 'Kazakistan', lat: 45.92, lon: 63.342, elevationM: 90, azimuthRange: null },
-  { id: 'tanegashima', name: 'Tanegashima', country: 'Japonya', lat: 30.40, lon: 130.97, elevationM: 20, azimuthRange: null },
-  { id: 'sriharikota', name: 'Sriharikota', country: 'Hindistan', lat: 13.72, lon: 80.23, elevationM: 5, azimuthRange: null },
-  { id: 'mahia', name: 'Mahia LC-1', country: 'Yeni Zelanda', lat: -39.26, lon: 177.86, elevationM: 30, azimuthRange: null },
-  { id: 'sinop', name: 'Sinop (deneme alanı, yaklaşık)', country: 'Türkiye', lat: 42.0, lon: 35.1, elevationM: 30, azimuthRange: null },
-];
+export const MAIN_BASE = { id: 'main_base', name: 'Ana üs', country: '', lat: 28.608, lon: -80.604, elevationM: 3, azimuthRange: [35, 120] };
+export const sites = [MAIN_BASE];
 
 // perigee/apogee altitudes [km], inclination [deg]
 export const orbitPresets = {
@@ -23,10 +16,9 @@ export const orbitPresets = {
 };
 
 export const defaultMission = {
-  siteId: 'ksc',
-  customSite: { name: 'Özel konum', lat: 40.0, lon: 30.0, elevationM: 100, azimuthRange: null },
+  siteId: 'main_base',
   orbitPreset: 'leo',
-  orbit: { perigeeKm: 400, apogeeKm: 400, inclinationDeg: 28.7 }, // LEO raised to Kennedy's latitude
+  orbit: { perigeeKm: 400, apogeeKm: 400, inclinationDeg: 28.7 }, // LEO raised to the base's latitude
   environment: {
     temperatureC: 22, // ground air temperature
     windSpeed: 5, // m/s, mean ground wind
@@ -51,6 +43,7 @@ export function applyOrbitPreset(mission, key) {
   return mission;
 }
 
-export function siteOf(mission) {
-  return mission.siteId === 'custom' ? { id: 'custom', ...mission.customSite } : sites.find((s) => s.id === mission.siteId) || sites[0];
+// Always the main base (a saved mission from an older version may still name another site).
+export function siteOf() {
+  return MAIN_BASE;
 }

@@ -95,6 +95,7 @@ visuals/
 │   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş, yerde duruş), starfield.js (yıldız katmanları, toz),
 │   │                           placements.js (yerleştirilen araç/rüzgâr verisi, alan tanımları, windAt),
 │   │                           flightFx.js (fizik uçuşu efektleri: iz, oklar, alev, paraşüt, çarpma, kopma),
+│   │                           birdStrike.js (oyuncunun kuşu: gelir, çarpar, savrulup düşer),
 │   │                           climate.js (fırlatma yerinin iklimi → motorun hava biçimi),
 │   │                           atmosphereLayers.js (atmosfer katmanları, US76 standart hava),
 │   │                           damage.js (uçuş sonu hasar tahmini: parça parça hasar, yangın)
@@ -104,7 +105,7 @@ visuals/
 │   ├── bridge/flightLink.js    fizik motoru bağlantısı (server.py API'si, SSE akışı)
 │   ├── design/                 araç tasarımı (DOM'suz, test edilebilir)
 │   │   ├── materials.js        malzeme ve yakıt kütüphanesi (yoğunluk, akma, fiyat, renk)
-│   │   ├── presets.js          hazır tasarımlar (iki kademeli roket, sonda roketi)
+│   │   ├── presets.js          hazır tasarımlar (yörünge uydu fırlatıcısı, iki kademeli roket, sonda roketi)
 │   │   ├── analysis.js         boyut / ham madde / kütle / kademe analizi, fizik dışa aktarımı
 │   │   └── rocketMesh.js       tasarımdan 3B model (dönel yüzeyler, lüle, kanatçıklar) ve enkaz modeli
 │   ├── mission/                görev ön analizi (DOM'suz, test edilebilir)
@@ -112,14 +113,52 @@ visuals/
 │   │   └── environment.js      ISA atmosfer, WGS-84 yerçekimi, yörünge, fırlatma yönü, uygunluk denetimi
 │   ├── ui/startScreen.js       başlangıç ekranı: üs, ortam, yörünge, araç, uçuşa hazırlık
 │   ├── ui/hud.js               üst araç çubuğu, alt zaman çubuğu, katmanlar menüsü, etiketler
-│   ├── ui/designPanel.js       tasarım paneli: bileşen düzenleme, analiz, JSON dışa/içe aktarma
+│   ├── ui/designReport.js      Üretim'in analiz raporu ve ⛔/⚠ tasarım hatası işareti (açılır bulgu kutusu)
 │   ├── ui/workshop.js          "Üretim" atölyesi: Tinkercad gibi tutamaçlarla parça boyutlandırma
 │   ├── ui/placePanel.js        "Yerleştir" paneli: ekle, listele, seçileni düzenle
+│   ├── ui/flightLog.js         uçuş günlüğü: tek satırlık kayıtlar, tekrar birleştirme, 200 satır sınırı, ALL/WARN/CRIT
 │   ├── ui/flightPanel.js       "Fizik uçuşu" paneli: fırlatma, göstergeler, pusula, olay ekleme, günlük
 │   └── fallback2d.js           WebGL yoksa 2B canvas görünümü
 ├── server.py                   görsel + fizik motoru sunucusu (ui/server.py API'si + duruş eksenleri)
 └── tests/                      visuals.test.mjs (node:test), test_server.py (pytest: eksen dönüşümü)
 ```
+
+## Uçuş sonu: yörünge kilidi
+
+Uçuş bir son duruma girince (`landed`, `impact`, `structural_breakup`, `mission_complete`,
+`aborted`; `src/scene/trajectory.js` `terminalOf`) çizilen yörünge son geçerli durumda kilitlenir
+(`freezePaths`): yeni iz noktası eklenmez, enkazdan ya da durdurulmuş koşudan tahmin yapılmaz,
+düşüş/tepe işaretleri kalkar. Kapalı bir yörünge (görev tamam) uzayda sabit kalır ve Dünya döndükçe
+doğru yerde çizilir (`frozenFuture`). Yeniden hesap yalnızca yeni fırlatmada ya da parametre
+değişince (`resetFlight`) yapılır.
+
+## Kuş çarpması (oyuncu olayı)
+
+Kendiliğinden kuş çarpması yoktur; yalnızca oyuncu başlatır. Fizik uçuşu panelinde **Kuş →**
+bölgeyi seçer (burun, gövde, kanatçık, motor bölmesi), **Kuş çarpması** düğmesine basar. Açık renkli,
+birkaç üçgenlik bir kuş ekranın yanından o bölgeye uçar (`src/scene/birdStrike.js`; canlandırma
+saatiyle: duraklatınca durur, 1×/2×/3× ile hızlanır). Değdiği an fizik motoruna gider
+(`physics/birds.py`): çarpma itkisi, bağlantı kırılma denetimi, enerji ½ m v², önem (bağlantı kırıldıysa
+ya da 25 kJ üstüyse CRIT, değilse WARN) ve teşhis satırı. Kuş gövdeden savrulup düşer. Hasar paneli
+vurulan bileşeni boyar, uçuş günlüğü `WARN`/`CRIT` satırı yazar
+(`Kuş çarpması: burun · 7,8 kJ (1,8 kg, 93 m/s bağıl, 365 m) · teşhis: yapı dayandı`).
+
+## Uçuş günlüğü (`src/ui/flightLog.js`)
+
+Fizik olayları tek satıra yazılır: `T+  85.2s  WARN  2×·troposfer·Ay  mesaj · bileşen  ×3`
+(benzetim zamanı, düzey INFO/WARN/CRIT, hız·katman ya da evre·etki küresi, kısa mesaj). Yalnızca
+sayıları farklı aynı mesaj 5 s (benzetim zamanı) içinde tekrar gelirse yeni satır açılmaz, eski
+satır `×N` olur; 1×/2×/3× alt adımlarında günlük şişmez. Uçuş son duruma girince tek bir
+`■ SON: …` özet satırı yazılır ve günlük kapanır. En fazla 200 satır tutulur (halka tampon), 60'ı
+çizilir; ALL / WARN / CRIT düğmeleri süzer. Kutu yalnızca günlük değişince yeniden çizilir.
+
+## Etki küreleri (patched conics)
+
+Fizik tarafı (`physics/soi.py`) baskın kütle çekimini etki küresiyle seçer:
+r_SOI ≈ a (m/M)^(2/5) (Dünya ≈ 925.000 km, Ay ≈ 66.000 km, Mars ≈ 577.000 km). Bir küre sınırı
+geçilince `{"kind": "soi", "from", "to"}` olayı gelir; sahne olay günlüğüne yazar ve Dünya merkezli
+konik tahmini çizmeyi bırakır (`soiBodyOf`), uçulan iz kalır. 250.000 km altında hesap eskisinin
+aynısıdır (iki cisim + J2), düşük donanımda ek maliyet yoktur.
 
 ## Uzayın içinde: kamera ve derinlik
 
@@ -332,12 +371,14 @@ atmosphere: { scattering: { …, groundExposure: 3.5 } }, // yerden bakınca gö
 
 ### Yerleştirme (`B` / "Yerleştir"): araçlar ve rüzgâr
 
-Dünya'nın istediğin yerine araç ve ortam bileşeni (şimdilik rüzgâr) koyar, ayarlarını elle verir.
+Aracı ana üssün rampasına koyar (araçlar başka yere konmaz, bkz. "Ana üs"); ortam bileşenlerini
+(şimdilik rüzgâr) Dünya'nın istediğin yerine koyar, ayarlarını elle verir.
 
 1. `B` ya da alt çubuktaki "Yerleştir": sol altta panel açılır.
 2. "Ekle" listesinden türü seç: "Araç · mevcut tasarım", bir hazır araç ya da "Rüzgâr".
-3. "Yere koy", sonra herhangi bir görünümde Dünya'ya tıkla (yörüngeden de olur). İmleç artı olur.
-   Araç denize konmaz; rüzgâr denize de konur. Boşluğa tıklamak bir şey koymaz.
+3. Araç için **Rampaya koy**: araç hemen ana üsteki rampaya geçer (rampada bir araç durur).
+   Rüzgâr için "Yere koy", sonra herhangi bir görünümde Dünya'ya tıkla (yörüngeden de olur; denize
+   de konur). İmleç artı olur. Boşluğa tıklamak bir şey koymaz.
    **Rüzgâr fareyle çizilir**: rüzgârın olacağı yere bas, estiği yöne sürükle, bırak. Ok ve
    "12 m/s · B'den (270°)" yazısı imleci izler, sahnedeki rüzgâr çizgileri anında döner.
    Çekişin boyu hızdır (8 piksel = 1 m/s, en çok 60 m/s). Sürüklemeden tıklamak varsayılanı koyar
@@ -349,7 +390,8 @@ Seçili nesne:
 
 - **Seç**: listeden ya da sahnede nesnenin üstüne tıkla (araçlarda gövdenin herhangi bir yeri).
   Seçili olanın çevresinde sarı bir halka görünür.
-- **Taşı**: nesneyi fareyle sürükle (kamera dönmez), ya da "Taşı" ve sonra yeni yere tıkla.
+- **Taşı** (yalnızca rüzgâr gibi bileşenler; araçlar rampada kalır): nesneyi fareyle sürükle
+  (kamera dönmez), ya da "Taşı" ve sonra yeni yere tıkla.
 - **Kameraya al**: yörünge kamerası nesneyi izler. **Sil**: kaldırır. Tasarlanan araç silinince yörüngeye döner.
 - Her alan kaydırıcı + sayı kutusudur; değer anında sahneye yansır.
 
@@ -389,10 +431,10 @@ toplanır. `getPlacements()` listenin kendisini verir. Görsel taraf bu rüzgâr
 
 ### Arayüz
 
-- **Üst çubuk**: Görünüm seçici (`1`–`0` tuşları da çalışır), **Görev** (`M`), **Tasarım** (`T`),
+- **Üst çubuk**: Görünüm seçici (`1`–`0` tuşları da çalışır), **Görev** (`M`), **Üretim** (`U`),
   **Yerleştir** (`B`), **Serbest uçuş** (`C`).
 - **Alt çubuk**: oynat/duraklat (boşluk), zaman hızı, **Katmanlar** menüsü (Etiketler `L`, Yörüngeler `O`).
-- Sol üstte seçili cismin kısa bilgisi. Tasarım paneli kapalı başlar; açılınca sağda durur.
+- Sol üstte seçili cismin kısa bilgisi. Ayrı bir tasarım paneli yoktur: araç yalnızca **Üretim** atölyesinde kurulur.
 - Yerdeki bir araç seçilince sağda **Fizik uçuşu** paneli açılır (`×` ile gizlenir). 900 px'ten
   dar ekranlarda paneller alttadır.
 
@@ -405,19 +447,114 @@ toplanır. `getPlacements()` listenin kendisini verir. Görsel taraf bu rüzgâr
   rüzgâr çizgileri, efektler) durur; telemetri "❚❚ Duraklatıldı · … t = X s'de bekliyor" yazar.
   1×/2×/3× hepsini gerçek zamanın tam o katında yürütür; bir hız seçmek duraklatmayı da kaldırır.
   `⏩` eski hızlı oynatmadır (uçuş ~90 saniyede biter).
-- **Uçuş yokken:** ❚❚ sahne saatini durdurur; seçilen hız bir sonraki fırlatmada kullanılır.
-  Kaydırıcı sahnenin gün hızını ayarlamaya devam eder.
+- **Uçuş yokken:** aynı düğmeler sahne saatini yönetir (`scene/trajectory.js` → `sceneDayRate`):
+  ❚❚ durdurur (0×); 1×/2×/3× Dünya'nın dönüşünü, Güneş'i ve görsel hareketi gerçek zamanın o katında
+  yürütür; `⏩` kaydırıcının gün hızıdır (kaydırıcıyı oynatmak `⏩`'ı seçer; 1×/2×/3×'te kaydırıcı
+  soluk görünür ve yazı "2× gerçek zaman" olur). Seçilen hız bir sonraki fırlatmada da kullanılır.
+- **Uçuş bitince:** sahne son fizik anında bekler (düğme ▶ gösterir, araç son konumunda kalır);
+  ▶ ya da bir hız, zamanı o andan itibaren sahne saatine devreder.
 
 Görsel hareket kendi saatiyle (`state.fxS`) ilerler: duraklatınca durur, uçuşta en çok 3× hızlanır
 (hızlı oynatmada alev titremesi doğal kalır).
 
-**Gece ve tutulmada görünürlük.** Ekran hiçbir zaman zifiri karanlık olmaz. Gezegenlerin gece
-yüzü, gece zemini ve bulutlar loş, ay ışığı gibi bir taban ışık alır (`nightFloor`). Araç Dünya'nın
+**Gece ve tutulmada görünürlük.** Ekran hiçbir zaman zifiri karanlık olmaz. Güneşin ulaşmadığı
+her yüzey (gezegenin gece yüzü, bütün zemin, dağ sırtları; bulutlar %60) aynı taban ışığı alır
+(`nightFloor`, `render/nightLight.js`): yalnızca gece tarafında, gündüz görünüş değişmez. Sabit
+yönlü loş bir "ay ışığı" (`moonlight`) yamaçları gölgeler, böylece sırtlar ve tepeler gece de
+seçilir; uzaktaki pus siyaha değil koyu maviye döner (`nightFog`). Önceden yalnızca rampa
+görünüyordu: zemin rengi koyu olduğu için eski taban ışığı (0,11) zemini ~%3 parlaklıkta bırakıyordu. Araç Dünya'nın
 gölgesine girince (`sunlit`, silindirik gölge, yumuşak kenar) daha güçlü bir dolgu ışığı ve parlak
 mavi bir kenar çizgisi alır (`vehicleNight`, gölgelendiricide `uRim`). Gündüz kenar çizgisi hafif
 kalır. Uçuş izleri, işaretler ve başvuru çizgileri ışıktan bağımsızdır: koyu haleli parlak
 şeritler, gece de okunur. Bu yalnızca görseldir: fizikteki güneş paneli gücü ve güneşten ısınma
 gerçek tutulmayı görmeye devam eder.
+
+**Ana üs (`main_base`): tek fırlatma yeri.** Roketler artık elle yerleştirilmez: her araç ana üssün
+ana rampasında durur ve oradan fırlar. Üssün yeri Görev ekranındaki fırlatma yeridir (ör. Kennedy
+LC-39A); yeri değiştirmek için oradan başka bir fırlatma yeri seçilir. "Yerleştir" panelinde araç
+seçip **Rampaya koy** denince (yere tıklamadan) araç rampaya geçer; rampada bir araç durur, yönü ve
+eğimi ayarlanabilir, taşınamaz, sürüklenemez. Tasarlanan araç rampadan silinemez. Rüzgâr gibi
+bileşenler yine "Yere koy" ile istenen yere konur. Dünya'ya tıklayınca açılan kartta "Buradan
+fırlat" yerine **Ana üsse git** vardır.
+
+Üs, gerçek büyük fırlatma üslerinin düzenine benzeyen az köşeli bir yerleşkedir
+(`src/scene/mainBase.js`, toplam ~10 bin köşe, bir kez kurulur):
+- **Ana rampa:** 140 m'lik beton sekizgen zemin, kuzeye uzanan alev kanalı, üç yıldırım direği
+  (110 m), ses bastırma için su kulesi, oksitleyici ve yakıt küreleri ile rampaya giden boruları,
+  rampa servis binası; rampa kulesi ve göbek kolu araca göre boyutlanır (`design/padMesh.js`).
+- **Montaj bölgesi:** rampadan ~2 km uzaktaki 160 m yüksekliğinde araç montaj binası (yüksek kapıları
+  rampaya bakar), iki şeritli çakıl yürüyüş yolu (crawlerway), fırlatma kontrol merkezi, hangarlar,
+  ofis ve otopark.
+- **Çevredeki küçük noktalar:** boştaki Rampa B (küçük kule ve direkle), boyalı halkalı ve artılı iniş
+  alanı, iki sonda roketi rampası (ray), 2,4 km'lik pist (orta çizgi ve eşik çizgileri), apron ve
+  hangarı; aralarında asfalt yollar.
+- **Zemin:** üs 3,2 km yarıçapında düzleştirilir, 2 km içinde doğal araziye karışır. Yüksekliği, üssün
+  çevresindeki doğal arazinin ortanca yüksekliğidir (kazı ve dolgu dengeli); yer denizse üs alçak bir
+  adaya dönüşür (en az 3 m). Zemin gezegenin eğriliğini izlediği için yollar ve pist 150 m'lik
+  parçalar hâlinde döşenir, havada kalmaz.
+- **Dağ sıraları** (`src/terrain/ridges.js`): üssün çevresinde iki halka üzerinde ayrı dağ sıraları
+  (~22 km ve ~38 km uzakta, 0,5–3,5 km yükseklikte; her halkanın ~%45'i dağ, arası vadi). Üsse
+  sabittir: fırlatmada roket yükselirken yerinde kalır, kaybolmaz; zemin çizildiği sürece (400 km'ye
+  kadar) görünür. Denizde ve rampanın 9 km yakınında düzleşir, 2,6 km üstü karlıdır.
+- **Yeşil çevre:** üssün 9 km çevresi (dış %40'ında yumuşakça azalarak) çimen yeşili ve nemlidir, iklim
+  ne olursa olsun (çöldeki bir üs de yeşil bir vahada durur; karlı yüksekler ve deniz olduğu gibi
+  kalır). Gürültüyle değişen tarla ve korular dönüşümlüdür (`earthTerrain.js` → `greenUp`). Gece en
+  düşük aydınlık tabanı aynen geçerlidir.
+- **İşaretler:** ana rampanın çevresinde sarı güvenlik halkası (alev kanalı üstünde açık), rampa
+  numarası, yürüyüş yolunun girişinde sarı kenar çizgileri; iniş alanında halka ve artı, pistte orta
+  ve eşik çizgileri, otoparkta park çizgileri.
+- **Zemine oturma:** tek bir yükseklik dayanağı vardır: düzleştirilmiş zemin → beton zeminin üstü
+  (`PAD_DECK_M`, 0,45 m) → rampanın üstü (`padRiseM`) → roketin tabanı. Rampa hiçbir roket boyunda
+  betona gömülmez; düz katmanlar (yol 0,25 m, beton 0,45 m, boya 0,6 m) en az 0,15 m aralıklıdır,
+  böylece birbirleriyle ve zeminle titreşmez (z-fighting yok). Rampa da üsle aynı zemin
+  yüksekliğini kullanır.
+- **Ağaçlar** (`src/terrain/scatter.js`): üssün ~5 km çevresinde basit ağaç ve kayalar (en çok 4000;
+  düşük kalitede 3,2 km içinde 1200). Üssün açık arazisinde de büyürler; her bina, rampa ve yol için
+  açıklık bırakılır. 30 km yükseğe kadar çizilir.
+Kamera ana üssün 300 km yakınındayken çevresi çizilir, başka hiçbir noktada süs nesnesi yoktur.
+Yalnızca görseldir: fizik (`physics/ground.py`) bunları bilmez. Kapatmak için `ridges: false`,
+`mainBase.trees: false`. Köşedeki mini harita yoktur.
+
+**Araç hasar şeması (sağ alt köşe).** Uçuş sırasında araç, kendi parçalarından (burun konisi,
+gövde / kademe, tanklar, motorlar, kanatçıklar, yük / kabin) dik bir şema olarak çizilir ve her parça
+fizik motorunun canlı yüküyle boyanır: yük, parçayı kıracak değerin oranı (1 = kırılma).
+`visuals/server.py` her kareye `stress` ekler:
+- kanatçıklar: aerodinamik normal yük / bağlantı dayanımı, kanatçık başına
+  (`physics/structure.py` `load_fractions`, kanatçığı koparan modelin aynısı);
+- burun: kök eğilme momenti / taşıma sınırı (burnu kıran modelin aynısı) ve burun cidar sıcaklığı /
+  malzemenin servis sıcaklığı (`diagnostics/design_check.py` sınırları). Cidar sıcaklığı ince cidar ısı
+  dengesiyle kareden kareye hesaplanır: durma noktası ısı akısı havanın toparlanma sıcaklığına
+  (T + V²/2cₚ) doğru ısıtır, ışınım soğutur, ısıl kütle ρ·t·c'dir; toparlanma sıcaklığını geçemez;
+- gövde, tank, motor, yük: eksenel yük (g) / tasarımın `max_g` sınırı × 1,5 (kırılma katsayısı);
+- yolcular: G / dayanım, yaralanma, ölümcül yük;
+- `breakup` (yapısal parçalanma): bütün parçalar koptu sayılır, burun neden olarak gösterilir.
+Olaylar da işlenir: kuş / enkaz çarpması, kopan kanatçık, yakıt sızıntısı; kademe ve kaplama ayrılması
+hasar değildir, parça soluk gri "ayrıldı" görünür. İnişte `assessDamage` sonucu, uçuştan sonra da
+teşhis bulguları (`flight_findings`) adını taşıdığı parçaya kök neden olarak eklenir.
+Renkler: yeşil (sağlam, < %50) → sarı → turuncu (sınıra yaklaşıyor) → parlak kırmızı (≥ %100, yanıp
+söner) → koyu kırmızı kesik çizgi (koptu / kırıldı). Gösterilen değer şimdiye kadarki tepe değerdir
+(hasar kalır).
+
+İnceleme imleçle boğuşmaz:
+- Ayrıntı şemanın yanındaki **sabit bir yan panelde** görünür (boyutu ve yeri değişmez): imleci
+  yazıya götürmek onu gizlemez, kaydırmaz.
+- **Üstüne gelmek** parçayı hemen gösterir. Şemadan çıkarken yolda üstünden hızla geçilen parçalar
+  sayılmaz: panelde imlecin en son durduğu parça (≥ 150 ms) kalır.
+- **Tıklamak** parçayı panelde sabitler (📌); başka bir parçaya tıklayana, aynı parçaya yeniden
+  tıklayana, 📌 ×'e ya da Esc'e basana kadar kalır. Sabitliyken başka parçanın üstüne gelmek
+  "önizleme" gösterir, çıkınca sabit parçaya döner.
+- **Küçük parçalar kolay seçilir:** parça, imlecin geometrik yakınlığıyla bulunur; her parçanın
+  çevresinde ~12 piksellik bağışlayıcı bir hedef vardır ve bu alanda kanatçık gibi küçük parçalar
+  önceliklidir. Ayrıca bütün parçalar şemanın altındaki listede düğme olarak durur (üstüne gelmek
+  önizler, tıklamak sabitler).
+Panel yer kaplamasın diye **küçültülebilir**: **H** tuşu ya da başlıktaki ▸/▾ düğmesi onu sağ alttaki
+küçük bir hapa çevirir (seçim tarayıcıda hatırlanır; ilk açılışta küçük başlar). Hap yine bilgi
+verir: sağlamlık yüzdesi ve en kötü parçanın rengindeki nokta (kritik ya da kopmuş bir parça varsa
+yanıp söner). Hapın üstüne gelince panel geçici olarak açılır ("göz atma"); imleç üstündeyken açık
+kalır, çıktıktan 300 ms sonra kapanır, böylece içeri girip çıkarken titremez.
+Hafiftir: SVG araç başına bir kez kurulur; saniyede en çok 10 kez yalnızca renkler, sayılar ve
+değiştiyse panel yazısı güncellenir, imlecin altındaki hiçbir öğe yeniden oluşturulmaz.
+`src/scene/componentStress.js` (saf fonksiyonlar), `src/ui/stressHud.js`.
 
 **Tek saat.** Uçuş sırasında sahnenin günü fiziğin zamanından gelir:
 `tDays = fırlatma anındaki gün + t_sim / 86400` (`flightDays`). Her kare, aracın konumunu ve
@@ -466,15 +603,19 @@ Sayfa `server.py` ile açıldıysa, yerdeki bir aracı seçmek (`B` → listeden
 
 Katmanlar → "Yörüngeler ve uçuş izleri" (`O`) ile açılıp kapanır. Hepsi ekrana dönük ince
 şeritlerdir (WebGL çizgileri 1 piksel): altında 2 px koyu bir hale var, parlak Dünya'da da
-okunur.
+okunur. Her çizgi tek parça, düz ve kesintisizdir (`render/ribbon.js`): komşu parçalar köşe
+noktalarını paylaşır, kıvrımlarda boşluk ya da üst üste binen saydamlık yoktur; kesik çizgi deseni
+kullanılmaz, böylece çizgi uzarken ya da zaman hızı değişirken desen kayıp titreşmez. Uzun yollar en
+çok 1200 noktaya inceltilir; inceltme yolun başına bağlıdır, uzayan yolun eski noktaları yerinde
+kalır.
 
 | Çizgi | Renk | Ne |
 |---|---|---|
 | Geçmiş iz | camgöbeği, 3 px | aracın şimdiye dek izlediği yol |
-| Tahmin | sarı | motor kapalı kalırsa izleyeceği yol: yerberi ~100 km'nin üstündeyse kapalı yörünge elipsi, değilse dönen Dünya üzerinde düşüş noktasına kadar yay (kesikli) |
-| Yer izi | yeşil | altından geçtiği yer (düz) ve geçeceği yer (kesikli) |
+| Tahmin | sarı | motor kapalı kalırsa izleyeceği yol: yerberi ~100 km'nin üstündeyse kapalı yörünge elipsi, değilse dönen Dünya üzerinde düşüş noktasına kadar yay (daha soluk) |
+| Yer izi | yeşil | altından geçtiği yer ve geçeceği yer (daha soluk) |
 | Ayrılan parçalar | turuncu | atılan kademe ve burun kaplaması yarıları, her biri kendi iziyle |
-| Yükseklik çizgisi | beyaz, kesikli | araçtan dosdoğru altındaki zemine |
+| Yükseklik çizgisi | beyaz, ince | araçtan dosdoğru altındaki zemine |
 | İşaretler | elmas + etiket | Ap / Pe (yörünge), Tepe (alt yörünge), Düşüş ~t+… s |
 
 **Yörünge baştan hesaplanır, her karede değil.** Sunucu uçuştan önce nominal uçuşu zaten koşar;
@@ -589,13 +730,12 @@ hava biçimi (`mergen.weather/1`) çıkar. Kaba kurallar, tahmin değil:
 Örnek: Sahra 24 °C, kuru, hamleli; Amazon 26 °C, sağanak; Vostok −61 °C; Atacama 2,4 km'de
 hava yoğunluğu %75. Testler motorun sınırları içinde kaldığını denetler.
 
-## Dünya'ya tıkla, buradan fırlat
+## Dünya'ya tıkla: yer kartı
 
 Yerleştir paneli kapalıyken Dünya'nın herhangi bir yerine tıkla (uzaydan da olur): küçük bir kart
 açılır. Kartta yer şekli ya da kıta, enlem/boylam, yükseklik ve iklimin ilk satırları yazar.
-**Buradan fırlat** tasarlanan aracı oraya koyar, kamerayı yanına indirir ve "Fizik uçuşu"
-panelindeki araç cinsiyle, konuma göre havayla hemen uçurur. Denizde ya da tasarım hatalıyken
-düğme kapalıdır. Fizik motoru için sayfa `visuals/server.py` ile açılmalıdır.
+Roketler yalnızca ana üsten fırladığı için kartta fırlatma düğmesi yoktur; **Ana üsse git** kamerayı
+rampadaki araca götürür. Üssün yeri Görev ekranındaki fırlatma yeridir.
 
 ## Atmosfer katmanları
 
@@ -669,7 +809,10 @@ analizde kullanılır.
 
 ## Araç tasarımı
 
-Sağdaki **Araç tasarımı** paneli (üst çubukta **Tasarım** ya da `T`; kapalı başlar), bir roketi bileşen bileşen tanımlar.
+Araç tek bir yerde, **Üretim** atölyesinde (üst çubukta **Üretim** ya da `U`) bileşen bileşen kurulur:
+parça ekleme/yerleştirme/boyutlandırma, analiz raporu, fırlatma öncesi ⛔/⚠ hata işareti ve açılır
+bulgu kutusu (`src/ui/designReport.js`) ve **Fırlat 🚀** ile ana üsse devir hep buradadır. Kritik hata
+varken fırlatma düğmesi kilitlidir. Ayrı "Tasarım" sekmesi kaldırıldı.
 Bileşenler burundan kuyruğa sıralanır. Kademe 1 en alttaki, ilk yanan kademedir. Her
 değişiklikte analiz yeniden hesaplanır ve 3B model yeniden kurulur. Tasarım tarayıcıda
 `localStorage` (`mergen.design.v1`) altında saklanır.
@@ -744,6 +887,20 @@ açar; tasarımın bir kopyası üzerinde çalışılır, **Bitti** sahneye akta
 - **Ölçüler (mm)**: seçili parçanın boyutları kutunun yanında ölçü çizgileriyle yazar (gövdede boy ve
   çap, kanatçıkta kök, açıklık, uç, kalınlık). Sayıya tıklayıp yeni değeri yaz, Enter.
 - **Izgara adımı** (sağ alt): Kapalı, 1 mm … 50 cm. Sürüklenen boyutlar bu adıma oturur.
+- **Hazır roketler** (sağ üst): her hazır tasarım için bir düğme (ad, kademe sayısı, boy, yük). Tek
+  tıkla yüklenir, `Ctrl+Z` geri alır. Jüri gösterimi için **Orbital Satellite Launcher (LEO Demo)**
+  (`orbital_satellite_launcher`): yükle, **Fırlat 🚀**. Ana üsten kalkar, Max-Q'yu geçer, 1. kademe
+  ~87 km'de ayrılır, kaporta 110 km'de atılır, 70 kN vakum üst kademesi 400 km LEO hedefinde ~397 ×
+  408 km yörüngeye girer ve 300 kg uydu bırakılır. Kanatçıklar basınç merkezini kalkışta ağırlık
+  merkezinin 1 çaptan fazla arkasına koyar (pasif kararlı, ön kontrolde hiç bulgu yok). Aynı belge
+  `visuals/src/design/orbital_satellite_launcher.json` içinde de durur; Python uçuş testi
+  (`tests/test_orbital_launcher_preset.py`) onu uçurur, `visuals.test.mjs` ikisinin aynı kaldığını denetler.
+  **Space Station Module Launcher (LEO Demo)** (`space_station_launcher`) ağır sürümdür: 43,1 m,
+  187 t, 2 kademe LOX/RP-1. 2700 kN 1. kademe (kalkışta itki/ağırlık 1,47), büyük kanatçıklar,
+  4,6 m kaporta ve 240 kN / 348 s vakum üst kademesi 2 t'luk uzay istasyonu çekirdek modülünü taşır.
+  1. kademe ~89 km'de ayrılır, kaporta 110 km'de atılır, üst kademe ~398 × 403 km'de kesilir ve
+  modül bırakılır. Ön kontrolde bulgu yoktur. Belgesi `visuals/src/design/space_station_launcher.json`,
+  Python uçuş testi `tests/test_station_launcher_preset.py`.
 - **Şekiller** (sağ): burun konisi, tank, gövde, faydalı yük, motor, kanatçık. Tıklayınca seçilinin
   altına eklenir; araca sürükleyip bırakınca bırakılan yükseklikteki yere girer. Yeni parçanın çapı
   komşusuna uyar. Parçalar burundan kuyruğa bir yığındır (analiz ve fizik dönüşümü bunu ister):
@@ -753,6 +910,50 @@ açar; tasarımın bir kopyası üzerinde çalışılır, **Bitti** sahneye akta
   `Esc` seçimi bırakır, bir daha basınca atölyeyi kapatır.
 - **Alt çubuk**: boy, en büyük çap, kanat açıklığı, kalkış kütlesi, ağırlık merkezi, itki/ağırlık,
   Δv, uyarılar; hata varken "Bitti" kapalıdır ve hata yazılır.
+
+### Yörüngede kalan araçlar (`src/scene/orbiters.js`, `src/ui/orbiterPanel.js`)
+
+Uydu ya da uzay istasyonu modülü bırakıldıktan sonra fizik koşusu birkaç saniye içinde biter
+(canlı koşu 30 s duvar saati bütçesinde kalsın diye). Bırakılan araç ise sahneden kalkmaz:
+
+- **Devir**: koşunun `done` mesajı bırakılan aracı taşır (`visuals/server.py` → `physics/orbiter.py`).
+  İçinde bırakılma anındaki konum ve hız (rampanın Doğu/Kuzey/Yukarı eksenlerinde), cinsi
+  (uydu / istasyon), güç modeli ve fiziğin bir tur boyunca izlediği yörünge bulunur (güneşte geçen
+  pay, tutulma, batarya). Sahnede roketin kendi gövdesi ve yörünge halkası bu araca devredilir.
+- **Uçmaya devam**: araç sahne saatiyle Kepler yörüngesinde ilerler (`trajectory.js propagate`,
+  kare başına ~10 Newton adımı). Halkası uzayda sabit kalır, Dünya altında döner. ❚❚ ve 1×/2×/3×/⏩
+  ona da uyar. Ağ yok: bir eşkenar dörtgen işaret, bir etiket ve bir halka (düşük donanım dostu).
+- **Işık ve güç**: Dünya'nın gölgesi sahnenin Güneşi'nden hesaplanır. Güneşte paneller bataryayı
+  doldurur, tutulmada batarya yükü taşır. Hızlı sarmada fiziğin tur ortalaması kullanılır.
+- **Yörüngede paneli** (sağ üst): her araç için ad, irtifa, ☀/☾ ve batarya yüzdesi. Satıra tıklayınca
+  kamera araca geçer ve bilgi kartında canlı telemetri görünür: irtifa, hız, yerberi × yeröte, tur
+  süresi, ışık ve batarya, bırakılalı geçen süre, tahmini ömür, SOI merkezi. ✕ aracı sahneden kaldırır.
+  Konsol günlüğüne "… yörüngede kalıyor" satırı düşer.
+- **Kalıcılık**: liste `localStorage`'da (`mergen.orbiters`) saklanır; sayfa yenilense de araçlar
+  yörüngede kalır. En çok 8 araç tutulur. Fiziğin tahmini ömrü dolunca araç atmosfere girmiş sayılır
+  ve listeden düşer.
+- Ardışık iki fırlatma (önce uydu, sonra istasyon modülü ya da tersi) iki aracı birlikte yörüngede
+  gösterir; harcanmış kademelerin izleri uçuş bitince kilitlenir.
+
+### İHA / drone (`src/scene/uav.js`, `src/ui/uavPanel.js`, `src/ui/uavBuilder.js`)
+
+- **Tesis:** ana üssün içinde İHA pisti ve hangarı (`mainBase.js` `UAV_PAD`, `UAV_HANGAR`, `BASE_SPOTS`
+  içinde `uav`). Ayrı harita yok.
+- **Üretim → İHA / Drone:** hazır üç İHA (`src/design/uav_presets.js`: dört rotorlu Gözcü, altı rotorlu
+  Taşıyıcı, kanatlı V4) ve alanlar: rotor sayısı, kol, pervane, motor itkisi ve kütlesi, gövde,
+  batarya (Wh, kg), kamera / sensör (kütle, görüş açısı), su geçirmezlik, kanat alanı, en büyük eğim ve
+  hız. Özet (kütle, itki/ağırlık, askıda güç, havada kalma) Python'daki sayılarla aynıdır; çakışan
+  pervane ya da yetersiz itki uyarılır ve uçuş düğmesi kapanır. Tasarım `localStorage`'da kalır.
+- **Uçuş:** "İHA'yı uçur 🚁" ya da üst çubuktaki **İHA 🚁** düğmesi. Sol altta kumanda: telemetri,
+  mod, Kalkış / İniş / Kuş ve iki ekran çubuğu (dokunmatik de olur). Klavye: `W/S` gaz, `A/D` dönüş,
+  oklar ileri / yana, `T` kalkış, `G` iniş, `V` mod, `Shift` tam çubuk. Kamera İHA'yı izler.
+- **Saat:** ❚❚ ve 1× / 2× / 3× İHA'nın fizik saatine gider (⏩ = 3×); sahnenin günü bu saatle ilerler,
+  yörüngedeki uydu ve istasyon da onunla akar.
+- **Hasar kartı:** F1 tarzı kart İHA'yı üstten gösterir (gövde, kollar, her rotor, motorlar, aviyonik +
+  kamera, batarya, kanat); yan panelde neden ve sağlık. Kopan rotor 3B modelde de kaybolur.
+- **Düşük donanım:** model birkaç yüz üçgen, kareler arası poz hızla ileri kestirilir (20 Hz kare,
+  akıcı görüntü), panel en çok 10 kez/sn yenilenir.
+
 
 ## Simülasyona bağlamak (`simBridge`)
 

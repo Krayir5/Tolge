@@ -301,10 +301,12 @@ test('mission assessment: default is go; gusts, low perigee and site corridor gi
   assert.equal(assessMission(gust, siteOf(gust), v).status, 'nogo');
   const low = structuredClone(m); low.orbit.perigeeKm = 120;
   assert.equal(assessMission(low, siteOf(low), v).status, 'nogo');
-  const vsfb = applyOrbitPreset({ ...structuredClone(m), siteId: 'vsfb' }, 'iss'); // NE launch from Vandenberg
-  assert.ok(assessMission(vsfb, siteOf(vsfb), v).checks.some((c) => c.label === 'Fırlatma yönü' && c.status === 'nogo'));
-  const sso = applyOrbitPreset({ ...structuredClone(m), siteId: 'vsfb' }, 'sso');
-  assert.equal(assessMission(sso, siteOf(sso), v).checks.find((c) => c.label === 'Fırlatma yönü').status, 'go');
+  // a site corridor that points south (a Vandenberg-like site, passed in: the scene itself has only the main base)
+  const SOUTH = { id: 'south', name: 'güney koridoru', lat: 34.632, lon: -120.611, elevationM: 30, azimuthRange: [140, 210] };
+  const iss = applyOrbitPreset(structuredClone(m), 'iss'); // NE launch through a southward corridor
+  assert.ok(assessMission(iss, SOUTH, v).checks.some((c) => c.label === 'Fırlatma yönü' && c.status === 'nogo'));
+  const sso = applyOrbitPreset(structuredClone(m), 'sso');
+  assert.equal(assessMission(sso, SOUTH, v).checks.find((c) => c.label === 'Fırlatma yönü').status, 'go');
   for (const s of sites) assert.ok(Math.abs(s.lat) < 90 && Math.abs(s.lon) <= 180, s.id);
 });
 
@@ -815,4 +817,695 @@ test('workshop: picking, drop position, dimensions and snapping', async () => {
   assert.ok(c.wall < c.diameter * 500, 'the wall stays thinner than the radius');
   setDimension(c, 'length', -3);
   assert.ok(c.length > 0);
+});
+
+test('mountain ranges: finite, separate ranges on land, clear of pads, anchored to the launch site', async () => {
+  const { buildRidges, ridgesAreStale, ridgeAnchor, RIDGE_LAYERS, ANCHOR_RANGE_M, RANGE_COVER } = await import('../src/terrain/ridges.js');
+  const R = 6371000, c = [0, 0, 1], S = 96;
+  const land = { sample: () => ({ heightM: 120, water: false }) };
+  const r = buildRidges(land, c, R, { segments: S });
+  const nv = r.positions.length / 3;
+  assert.equal(r.normals.length, nv * 3);
+  assert.equal(r.colors.length, nv * 4);
+  for (const a of [r.positions, r.normals, r.colors, r.crest]) assert.ok(a.every(Number.isFinite), 'no NaN/Inf');
+  assert.ok(r.indices.every((i) => i < nv) && r.indices.length % 3 === 0);
+  assert.ok(nv < 65536 && nv === RIDGE_LAYERS.length * S * 3, 'fits 16-bit indices: a light mesh');
+  assert.ok(r.colors.every((v) => v >= 0 && v <= 1), 'rock to snow colours');
+  const height = (m, k) => Math.hypot(m.positions[k * 3], m.positions[k * 3 + 1], m.positions[k * 3 + 2] + R) - R;
+  RIDGE_LAYERS.forEach((L, li) => {
+    const crests = Array.from({ length: S }, (_, j) => height(r, li * S * 3 + j * 3 + 1));
+    assert.ok(crests.every((h) => h >= 120 - 0.01 && h <= 120 + L.baseM + L.ampM + 1), 'crests between the ground and the top');
+    const up = crests.filter((h) => h > 170).length / S;
+    assert.ok(up > RANGE_COVER - 0.2 && up < RANGE_COVER + 0.25, `separate ranges, not a wall: ${up}`);
+    assert.ok(Math.max(...crests) > 120 + L.baseM * 0.8, 'real mountains in the ranges');
+    for (let j = 0; j < S; j++) {
+      const k = li * S * 3 + j * 3;
+      assert.ok(height(r, k) < 120 && height(r, k + 2) < 120, 'feet below the ground line');
+      const p = [r.positions[(k + 1) * 3], r.positions[(k + 1) * 3 + 1], r.positions[(k + 1) * 3 + 2] + R];
+      assert.ok(Math.abs(Math.acos(p[2] / Math.hypot(...p)) * R - L.distM) < 50, 'at the ring distance');
+      const n = [r.normals[(k + 1) * 3], r.normals[(k + 1) * 3 + 1], r.normals[(k + 1) * 3 + 2]];
+      assert.ok(Math.abs(Math.hypot(...n) - 1) < 1e-5 && n[2] > 0, 'unit normals, facing up');
+    }
+  });
+  // all sea: no ridges at all
+  assert.equal(buildRidges({ sample: () => ({ heightM: 0, water: true }) }, c, R), null);
+  // a pad where the first ring passes: flat ground there, the rest of the ring as without it
+  const th = RIDGE_LAYERS[0].distM / R, padDir = [Math.sin(th), 0, Math.cos(th)];
+  const p = buildRidges(land, c, R, { segments: S, pads: [{ dir: padDir }] });
+  assert.ok(height(p, 1) < 120 + 1, `cleared at the pad: ${height(p, 1)}`);
+  assert.ok(Math.abs(height(p, 48 * 3 + 1) - height(r, 48 * 3 + 1)) < 1e-6, 'unchanged across the ring');
+  // anchored to a pad within range: the same anchor all the way up a launch, no rebuild
+  const pad = { dir: c };
+  for (const downM of [0, 2000, 60000, 250000]) {
+    const below = [Math.sin(downM / R), 0, Math.cos(downM / R)];
+    assert.deepEqual(ridgeAnchor(below, [pad], R), c);
+    assert.equal(ridgesAreStale(r, ridgeAnchor(below, [pad], R), R), false);
+  }
+  const far = [Math.sin((ANCHOR_RANGE_M + 1000) / R), 0, Math.cos((ANCHOR_RANGE_M + 1000) / R)];
+  assert.equal(ridgeAnchor(far, [pad], R), null, 'away from the main base: no props');
+  assert.equal(ridgeAnchor(c, [], R), null, 'no base at all: plain ground');
+  // without a pad: the same ranges from 1 km away, a rebuild only past ~4 km
+  assert.equal(ridgesAreStale(r, [Math.sin(1000 / R), 0, Math.cos(1000 / R)], R), false);
+  assert.equal(ridgesAreStale(r, [Math.sin(5000 / R), 0, Math.cos(5000 / R)], R), true);
+  assert.equal(ridgesAreStale(null, c, R), true);
+});
+
+test('night lighting: one floor keeps ground and ridges readable, day and physics untouched', async () => {
+  const { nightMask, moonDir, fogColor, nightGround } = await import('../src/render/nightLight.js');
+  assert.equal(nightMask(1), 0);
+  assert.equal(nightMask(-1), 1);
+  assert.ok(nightMask(0.1) > 0 && nightMask(0.1) < 1, 'soft terminator');
+  const up = [0, 0, 1], m = moonDir(up, [0, 1, 0]);
+  assert.ok(Math.abs(Math.hypot(...m) - 1) < 1e-12 && m[2] > 0.5 && m[1] > 0.5, 'up and toward the north');
+  assert.ok(moonDir([0, 1, 0], [0, 1, 0]).every(Number.isFinite), 'at the pole too');
+  // a typical ground colour on the night side: clearly above black (was ~0.03 with the old floor)
+  const albedo = [0.3, 0.28, 0.22];
+  const flat = nightGround(albedo, -0.8, up, sceneConfig, m);
+  assert.ok(flat.every((v) => v > 0.06 && Number.isFinite(v)), `night ground ${flat}`);
+  // slopes facing the moonlight are brighter than those facing away: ridges keep their relief
+  const toward = nightGround(albedo, -0.8, m, sceneConfig, m), away = nightGround(albedo, -0.8, [-m[0], -m[1], m[2] * 0.2], sceneConfig, m);
+  assert.ok(toward[0] > away[0] * 1.3, 'contour shading');
+  // in sunlight the night terms vanish: the day look is unchanged
+  const day = nightGround(albedo, 0.9, up, sceneConfig, m);
+  day.forEach((v, i) => assert.ok(Math.abs(v - albedo[i] * sceneConfig.ambient[i]) < 1e-12));
+  // haze: the sky's colour by day, never darker than the night haze
+  fogColor(1, sceneConfig.nightFog).forEach((v, i) => assert.ok(Math.abs(v - [0.48, 0.544, 0.624][i]) < 1e-9, 'day haze unchanged'));
+  fogColor(0, sceneConfig.nightFog).forEach((v, i) => assert.ok(v >= sceneConfig.nightFog[i]));
+  assert.ok(sceneConfig.ridges !== false);
+});
+
+test('damage schematic: live physics loads colour each component, peaks stay, finite everywhere', async () => {
+  const { componentStress, createStressTrack, stressColor, bandOf, G_ULTIMATE } = await import('../src/scene/componentStress.js');
+  const { schematicShapes } = await import('../src/ui/stressHud.js');
+  const d = presets['iki-kademe'], a = analyzeDesign(d);
+  const idx = (type) => d.components.findIndex((c) => c.type === type);
+  const fins = ['fin_1', 'fin_2', 'fin_3', 'fin_4'];
+  const frame = (stress, parts = fins, extra = {}) => ({ parts, stress: { fins: {}, nose_bending: null, nose_thermal: null, max_g: null, ...stress }, ...extra });
+  const track = createStressTrack();
+  const run = (f, more = {}) => componentStress({ design: d, frame: f, events: [], track, allFins: fins, ...more });
+  // calm, healthy
+  let r = run(frame({ fins: { fin_1: 0.1, fin_2: 0.2, fin_3: 0.1, fin_4: 0.1 }, nose_bending: 0.2, nose_thermal: 0.3, g_axial: 2, max_g: 6 }));
+  assert.equal(r.parts.length, d.components.length);
+  for (const p of r.parts) {
+    assert.ok(Number.isFinite(p.level) && Number.isFinite(p.current), 'no NaN/Inf');
+    assert.equal(p.status, 'ok');
+    assert.equal(p.tone, 'ok', `${p.name} healthy`);
+  }
+  assert.ok(Math.abs(r.parts[idx('fins')].level - 0.2) < 1e-12);
+  assert.ok(Math.abs(r.parts[idx('nose')].level - 0.3) < 1e-12 && r.parts[idx('nose')].cause === 'Burun ısınması');
+  assert.ok(Math.abs(r.parts[idx('body') >= 0 ? idx('body') : idx('tank')].level - 2 / (6 * G_ULTIMATE)) < 1e-12);
+  assert.equal(r.integrity, 1);
+  // max-q: the nose bends hard -> orange, then a gust past its limit -> critical, and it stays
+  r = run(frame({ nose_bending: 0.9, alpha_deg: 6, q_kpa: 30 }));
+  assert.equal(r.parts[idx('nose')].tone, 'hot');
+  r = run(frame({ nose_bending: 1.05 }));
+  assert.equal(r.parts[idx('nose')].tone, 'bad');
+  r = run(frame({ nose_bending: 0.1 }));
+  assert.ok(r.parts[idx('nose')].level >= 1.05 && r.parts[idx('nose')].current < 0.2, 'the peak stays, current drops');
+  assert.match(r.parts[idx('nose')].detail, /%105/);
+  // a fin torn off: fins critical with the count; all of them: failed
+  r = run(frame({}, ['fin_1', 'fin_2', 'fin_4']), { events: [{ kind: 'aero_overload', part: 'fin_3', t: 12 }] });
+  assert.ok(r.parts[idx('fins')].level >= 1 && /1\/4/.test(r.parts[idx('fins')].detail) && r.parts[idx('fins')].status === 'ok');
+  r = run(frame({}, []), { events: fins.map((part) => ({ kind: 'aero_overload', part, t: 13 })) });
+  assert.equal(r.parts[idx('fins')].status, 'failed');
+  // fins gone with their jettisoned stage (no event names them): not a failure
+  r = componentStress({ design: d, frame: frame({}, []), allFins: fins, hiddenStages: new Set([1]) });
+  assert.equal(r.parts[idx('fins')].status, 'detached');
+  // staging: the first stage leaves by design, shown detached (not damage)
+  r = run(frame({}), { hiddenStages: new Set([1]) });
+  const s1 = r.parts.filter((p) => p.stage === 1 && p.type !== 'fins');
+  assert.ok(s1.length && s1.every((p) => p.status === 'detached' && p.tone === 'off'));
+  // structural breakup: every part failed, the nose named as the cause; integrity 0
+  r = componentStress({ design: d, frame: frame({ breakup: { kind: 'breakup', t: 30, alt: 9000, cause: 'nose_bending' } }), events: [], allFins: fins });
+  assert.ok(r.brokeUp && r.parts.every((p) => p.status === 'failed') && r.integrity === 0);
+  assert.match(r.parts[idx('nose')].cause, /burun kırıldı/);
+  assert.match(r.parts[idx('nose')].detail, /structural_breakup/);
+  // diagnostics findings land on the component they name, as its root cause
+  const nose = d.components[idx('nose')].name;
+  r = componentStress({ design: d, frame: frame({}), allFins: fins,
+    findings: [{ code: 'thermal_limit', severity: 'warning', title: 'Burun ucu ısıl sınırı aşıldı', message: 'm', components: [nose] }] });
+  assert.equal(r.parts[idx('nose')].findings.length, 1);
+  assert.equal(r.parts[idx('nose')].cause, 'Burun ucu ısıl sınırı aşıldı');
+  // garbage in: still finite
+  r = componentStress({ design: d, frame: frame({ fins: { fin_1: NaN }, nose_bending: Infinity, g_axial: NaN, max_g: 6 }), allFins: fins });
+  assert.ok(r.parts.every((p) => Number.isFinite(p.level) && Number.isFinite(p.current)) && Number.isFinite(r.integrity));
+  r = componentStress({ design: d });
+  assert.ok(r.parts.every((p) => p.level === 0 && p.status === 'ok'));
+  // colours: green -> yellow -> orange -> red; failed dark red, detached grey; all valid bytes
+  const [g0, y0, o0, red] = [0.2, 0.62, 0.82, 1].map((v) => stressColor(v));
+  assert.ok(g0[1] > g0[0] && y0[0] > 200 && y0[1] > 180 && o0[1] < y0[1] && red[0] === 255 && red[1] < 60);
+  for (const c of [g0, y0, o0, red, stressColor(0.5, 'failed'), stressColor(0, 'detached'), stressColor(NaN)]) {
+    assert.ok(c.every((v) => Number.isInteger(v) && v >= 0 && v <= 255));
+  }
+  assert.ok(stressColor(1, 'failed')[0] < 150);
+  assert.deepEqual(bandOf(0.3), ['Sağlam', 'ok']);
+  assert.deepEqual(bandOf(1.2), ['Kritik', 'bad']);
+  // schematic outline: every component, finite, upright (nose highest)
+  const sh = schematicShapes(d, a);
+  assert.equal(sh.length, d.components.length);
+  const pts = sh.flatMap((s) => s.polys.flat());
+  assert.ok(pts.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y)));
+  const top = Math.max(...pts.map(([, y]) => y));
+  assert.ok(sh.find((s) => s.i === idx('nose')).polys[0].some(([, y]) => y === top));
+});
+
+test('damage schematic inspection: small parts easy to hit, hover preview, click locks, no flicker', async () => {
+  const { schematicShapes, pickPart, distToPoly, createInspectState, PICK_PAD_PX, DWELL_MS } = await import('../src/ui/stressHud.js');
+  const d = presets['iki-kademe'], a = analyzeDesign(d);
+  const fi = d.components.findIndex((c) => c.type === 'fins'), ni = d.components.findIndex((c) => c.type === 'nose');
+  // the drawing as the HUD scales it (metres -> px, 200 px tall)
+  const sc = 214 / a.totals.length, sx = 3 * sc;
+  const px = schematicShapes(d, a).map(({ i, polys }) => ({ i, polys: polys.map((p) => p.map(([x, y]) => [60 + x * sx, 222 - y * sc])) }));
+  const fin = px.find((s) => s.i === fi).polys[0];
+  const tipX = Math.max(...fin.map(([x]) => x)), midY = fin.reduce((s, [, y]) => s + y, 0) / fin.length;
+  assert.equal(distToPoly([[0, 0], [10, 0], [10, 10], [0, 10]], 5, 5), 0);
+  assert.ok(Math.abs(distToPoly([[0, 0], [10, 0], [10, 10], [0, 10]], 13, 5) - 3) < 1e-12);
+  // just outside a fin's tip (inside the pad): still the fin
+  assert.equal(pickPart(px, tipX + PICK_PAD_PX - 2, midY), fi);
+  // on the hull right next to the fin root: the small fin wins inside the pad
+  const rootX = Math.min(...fin.map(([x]) => x));
+  assert.equal(pickPart(px, rootX - 3, midY), fi);
+  // the middle of the hull far from any fin, and the nose tip: those parts
+  const noseTop = Math.min(...px.find((s) => s.i === ni).polys[0].map(([, y]) => y));
+  assert.equal(pickPart(px, 60, noseTop + 4), ni);
+  const tank = d.components.findIndex((c) => c.name === '1. kademe tankı');
+  const tk = px.find((s) => s.i === tank).polys[0], tkY = (Math.min(...tk.map(([, y]) => y)) + Math.max(...tk.map(([, y]) => y))) / 2;
+  assert.equal(pickPart(px, 60, tkY), tank);
+  // far away: nothing
+  assert.equal(pickPart(px, 500, 500), null);
+
+  // hover previews at once; crossing parts on the way out does not replace what was looked at
+  const st = createInspectState();
+  assert.equal(st.shown(), null);
+  st.enter(fi, 0);
+  assert.equal(st.shown(), fi, 'hover updates immediately');
+  st.enter(tank, DWELL_MS + 10);                 // rested on the fin, now passing over the hull
+  st.leave(DWELL_MS + 40);                       // left within a blink: transit
+  assert.equal(st.shown(), fi, 'the fin stays in the side panel');
+  // click locks; hovering others previews, leaving returns to the lock
+  st.click(fi);
+  assert.equal(st.locked, fi);
+  st.enter(ni, 1000);
+  assert.equal(st.shown(), ni);
+  assert.ok(st.preview());
+  st.leave(2000);
+  assert.equal(st.shown(), fi, 'locked part back after the preview');
+  // another click moves the lock; the same click again releases it; clear empties
+  st.click(ni);
+  assert.equal(st.locked, ni);
+  st.click(ni);
+  assert.equal(st.locked, null);
+  assert.equal(st.shown(), ni, 'released, still shown until the pointer rests elsewhere');
+  st.clear();
+  assert.equal(st.shown(), null);
+});
+
+test('damage panel folds into a pill: shortcut toggles, hover peeks with a grace, no flicker', async () => {
+  const { createFoldState, PEEK_GRACE_MS } = await import('../src/ui/stressHud.js');
+  const f = createFoldState(true);
+  assert.equal(f.open(0), false, 'starts folded: small pill');
+  f.enter();
+  assert.ok(f.open(10) && f.peeking(10), 'hover opens a peek');
+  f.leave(100);
+  assert.ok(f.open(100 + PEEK_GRACE_MS - 1), 'still open just after leaving (moving back in does not flicker)');
+  f.enter();
+  f.leave(500);
+  assert.equal(f.open(500 + PEEK_GRACE_MS + 1), false, 'closes after the grace');
+  assert.equal(f.toggle(), false, 'H unfolds');
+  assert.ok(f.open(10_000) && !f.peeking(10_000), 'unfolded: open, not a peek');
+  f.enter();
+  f.leave(20_000);
+  assert.ok(f.open(30_000), 'unfolded stays open after the pointer leaves');
+  assert.equal(f.toggle(), true, 'H folds again');
+  assert.equal(f.open(40_000), false);
+  assert.equal(createFoldState(false).open(0), true);
+});
+
+test('main base: one low-poly complex around the pad, outward faces, inside the graded ground', async () => {
+  const mb = await import('../src/scene/mainBase.js');
+  const R = 6371000, parts = mb.buildBaseMesh(R);
+  const names = parts.map((p) => p.name);
+  assert.equal(new Set(names).size, names.length, 'one part per material');
+  let verts = 0, maxUp = -Infinity, minUp = Infinity, maxR = 0;
+  for (const { mesh } of parts) {
+    const { positions: P, normals: N, indices: I } = mesh;
+    verts += P.length / 3;
+    assert.ok(P.length / 3 <= 65535 && P.every(Number.isFinite) && N.every(Number.isFinite), 'finite, Uint16-indexable');
+    assert.equal(mesh.uvs.length, (P.length / 3) * 2);
+    for (let i = 0; i < P.length; i += 3) {
+      maxUp = Math.max(maxUp, P[i]);
+      minUp = Math.min(minUp, P[i]);
+      maxR = Math.max(maxR, Math.hypot(P[i + 1], P[i + 2]));
+    }
+    for (let t = 0; t < I.length; t += 3) {       // every triangle faces along its normal (culling)
+      const [a, b, c] = [I[t], I[t + 1], I[t + 2]].map((k) => [P[3 * k], P[3 * k + 1], P[3 * k + 2]]);
+      const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      const cr = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      const n = [N[3 * I[t]], N[3 * I[t] + 1], N[3 * I[t] + 2]];
+      assert.ok(cr[0] * n[0] + cr[1] * n[1] + cr[2] * n[2] >= -1e-6, 'front face outward');
+    }
+  }
+  assert.ok(verts > 2000 && verts < 30000, `low-poly: ${verts} vertices`);
+  assert.ok(maxUp > 150 && maxUp < 200, 'the assembly building is the tallest thing (~160 m)');
+  assert.ok(minUp > -4, 'nothing buried deep');
+  assert.ok(maxR < mb.BASE_LEVEL_M, 'everything stands on the graded ground');
+  assert.ok(mb.BASE_SPOTS.some((s) => s.id === 'pad-a' && s.e === 0 && s.n === 0), 'the main pad is the origin');
+  assert.ok(mb.BASE_SPOTS.filter((s) => s.id !== 'pad-a').every((s) => Math.hypot(s.e, s.n) > 300), 'small spots around it');
+});
+
+test('main base: placed on the planet, graded to the median land, clearings for trees', async () => {
+  const mb = await import('../src/scene/mainBase.js');
+  const R = 6371000, c = [0, 0, 1];
+  const d = mb.offsetDir(c, 1000, 0, R);
+  assert.ok(Math.abs(Math.acos(d[0] * c[0] + d[1] * c[1] + d[2] * c[2]) * R - 1000) < 0.5, '1 km away');
+  assert.ok(d[0] > 0 && Math.abs(d[1]) < 1e-9, 'east at lat 0, lon 0 is +x');
+  assert.ok(mb.offsetDir(c, 0, 1000, R)[1] > 0, 'north is +y');
+  let calls = 0;
+  const hilly = (x, y, z) => { calls++; return { heightM: 100 + 1000 * x, water: false }; };
+  const h = mb.baseGroundM(hilly, c, R);
+  assert.ok(calls >= 9 && Math.abs(h - 100) < 1, `median of a slope is the middle: ${h}`);
+  assert.equal(mb.baseGroundM(() => ({ heightM: 0, water: true }), c, R), mb.MIN_BASE_HEIGHT_M, 'a base on the sea is a low island');
+  const cl = mb.baseClearings(c, R);
+  assert.ok(cl.length > 40 && cl.every((k) => k.radiusM > 0 && k.dir.every(Number.isFinite)));
+  const near = (e, n) => cl.some((k) => Math.acos(Math.min(1, k.dir[0] * mb.offsetDir(c, e, n, R)[0] + k.dir[1] * mb.offsetDir(c, e, n, R)[1] + k.dir[2] * mb.offsetDir(c, e, n, R)[2])) * R < k.radiusM);
+  assert.ok(near(0, 0) && near(-1900, -800) && near(-900, -2200) && near(-400, -470), 'pad, assembly building, runway, crawlerway');
+  assert.ok(!near(2500, 2500), 'open ground keeps its trees');
+});
+
+test('one clock: pause and 1x/2x/3x pace the scene between flights, fast mode keeps the slider', async () => {
+  const { sceneDayRate, fxRate } = await import('../src/scene/trajectory.js');
+  assert.equal(sceneDayRate({ paused: true, simRate: 2, timeScale: 0.05 }), 0, '0x: paused');
+  for (const r of [1, 2, 3]) assert.equal(sceneDayRate({ paused: false, simRate: r, timeScale: 0.05 }), r / 86400, `${r}x real time`);
+  assert.equal(sceneDayRate({ paused: false, simRate: 'auto', timeScale: 0.05 }), 0.05, 'fast: the slider');
+  assert.equal(sceneDayRate({ paused: false, simRate: 'bogus', timeScale: 0.05 }), 0, 'never NaN');
+  assert.equal(sceneDayRate({ paused: false, simRate: 'auto', timeScale: NaN }), 0);
+  assert.equal(fxRate({ paused: true, simRate: 3 }), 0);
+  assert.equal(fxRate({ paused: false, simRate: 2 }), 2);
+  assert.equal(fxRate({ paused: false, simRate: 'auto' }), 1);
+});
+
+test('trajectory ribbon: one continuous solid strip, shared joints, no dashes, no NaN', async () => {
+  const { ribbonStrip } = await import('../src/render/ribbon.js');
+  const pts = [];
+  for (let k = 0; k <= 200; k++) { const a = k * 0.02; pts.push([Math.cos(a) * 100, Math.sin(a) * 100, -500]); }
+  pts.splice(50, 0, pts[50].slice());                     // a repeated point
+  pts.push([NaN, 0, 0]);                                   // a broken sample
+  const v = ribbonStrip(pts, () => 1);
+  assert.ok(v.length && v.every(Number.isFinite), 'finite');
+  const quads = v.length / 18;
+  assert.equal(quads, 200, 'every segment drawn: solid, no gaps or dashes');
+  for (let q = 1; q < quads; q++) {                        // joint: this quad starts where the last ended
+    const prevB0 = v.slice((q - 1) * 18 + 15, (q - 1) * 18 + 18), prevB1 = v.slice((q - 1) * 18 + 6, (q - 1) * 18 + 9);
+    const a0 = v.slice(q * 18, q * 18 + 3), a1 = v.slice(q * 18 + 3, q * 18 + 6);
+    assert.deepEqual(a0, prevB0);
+    assert.deepEqual(a1, prevB1);
+  }
+  const long = Array.from({ length: 5000 }, (_, k) => [k, Math.sin(k / 50) * 10, -1000]);
+  const a = ribbonStrip(long, () => 1), b = ribbonStrip(long.concat([[5000, 0, -1000]]), () => 1);
+  assert.ok(a.length / 18 <= 1200, 'thinned for low-end GPUs');
+  assert.deepEqual(a.slice(0, 180), b.slice(0, 180), 'a growing path keeps its earlier points (no shimmer)');
+});
+
+test('main base: the pad stands on the hardstand, surroundings are green', async () => {
+  const mb = await import('../src/scene/mainBase.js');
+  const { padRiseM } = await import('../src/design/padMesh.js');
+  assert.ok(mb.PAD_DECK_M > 0.3, 'the deck is the hardstand top');
+  for (const L of [2, 27]) {                                // a hobby rocket and Mergen-1
+    const padTop = mb.PAD_DECK_M + padRiseM(L);
+    assert.ok(padTop - mb.PAD_DECK_M >= 0.08, `pad ${L} m stands proud of the hardstand (no sinking, no z-fight)`);
+  }
+  assert.ok(mb.BASE_LUSH_M > mb.BASE_LEVEL_M + mb.BASE_BLEND_M, 'the green belt reaches past the graded ground');
+});
+
+test('trajectory freezes at every terminal state and never grows after the end', async () => {
+  const { terminalOf, freezePaths, frozenFuture, TERMINAL_KINDS } = await import('../src/scene/trajectory.js');
+  const td = (outcome) => ({ kind: 'proximity', event: 'touchdown', outcome });
+  assert.equal(terminalOf([], null, null), null, 'still flying');
+  assert.equal(terminalOf([td('landing')]), 'landed');
+  assert.equal(terminalOf([td('crash')]), 'impact');
+  assert.equal(terminalOf([{ kind: 'breakup' }]), 'structural_breakup');
+  assert.equal(terminalOf([], { stopped: true }), 'aborted');
+  assert.equal(terminalOf([], {}, { kind: 'orbit' }), 'mission_complete');
+  for (const k of ['landed', 'impact', 'structural_breakup', 'mission_complete', 'aborted']) assert.ok(TERMINAL_KINDS.includes(k));
+  // a crash: everything that looked ahead goes, the flown track stays as it was
+  const past = [[1, 2, 3], [4, 5, 6]];
+  const P = { past: past.slice(), future: [[9, 9, 9]], futureGround: [[1, 1, 1]], ring: null, pred: {}, drop: {},
+    markers: [{ id: 'impact' }, { id: 'apo' }, { id: 'stage' }] };
+  freezePaths(P, 'impact', NaN);
+  assert.equal(P.frozen, 'impact');
+  assert.deepEqual(P.past, past, 'the track is kept, not extended or moved');
+  assert.equal(P.future, null); assert.equal(P.futureGround, null); assert.equal(P.pred, null);
+  assert.deepEqual(P.markers.map((m) => m.id), ['stage'], 'no stray impact / apsis markers after the end');
+  freezePaths(P, 'landed', NaN);
+  assert.equal(P.frozen, 'impact', 'locked once: a later state does not re-open it');
+  assert.equal(frozenFuture(P, 1), null, 'nothing ahead to draw');
+  // a finished orbit: the ring stays, fixed in space, finite at any later scene day
+  const ring = [[7000e3, 0, 0], [0, 7000e3, 0], [-7000e3, 0, 0]];
+  const Q = { past: [], ring, future: ring, ringMarks: [{ id: 'apo', p: [7000e3, 0, 0] }], markers: [] };
+  freezePaths(Q, 'mission_complete', 10);
+  for (const d of [10, 10.5, 400]) {
+    const f = frozenFuture(Q, d);
+    assert.equal(f.future.length, ring.length);
+    assert.ok(f.future.flat().every(Number.isFinite) && f.markers.every((m) => m.p.every(Number.isFinite)));
+  }
+  assert.deepEqual(frozenFuture(Q, 10).future, ring, 'at the lock time: exactly the ring');
+});
+
+test('trajectory reference follows the sphere of influence (patched conics)', async () => {
+  const { soiBodyOf, soiRadius } = await import('../src/scene/trajectory.js');
+  assert.equal(soiBodyOf([]), 'earth');
+  assert.equal(soiBodyOf([{ kind: 'orbit' }, { kind: 'soi', from: 'earth', to: 'moon' }]), 'moon');
+  assert.equal(soiBodyOf([{ kind: 'soi', to: 'moon' }, { kind: 'soi', to: 'earth' }]), 'earth', 'back home');
+  const km = soiRadius(149.6e6, 3.986004418e14, 1.32712440018e20);
+  assert.ok(Math.abs(km / 924.6e3 - 1) < 0.01, 'Earth SOI ~925,000 km');
+});
+
+test('one builder: no separate design tab, Üretim holds the fault badge and launch', async () => {
+  const { readFileSync, existsSync } = await import('node:fs');
+  const at = (p) => new URL(p, import.meta.url);
+  assert.ok(!existsSync(at('../src/ui/designPanel.js')), 'the old design panel is gone');
+  const main = readFileSync(at('../src/main.js'), 'utf8'), html = readFileSync(at('../index.html'), 'utf8');
+  assert.ok(!/designPanel/.test(main) && !/designPanel|id="design"/.test(html));
+  const ws = readFileSync(at('../src/ui/workshop.js'), 'utf8');
+  assert.ok(/createFaultBadge/.test(ws) && /data-act="launch"/.test(ws), 'badge and launch in the workshop');
+});
+
+test('orbital satellite launcher preset: one click in Üretim, same as the Python flight test', async () => {
+  const { readFileSync } = await import('node:fs');
+  const at = (p) => new URL(p, import.meta.url);
+  const p = presets.orbital_satellite_launcher;
+  assert.ok(p, 'registered in design/presets.js');
+  assert.equal(p.name, 'Orbital Satellite Launcher (LEO Demo)');
+  const file = JSON.parse(readFileSync(at('../src/design/orbital_satellite_launcher.json'), 'utf8'));
+  assert.deepEqual(p, file, 'presets.js and design/orbital_satellite_launcher.json must stay identical');
+  const a = analyzeDesign(p);
+  assert.ok(a.ok && a.errors.length === 0, a.errors && a.errors.join());
+  assert.deepEqual(a.warnings, [], 'no designer warnings');
+  assert.equal(a.stages.length, 2);
+  const ws = readFileSync(at('../src/ui/workshop.js'), 'utf8');
+  assert.ok(/class="ws-presets"/.test(ws) && /data-preset=/.test(ws), 'a visible ready-made rockets list, not a hidden select');
+  const { presetBlurb } = await import('../src/ui/workshop.js');
+  assert.match(presetBlurb(p), /^2 kademe · \d+(\.\d)? m · 300 kg yük$/);
+});
+
+test('flight log: one compact structured line per entry', async () => {
+  const { formatLine, contextOf, eventLevel, eventMetric } = await import('../src/ui/flightLog.js');
+  const line = formatLine({ t: 85.24, level: 'WARN', ctx: contextOf({ speed: 2, layer: 'troposfer' }), msg: 'Yakıt sızıntısı\n çok', metric: 'tank_lox', count: 3 });
+  assert.equal(line, 'T+  85.2s  WARN  2×·troposfer  Yakıt sızıntısı çok · tank_lox  ×3');
+  assert.ok(!line.includes('\n'), 'single line');
+  assert.equal(formatLine({ t: NaN, level: 'INFO', msg: 'x' }), 'T+      –  INFO  x', 'broken time never prints NaN');
+  assert.equal(formatLine({ t: 1, level: 'CRIT', msg: 'fin_py koptu', metric: 'fin_py' }), 'T+   1.0s  CRIT  fin_py koptu', 'metric not repeated');
+  assert.equal(contextOf({ speed: 'auto', phase: 'motorlu', soi: 'Ay' }), 'hızlı·motorlu·Ay');
+  assert.equal(contextOf({ speed: 3, layer: 'stratosfer', phase: 'süzülme', soi: 'earth' }), '3×·stratosfer', 'Earth SOI is the default: not shown');
+  assert.equal(eventLevel({ kind: 'breakup' }), 'CRIT');
+  assert.equal(eventLevel({ kind: 'proximity', event: 'touchdown', outcome: 'crash' }), 'CRIT');
+  assert.equal(eventLevel({ kind: 'proximity', event: 'touchdown', outcome: 'hard landing' }), 'WARN');
+  assert.equal(eventLevel({ kind: 'leak' }), 'WARN');
+  assert.equal(eventLevel({ kind: 'staging' }), 'INFO');
+  assert.equal(eventMetric({ kind: 'detach', part: 'fin_pz' }), 'fin_pz');
+});
+
+test('flight log: repeats across rapid substeps merge, terminal state writes one summary and stops', async () => {
+  const { createFlightLog } = await import('../src/ui/flightLog.js');
+  const log = createFlightLog({ cap: 200, throttleS: 5 });
+  for (let k = 0; k < 300; k++) log.push({ t: 10 + k * 0.01, level: 'WARN', kind: 'clock', msg: `İşlemci ${(1.5 + k / 1000).toFixed(2)}× yetişiyor` });
+  assert.equal(log.size, 1, '300 substep repeats (numbers differ) are one line');
+  const e = log.entries()[0];
+  assert.equal(e.count, 300);
+  assert.match(e.msg, /1,8|1\.8/, 'latest values kept');
+  log.push({ t: 20, level: 'WARN', kind: 'clock', msg: 'İşlemci 1.4× yetişiyor' });
+  assert.equal(log.size, 2, 'after the throttle window it is a new line');
+  log.push({ t: 20.1, level: 'CRIT', kind: 'clock', msg: 'İşlemci 1.4× yetişiyor' });
+  assert.equal(log.size, 3, 'another level is another message');
+  const v = log.version;
+  const s = log.end('impact', { t: 21, detail: '120 m/s' });
+  assert.equal(s.level, 'CRIT');
+  assert.match(s.msg, /SON: yere çakıldı · 120 m\/s · 2 uyarı, 1 kritik/);
+  assert.equal(log.end('landed', { t: 22 }), null, 'only one summary');
+  assert.equal(log.push({ t: 23, level: 'INFO', msg: 'later frame' }), null, 'nothing after the end');
+  assert.equal(log.size, 4);
+  assert.ok(log.version > v);
+  for (const k of ['landed', 'structural_breakup', 'mission_complete', 'aborted']) {
+    const l = createFlightLog();
+    assert.ok(l.end(k, { t: 1 }).msg.includes('SON:'), k);
+    assert.equal(l.ended, k);
+  }
+  log.clear();
+  assert.equal(log.size, 0); assert.equal(log.ended, null);
+  assert.ok(log.push({ t: 0, level: 'INFO', msg: 'yeni uçuş' }), 'a new flight logs again');
+});
+
+test('flight log: ring buffer keeps the newest 200 lines, level filter, compact HTML', async () => {
+  const { createFlightLog, flightLogHtml } = await import('../src/ui/flightLog.js');
+  const log = createFlightLog({ cap: 200, throttleS: 5 });
+  for (let k = 0; k < 1000; k++) log.push({ t: k, level: k % 10 === 0 ? 'CRIT' : k % 3 === 0 ? 'WARN' : 'INFO', kind: 'x', msg: `olay-${String.fromCharCode(97 + (k % 26))}${'z'.repeat(k % 7)} ${k}` });
+  assert.equal(log.size, 200, 'capped');
+  const all = log.entries('ALL');
+  assert.equal(all.length, 200);
+  assert.equal(all[0].t, 800, 'oldest dropped');
+  assert.equal(all[199].t, 999, 'newest last');
+  assert.ok(all.every((e, i) => i === 0 || e.t > all[i - 1].t), 'in order');
+  assert.ok(log.entries('WARN').every((e) => e.level !== 'INFO'));
+  assert.ok(log.entries('CRIT').length === 20 && log.entries('CRIT').every((e) => e.level === 'CRIT'));
+  // a dropped line is never merged into: the same message comes back as a fresh line
+  const l2 = createFlightLog({ cap: 2, throttleS: 100 });
+  l2.push({ t: 0, level: 'INFO', msg: 'a' }); l2.push({ t: 1, level: 'INFO', msg: 'b' }); l2.push({ t: 2, level: 'INFO', msg: 'c' });
+  const back = l2.push({ t: 3, level: 'INFO', msg: 'a' });
+  assert.equal(back.count, 1); assert.deepEqual(l2.entries().map((e) => e.msg), ['c', 'a']);
+  const html = flightLogHtml(log, 'WARN', 60);
+  assert.equal((html.match(/<li class="lv-(warn|crit)"/g) || []).length, 60, 'only the newest 60 drawn');
+  assert.match(html, /data-extra="logfilter:CRIT"/);
+  assert.match(html, /eski satır/);
+  assert.ok(!/<script|NaN/.test(flightLogHtml(createFlightLog(), 'ALL')));
+  const x = createFlightLog(); x.push({ t: 1, level: 'INFO', msg: '<img onerror=1>' });
+  assert.ok(flightLogHtml(x).includes('&lt;img'), 'escaped');
+});
+
+test('flight log: a readable event text is not followed by a repeated metric', async () => {
+  const { createFlightLog, formatLine } = await import('../src/ui/flightLog.js');
+  const log = createFlightLog();
+  const ev = { t: 142, kind: 'throttle', q_kpa: 0, reason: 'max_g' };
+  assert.equal(formatLine(log.event(ev, '2×', 'Gaz kısma başladı (G sınırı), q 0 kPa')), 'T+ 142.0s  WARN  2×  Gaz kısma başladı (G sınırı), q 0 kPa');
+  assert.equal(formatLine(log.event({ t: 5, kind: 'detach', part: 'fin_py' })), 'T+   5.0s  CRIT  detach · fin_py', 'raw event: label + metric');
+});
+
+test('bird strike: the bird flies into its zone on the animation clock, then gets knocked away', async () => {
+  const B = await import('../src/scene/birdStrike.js');
+  const geom = { length: 10, radius: 0.5, fins: [{ index: 0, angle: 0, xTE: 0, xLE: 1.2, tip: 0.4, rIn: 0.5, rOut: 1.4 }] };
+  const pose = { enuM: [0, 0, 500], nose: [0, 0, 1], side: [1, 0, 0] };
+  const bs = B.createBirdStrike(geom);
+  assert.equal(B.birdPrimitives(bs, pose, 0).length, 0, 'nothing before the player asks');
+  assert.ok(B.birdIncoming(bs, { zone: 'nose' }, 10));
+  assert.equal(B.birdIncoming(bs, { zone: 'fin' }, 10.1), false, 'one bird at a time');
+  const far = B.incomingPos(bs, pose, 10), near = B.incomingPos(bs, pose, 10 + B.BIRD_APPROACH_S * 0.9);
+  assert.ok(far.p[2] > near.p[2] && near.p[2] > 510 - 1e-9, 'it closes in from ahead of the nose');
+  assert.equal(B.birdDue(bs, 10 + B.BIRD_APPROACH_S * 0.5), null, 'not yet');
+  // paused: the animation clock stands still, so the bird stays where it is and never arrives
+  const still = B.incomingPos(bs, pose, 10.2);
+  assert.deepEqual(B.incomingPos(bs, pose, 10.2), still);
+  assert.deepEqual(B.birdDue(bs, 10 + B.BIRD_APPROACH_S), { zone: 'nose', part: '' }, 'arrives: hit now');
+  assert.equal(B.birdDue(bs, 11), null, 'handed over once');
+  const prims = B.birdPrimitives(bs, pose, 10.75);
+  assert.equal(prims.length, 1); assert.equal(prims[0].mode, 'tris');
+  assert.ok(prims[0].verts.length % 9 === 0 && prims[0].verts.every(Number.isFinite));
+  // the physics impact comes back: the bird is knocked off at the nose and falls
+  const q = B.birdHit(bs, { kind: 'impact', label: 'bird strike', zone: 'nose', part: 'core' }, pose, 11, [0, 0, 120]);
+  assert.equal(bs.incoming, null);
+  assert.ok(Math.abs(q.p[2] - 510) < 1e-9, 'at the nose tip');
+  const z0 = q.p[2];
+  for (let k = 1; k <= 40; k++) B.birdPrimitives(bs, pose, 11 + k * 0.05);
+  assert.ok(bs.hit[0].p[2] < z0 + 120 * 2, 'slowed by the air');
+  const vz = bs.hit[0].v[2];
+  for (let k = 1; k <= 40; k++) B.birdPrimitives(bs, pose, 13);  // paused: dt = 0, frozen
+  assert.equal(bs.hit[0].v[2], vz, 'paused: the falling bird freezes');
+  for (let k = 1; k <= 200; k++) B.birdPrimitives(bs, pose, 13 + k * 0.05);
+  assert.equal(bs.hit.length, 0, 'gone after it fell');
+  // a lost hit (no impact came back): the incoming bird leaves on its own
+  B.birdIncoming(bs, { zone: 'body' }, 30); B.birdDue(bs, 31);
+  B.birdPrimitives(bs, pose, 30 + B.BIRD_APPROACH_S + B.BIRD_LOST_S + 0.1);
+  assert.equal(bs.incoming, null);
+});
+
+test('bird strike: zones on the drawn vehicle, a low-poly bird, larger than life', async () => {
+  const B = await import('../src/scene/birdStrike.js');
+  const geom = { length: 10, radius: 0.5, fins: [0, 1, 2, 3].map((k) => ({ index: k, angle: (k * Math.PI) / 2, xTE: 0, xLE: 1.2, tip: 0.4, rIn: 0.5, rOut: 1.4 })) };
+  assert.deepEqual(B.zonePoint(geom, 'nose'), [10, 0, 0]);
+  assert.ok(B.zonePoint(geom, 'body')[0] > B.zonePoint(geom, 'engine')[0]);
+  const fz = B.zonePoint(geom, 'fin', 'fin_pz');
+  assert.ok(Math.abs(fz[1]) < 1e-9 && fz[2] > 0.5, 'fin_pz is the +z fin');
+  const t = B.birdTris([0, 0, 0], [0, 1, 0], 2, 1);
+  assert.equal(t.length, 7 * 9, 'seven triangles: body, tail, two wings');
+  assert.ok(t.every(Number.isFinite));
+  const faced = B.birdTris([0, 0, 0], [1, 0, 0], 2, 0, 0, [0, -10, 0]);      // camera along -y: wings spread across the view (z)
+  const zs = faced.filter((_, i) => i % 3 === 2), ys = faced.filter((_, i) => i % 3 === 1);
+  assert.ok(Math.max(...zs) - Math.min(...zs) > 1.8 && Math.max(...ys) - Math.min(...ys) < 0.6, 'not edge-on to the camera');
+  assert.ok(B.birdSpan({ length: 27 }) > 2 && B.birdSpan({ length: 1.5 }) === B.BIRD_SPAN_MIN_M);
+});
+
+test('bird strike: the hit lands on its component in the damage HUD, WARN or CRIT in the log', async () => {
+  const S = await import('../src/scene/componentStress.js');
+  const { eventLevel } = await import('../src/ui/flightLog.js');
+  const comps = [{ type: 'nose', name: 'Burun' }, { type: 'payload', name: 'Yük' }, { type: 'tank', name: 'Tank' },
+    { type: 'engine', name: 'Motor 2' }, { type: 'tank', name: 'Tank 1' }, { type: 'engine', name: 'Motor 1' }, { type: 'fins', name: 'Kanatçık' }];
+  assert.deepEqual(S.birdZoneIndex(comps), { nose: 0, body: 1, fin: 6, engine: 5 });
+  assert.deepEqual(S.birdZoneIndex([{ type: 'body', name: 'g' }]), { nose: 0, body: 0, fin: 0, engine: 0 }, 'falls back to the core');
+  const warn = { kind: 'impact', label: 'bird strike', zone: 'nose', part: 'core', energy_kJ: 8, severity: 'WARN', fractured: false, t: 8, bird_mass: 1.8, rel_speed: 94, alt_m: 365 };
+  const crit = { ...warn, energy_kJ: 40, severity: 'CRIT' };
+  assert.ok(S.birdLevel(warn) >= 0.5 && S.birdLevel(warn) < 1, 'WARN: strained, not broken');
+  assert.equal(S.birdLevel(crit), 1);
+  assert.match(S.birdDetail(warn), /yapı dayandı/);
+  assert.equal(eventLevel(warn), 'WARN'); assert.equal(eventLevel(crit), 'CRIT');
+  assert.equal(eventLevel({ ...warn, fractured: true, severity: 'CRIT' }), 'CRIT');
+});
+
+test('single map: one launch site, the main base, whatever a saved mission says', async () => {
+  const { sites, siteOf, MAIN_BASE, defaultMission } = await import('../src/mission/sites.js');
+  const { BASE_ID } = await import('../src/scene/mainBase.js');
+  assert.equal(sites.length, 1);
+  assert.equal(MAIN_BASE.id, BASE_ID);
+  assert.equal(defaultMission.siteId, BASE_ID);
+  assert.equal(siteOf({ siteId: 'vsfb' }), MAIN_BASE, 'an old saved site falls back to the main base');
+  assert.equal(siteOf({ siteId: 'custom', customSite: { lat: 1, lon: 2 } }), MAIN_BASE);
+});
+
+test('space station launcher preset: same document as the Python flight test, no designer warnings', async () => {
+  const { readFileSync } = await import('node:fs');
+  const at = (p) => new URL(p, import.meta.url);
+  const p = presets.space_station_launcher;
+  assert.ok(p, 'registered in design/presets.js');
+  assert.equal(p.name, 'Space Station Module Launcher (LEO Demo)');
+  const file = JSON.parse(readFileSync(at('../src/design/space_station_launcher.json'), 'utf8'));
+  assert.deepEqual(p, file, 'presets.js and design/space_station_launcher.json must stay identical');
+  const a = analyzeDesign(p);
+  assert.ok(a.ok && a.errors.length === 0, a.errors && a.errors.join());
+  assert.deepEqual(a.warnings, [], 'no designer warnings');
+  assert.equal(a.stages.length, 2);
+  assert.ok(a.stages[0].tw > 1.4, `lift-off T/W ${a.stages[0].tw}`);
+  const sat = analyzeDesign(presets.orbital_satellite_launcher);
+  assert.ok(a.totals.totalMass > 3 * sat.totals.totalMass, 'heavy: several times the satellite launcher');
+});
+
+test('orbiters: a deployed spacecraft keeps flying on its orbit, finite, saved and restored', async () => {
+  const O = await import('../src/scene/orbiters.js');
+  const { R_EARTH, MU_EARTH } = await import('../src/scene/trajectory.js');
+  const lat = 28.608 * Math.PI / 180, axis = [0, Math.cos(lat), Math.sin(lat)];
+  const rr = R_EARTH + 400e3, vc = Math.sqrt(MU_EARTH / rr);
+  const affine = { o: [0, 0, 1], ax: [[1e-6, 0, 0], [0, 1e-6, 0], [0, 0, 1e-6]] };   // pad ENU m -> scene units
+  const msg = { kind: 'station', name: 'Çekirdek modül', mass: 2000, t: 640,
+    kep: { r: [0, 0, rr], v: [vc, 0, 0] }, spec: { array_w: 9000, load_w: 4200, battery_wh: 24000 },
+    orbit: { sunlit_fraction: 0.63, eclipses: 1 }, lifetime_days: 475 };
+  const o = O.createOrbiter(msg, { id: 'orb-1', day0: 10, axis, affine });
+  assert.ok(o && o.kind === 'station' && o.name === 'Çekirdek modül');
+  const per = O.elementsNow(o).periodS;
+  assert.ok(Math.abs(per / 60 - 92.6) < 0.5, `period ${per / 60} min`);
+  for (const k of [0, 0.25, 0.5, 1, 3.5, 40]) {                       // a few minutes up to dozens of orbits
+    const st = O.orbiterAt(o, 10 + (k * per) / 86400);
+    assert.ok(Math.abs(st.altM - 400e3) < 1, `stays at 400 km (${st.altM})`);
+    assert.ok([...st.r, ...st.v, ...O.scenePos(o, 10 + (k * per) / 86400, st)].every(Number.isFinite));
+  }
+  // after a whole orbit it is back where it started (in space): the scene point only turned with the Earth
+  const p0 = O.scenePos(o, 10), p1 = O.scenePos(o, 10 + per / 86400);
+  assert.ok(Math.abs(Math.hypot(...p0) - Math.hypot(...p1)) < 1e-6);
+  const ring = O.sceneRing(o, 10);
+  assert.equal(ring.length, 129);
+  assert.ok(ring.every((p) => p.every(Number.isFinite)));
+  // battery: sunlight charges, eclipse drains, fast-forward uses the orbit average
+  o.soc = 0.5; o.socDay = 10;
+  O.stepPower(o, 10 + 60 / 86400, 1);
+  assert.ok(o.soc > 0.5);
+  const s1 = o.soc;
+  O.stepPower(o, 10 + 120 / 86400, 0);
+  assert.ok(o.soc < s1);
+  O.stepPower(o, 12, 0);                                                // 2 days at once: average light
+  assert.ok(o.soc > 0.9 && o.soc <= 1);
+  // not in orbit: nothing stays
+  assert.equal(O.createOrbiter({ ...msg, kep: { r: [0, 0, R_EARTH + 100e3], v: [3000, 0, 0] } }, { id: 'x', day0: 0, axis, affine }), null);
+  assert.equal(O.createOrbiter({ ...msg, kep: { r: [NaN, 0, rr], v: [vc, 0, 0] } }, { id: 'x', day0: 0, axis, affine }), null);
+  // saved / restored without the cached ring; past its lifetime it has re-entered
+  const back = O.loadOrbiters(O.saveOrbiters([o]));
+  assert.equal(back.length, 1);
+  assert.deepEqual(back[0].r, o.r);
+  assert.ok(!('_ring' in JSON.parse(O.saveOrbiters([o]))[0]));
+  assert.deepEqual(O.loadOrbiters('not json'), []);
+  assert.deepEqual(O.loadOrbiters('[{"id":"a"}]'), []);
+  assert.ok(!O.reentered(o, 10 + 400) && O.reentered(o, 10 + 476));
+  const s = O.orbiterSummary(o, 10.01, 0.2);
+  assert.ok(s.ok && !s.lit && Math.abs(s.altKm - 400) < 0.01);
+});
+
+test('UAV: drone mesh, damage schematic, sticks and builder numbers (physics/uav.py)', async () => {
+  const U = await import('../src/scene/uav.js');
+  const { uavPresets } = await import('../src/design/uav_presets.js');
+  const { BASE_SPOTS, UAV_PAD, UAV_HANGAR, BASE_LEVEL_M } = await import('../src/scene/mainBase.js');
+  for (const [key, d] of Object.entries(uavPresets)) {
+    const parts = U.buildUavMesh(d);
+    const rotors = parts.filter((p) => /^uav-rotor\d$/.test(p.name));
+    assert.equal(rotors.length, d.rotors, key);
+    assert.equal(parts.some((p) => p.name === 'uav-wing'), d.wing_area_m2 > 0, key);
+    let tris = 0;
+    for (const p of parts) {
+      const nv = p.mesh.positions.length / 3;
+      assert.ok(p.mesh.positions.every(Number.isFinite) && p.mesh.indices.every((i) => i < nv), p.name);
+      tris += p.mesh.indices.length / 3;
+    }
+    assert.ok(tris < 1200, `${key}: ${tris} triangles (low-end budget)`);
+    // the HUD schematic lists every component the physics reports
+    const v = U.uavHudVehicle(d);
+    const ids = v.design.components.map((c) => c.id);
+    assert.deepEqual(ids.filter((i) => i.startsWith('rotor')).length, d.rotors);
+    assert.ok(['frame', 'motors', 'avionics', 'battery'].every((i) => ids.includes(i)));
+    assert.equal(v.shapes.length, ids.length);
+    const s = U.uavSummary(d);
+    assert.ok(s.ok && s.tw > 2.5 && s.minutes > 20, key);
+  }
+  // numbers equal physics/uav.py UavDesign().summary() for the default (K4)
+  const k4 = U.uavSummary(uavPresets.k4_gozcu);
+  assert.ok(Math.abs(k4.mass - 3.88) < 1e-9 && Math.abs(k4.tw - 3.364) < 1e-3);
+  assert.ok(Math.abs(k4.hoverW - 385.08) < 0.1 && Math.abs(k4.minutes - 29.40) < 0.05);
+  assert.ok(!U.uavSummary({ ...uavPresets.k4_gozcu, arm_m: 0.2 }).ok);        // propellers overlap
+  assert.ok(U.uavSummary({ ...uavPresets.k4_gozcu, motor_max_thrust_n: 9 }).tw < 1.3);
+  assert.equal(U.cleanUavDesign({ rotors: 5, battery_wh: 1e9 }).rotors, 4);
+  // a frame from the physics -> the HUD's parts; a failed rotor hidden on the mesh by its slug
+  const frame = { terminal: null, components: [
+    { id: 'frame', type: 'frame', load: 0.3, peak: 0.4, health: 1, cause: 'Yük çarpanı: 1.6 g / 4.0 g', status: 'ok' },
+    { id: 'rotor2', type: 'rotor', load: 0, peak: 1, health: 0, cause: 'Kuş çarpması: 2.0 kg, 10 m/s, 100 J', status: 'failed' }] };
+  const res = U.uavStress(frame, U.uavHudVehicle(uavPresets.k4_gozcu));
+  const r2 = res.parts.find((p) => p.name === 'Rotor 2');
+  assert.equal(r2.status, 'failed');
+  assert.equal(r2.cause, 'Kuş çarpması');
+  assert.ok(r2.detail.includes('100 J'));
+  assert.ok(res.integrity < 1 && res.worst === 1);
+  const hidden = U.lostRotors(frame);
+  assert.ok(hidden.has(U.meshSlug('uav-rotor2')) && hidden.size === 1);
+  assert.equal(U.meshSlug('uav-rotor2'), 'uav_rotor2');
+  // keys: W/S throttle, A/D yaw, arrows pitch / roll; Shift full stick; the on-screen pad adds
+  assert.deepEqual(U.sticksFromKeys(new Set(['KeyW', 'ArrowUp', 'KeyD'])), { throttle: 0.6, pitch: 0.6, roll: 0, yaw: 0.6 });
+  assert.deepEqual(U.sticksFromKeys(new Set(['ArrowLeft']), true), { throttle: 0, pitch: 0, roll: -1, yaw: 0 });
+  assert.equal(U.sticksFromKeys(new Set(['KeyW']), true, { throttle: 0.8 }).throttle, 1);
+  // pose: on the UAV pad's deck at rest, carried by the frame's enu and axes in flight
+  const rest = U.uavFlightPose(null, UAV_PAD, 0.45, 6371000);
+  assert.ok(Math.abs(rest.enuM[0] - UAV_PAD.e) < 1e-9 && Math.abs(rest.enuM[1] - UAV_PAD.n) < 1e-9);
+  assert.ok(rest.enuM[2] < 0.45 && rest.enuM[2] > 0.3);    // the deck, minus the curved ground's drop
+  const up = U.uavFlightPose({ enu: [3, 4, 20], axes_enu: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] }, UAV_PAD, 0.45, 6371000);
+  assert.ok(Math.abs(up.enuM[2] - 20.45) < 0.2 && up.side[0] === 1 && up.nose[2] === 1);
+  // the facility: one spot in the one base, clear of the rocket pad and the others
+  const spot = BASE_SPOTS.find((s) => s.id === 'uav');
+  assert.ok(spot && spot.e === UAV_PAD.e && spot.n === UAV_PAD.n);
+  assert.ok(Math.hypot(UAV_HANGAR.e, UAV_HANGAR.n) < BASE_LEVEL_M - 500);
+  for (const s of BASE_SPOTS) if (s !== spot) assert.ok(Math.hypot(s.e - spot.e, s.n - spot.n) > s.r + spot.r + 50, s.id);
+});
+
+test('UAV: the facility is in the base mesh and its clearing', async () => {
+  const { buildBaseMesh, baseClearings, UAV_PAD } = await import('../src/scene/mainBase.js');
+  const parts = buildBaseMesh(6371000);
+  assert.ok(parts.every((p) => p.mesh.indices.length < 65536 * 3));
+  // a vertex of the base mesh on the UAV pad's top (mesh frame [up, north, -east])
+  const conc = parts.find((p) => p.name === 'base-concrete').mesh.positions;
+  let found = false;
+  for (let i = 0; i < conc.length; i += 3) {
+    if (Math.abs(-conc[i + 2] - (UAV_PAD.e - UAV_PAD.size / 2)) < 0.01 && Math.abs(conc[i + 1] - (UAV_PAD.n - UAV_PAD.size / 2)) < 0.01) found = true;
+  }
+  assert.ok(found, 'UAV pad corner in the base mesh');
+  const cl = baseClearings([1, 0, 0], 6371000);
+  assert.ok(cl.length > 40 && cl.every((c) => c.radiusM > 0 && c.dir.every(Number.isFinite)));
 });

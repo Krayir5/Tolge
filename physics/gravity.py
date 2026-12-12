@@ -47,12 +47,17 @@ def accel_drag(r, v, ballistic, earth_rotation: bool = True):
     return k[..., None] * v_rel if np.ndim(k) else k * v_rel
 
 
-def orbit_rhs(j2: bool = True, ballistic=None, earth_rotation: bool = True):
+def orbit_rhs(j2: bool = True, ballistic=None, earth_rotation: bool = True, *, patched: bool = False,
+              third_body: bool = False, epoch_days: float = 0.0):
     """Return f(t, y) for y = [r, v] (6,) or (N, 6).
-    ballistic = C_d A / m [m²/kg] enables atmospheric drag (None → vacuum)."""
+    ballistic = C_d A / m [m²/kg] enables atmospheric drag (None → vacuum).
+    patched: sphere-of-influence gravity (physics.soi) instead of the Earth alone."""
+    if patched:
+        from .soi import accel_patched
+
     def f(t, y):
         r, v = y[..., :3], y[..., 3:6]
-        a = accel_gravity(r, j2)
+        a = accel_patched(r, t, j2, third_body, epoch_days) if patched else accel_gravity(r, j2)
         if ballistic is not None:
             a = a + accel_drag(r, v, ballistic, earth_rotation)
         return np.concatenate([v, a], axis=-1)

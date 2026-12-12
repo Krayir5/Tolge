@@ -6,6 +6,44 @@
 // encloses the upper-stage engine). Fins attach at the base of the nearest tank/body above them.
 
 export const presets = {
+  // Ready-made orbital launcher for the jury demo, tuned with the physics engine: passively stable
+  // (fins put the CP > 1 caliber behind the CG at lift-off), survives Max-Q, stage 1 separates near
+  // 110 km, the fairing (the nose over the satellite) goes above the air, a long vacuum burn of the
+  // 70 kN upper stage inserts into ~397 × 408 km for the 400 km LEO target, then the satellite is
+  // released. Same document as visuals/src/design/orbital_satellite_launcher.json (Python flight test,
+  // tests/test_orbital_launcher_preset.py); visuals.test.mjs keeps the two identical.
+  orbital_satellite_launcher: {
+    name: 'Orbital Satellite Launcher (LEO Demo)',
+    components: [
+      { type: 'nose', name: 'Faydalı yük kaportası', stage: 2, length: 3.4, diameter: 1.6, wall: 4, material: 'cfrp' },
+      { type: 'payload', name: 'Uydu', stage: 2, length: 1.6, diameter: 1.6, mass: 300 },
+      { type: 'tank', name: '2. kademe tankı', stage: 2, length: 5.2, diameter: 1.6, wall: 3.5, material: 'al2195', propellant: 'lox-rp1', fill: 96, pressureBar: 3 },
+      { type: 'engine', name: '2. kademe vakum motoru', stage: 2, length: 1.6, diameter: 1.2, mass: 190, material: 'inconel718', thrust: 70, isp: 345 },
+      { type: 'body', name: 'Ara kademe', stage: 1, length: 2.0, diameter: 1.8, wall: 4, material: 'cfrp', overlap: 1.6 },
+      { type: 'tank', name: '1. kademe tankı', stage: 1, length: 15.5, diameter: 1.8, wall: 5, material: 'al2219', propellant: 'lox-rp1', fill: 97, pressureBar: 3.5 },
+      { type: 'engine', name: '1. kademe motoru', stage: 1, length: 1.8, diameter: 1.6, mass: 1000, material: 'inconel718', thrust: 760, isp: 290 },
+      { type: 'fins', name: 'Dengeleyici kanatçıklar', stage: 1, count: 4, root: 3.5, tip: 1.5, span: 2.4, thickness: 14, material: 'al2219' },
+    ],
+  },
+  // Heavy 2-stage launcher for a space-station core module (2 t), tuned with the physics engine the
+  // same way: 2700 kN stage 1 (T/W ≈ 1.5 at lift-off) with large fins (CP > 1 caliber behind the
+  // CG), stage 1 off near 89 km, the 4.6 m fairing at 110 km, a 240 kN / 348 s vacuum stage inserts
+  // into ~398 × 403 km for the 400 km LEO target and releases the module, which stays in orbit
+  // (scene/orbiters.js, physics/orbiter.py). Same document as
+  // visuals/src/design/space_station_launcher.json (tests/test_station_launcher_preset.py).
+  space_station_launcher: {
+    name: 'Space Station Module Launcher (LEO Demo)',
+    components: [
+      { type: 'nose', name: 'Modül kaportası', stage: 2, length: 4.6, diameter: 2.6, wall: 5, material: 'cfrp' },
+      { type: 'payload', name: 'Uzay istasyonu çekirdek modülü', stage: 2, length: 4.0, diameter: 2.6, mass: 2000 },
+      { type: 'tank', name: '2. kademe tankı', stage: 2, length: 7.5, diameter: 2.6, wall: 4, material: 'al2195', propellant: 'lox-rp1', fill: 96, pressureBar: 3 },
+      { type: 'engine', name: '2. kademe vakum motoru', stage: 2, length: 2.0, diameter: 1.6, mass: 480, material: 'inconel718', thrust: 240, isp: 348 },
+      { type: 'body', name: 'Ara kademe', stage: 1, length: 2.6, diameter: 2.8, wall: 5, material: 'cfrp', overlap: 2.0 },
+      { type: 'tank', name: '1. kademe tankı', stage: 1, length: 22, diameter: 2.8, wall: 6, material: 'al2219', propellant: 'lox-rp1', fill: 97, pressureBar: 3.5 },
+      { type: 'engine', name: '1. kademe motoru', stage: 1, length: 2.4, diameter: 2.4, mass: 2900, material: 'inconel718', thrust: 2700, isp: 292 },
+      { type: 'fins', name: 'Dengeleyici kanatçıklar', stage: 1, count: 4, root: 6.0, tip: 2.4, span: 4.0, thickness: 20, material: 'al2219' },
+    ],
+  },
   'iki-kademe': {
     name: 'Mergen-1',
     components: [

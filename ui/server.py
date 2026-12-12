@@ -19,6 +19,8 @@
                                     station: {type: mmod|debris|detach|dock|undock|reboost, ...}
     POST /api/runs/<id>/stop
     POST /api/runs/<id>/clock       {paused?: bool, speed?: simulated s per wall s} -> clock status
+    POST /api/uav                   live UAV / drone session (ui/uav_run.py) -> {id}
+    POST /api/runs/<id>/control     UAV sticks {throttle, pitch, roll, yaw: −1..1, mode, cmd}
 """
 from __future__ import annotations
 
@@ -130,11 +132,14 @@ def event_summary(e: dict) -> dict:
         out.update(label=e["label"], impulse=float(np.linalg.norm(r.impulse)), peak_force=r.peak_force,
                    grazing_deg=math.degrees(r.grazing_angle), d_omega=float(np.linalg.norm(r.delta_omega)),
                    fractured=bool(f and f.fractured), margin=f.margin if f else None)
+        for k in ("zone", "alt_m", "rel_speed", "energy_kJ", "bird_mass", "severity", "cause"):   # physics/birds.py
+            if k in e:
+                out[k] = e[k]
     elif e["kind"] == "detach":
         out.update(dm=e["dm"], dcm_mm=np.asarray(e["dcm_B"]) * 1e3)
     elif e["kind"] in ("crew", "proximity", "recovery", "icing", "aero_overload", "rail_exit",
                        "leak", "cutoff", "flameout", "throttle", "exhaust", "noop", "staging", "orbit",
-                       "separation", "deploy", "ignition", "weather"):
+                       "separation", "deploy", "ignition", "weather", "breakup"):
         out.update({k: v for k, v in e.items() if k not in out and k not in HEAVY_EVENT_KEYS})
         if e.get("entities"):
             out["entities"] = [{"name": x["name"], "kind": x["kind"], "mass": x["mass"]} for x in e["entities"]]
@@ -157,6 +162,10 @@ class Run(ClockControl):
         self.stop_flag = threading.Event()
         self.sim = None
         self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _done_extra(self, result, r_pad0) -> dict:
+        """Extra keys of the "done" message (visuals/server.py: the spacecraft left in orbit)."""
+        return {}
 
     def push(self, kind: str, data):
         msg = f"event: {kind}\ndata: {json.dumps(clean(data), separators=(',', ':'))}\n\n"
@@ -206,7 +215,7 @@ class Run(ClockControl):
             if len(sim.log) > st["n_log"]:     # crew / proximity / recovery entries logged during the step
                 for e in sim.log[st["n_log"]:]:
                     if e["kind"] in ("crew", "proximity", "recovery", "icing", "aero_overload", "rail_exit", "flameout", "throttle",
-                                     "exhaust", "orbit", "ignition", "weather") \
+                                     "exhaust", "orbit", "ignition", "weather", "breakup") \
                             or (e["kind"] == "detach" and e.get("cause") == "aero_overload") \
                             or (e["kind"] == "cutoff" and e.get("label") == "orbit insertion"):
                         self.push("event", event_summary(e))
@@ -229,7 +238,8 @@ class Run(ClockControl):
         drive(sim, scn.t_end, clock, on_step=on_step, on_frame=on_frame, stop=self.stop_flag.is_set,
               wait=wait, q_slice=Q)
         result = sim.result()
-        self.push("done", {"t": sim.t, "stopped": self.stop_flag.is_set(), "compute_s": guard.elapsed,
+        self.push("done", {**self._done_extra(result, r_pad0),
+                           "t": sim.t, "stopped": self.stop_flag.is_set(), "compute_s": guard.elapsed,
                            "clock": {**clock.status(sim.t), "achieved_speed": clock.achieved_speed(sim.t),
                                      "rebased": clock.n_rebase,
                                      "anomalies": [a["text"] for a in clock.anomalies[:10]]}})
@@ -465,6 +475,10 @@ class Handler(BaseHTTPRequestHandler):
                 w = register_weather(doc, source=name)
                 kind = "weather" if type(w).__name__ == "Weather" else "space_weather"
                 return self._json({"ok": True, "name": w.name, "kind": kind, "label": w.label})
+            if path == "/api/uav":                    # live drone session (ui/uav_run.py)
+                from ui import uav_run
+                run = _replace_run(uav_run.start(body, clean))
+                return self._json({"id": run.id})
             if path == "/api/station/runs":
                 orbits = min(max(float(body.get("orbits", 1.0)), 0.1), st.MAX_ORBITS)
                 events = [(st.event_from_dict(e), e.get("type")) for e in body.get("events", [])]
@@ -489,6 +503,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(run.trigger(body))
                 if parts[4] == "clock":           # pause / resume / 1×, 2×, 3× (physics/clock.py)
                     return self._json(run.control_clock(body))
+                if parts[4] == "control" and hasattr(run, "control"):   # UAV sticks / mode / takeoff, land
+                    return self._json(run.control(body))
             return self._json({"error": "not found"}, 404)
         except DesignError as exc:
             return self._json({"error": str(exc), "problems": exc.problems}, 400)

@@ -29,7 +29,7 @@ export function buildPadMesh({ length = 10, diameter = 1, railM = 0 } = {}) {
   const h = D / 2 + 1.2;                     // flame deflector half-size (under the engines)
   const top = 0, th = 3.4, cx = top - th / 2;     // top at the rocket's base, 3 m foundation
   const slab = createBoxes([{ size: [th, 2 * S, 2 * S], offset: [cx, 0, 0] }]);
-  const deflector = createBoxes([{ size: [0.06, 2 * h, 2 * h], offset: [top + 0.01, 0, 0] }]);
+  const deflector = createBoxes([{ size: [0.12, 2 * h, 2 * h], offset: [top + 0.04, 0, 0] }]);   // 10 cm proud: no z-fight
   const H = length + 4, ty = h + 3;          // tower height and its distance from the axis
   const tower = [];
   for (const [dy, dz] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) {

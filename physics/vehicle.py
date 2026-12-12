@@ -30,6 +30,7 @@ from .aero import AeroSurface, BodyAero, aero_loads
 from .constants import G0, OMEGA_EARTH, R_EARTH
 from .frames import quat_derivative, quat_normalize, quat_to_dcm
 from .gravity import accel_gravity
+from .soi import accel_patched
 from .vec import cross
 from .mass_properties import Assembly
 
@@ -82,7 +83,9 @@ class Vehicle:
 @dataclass
 class Dynamics:
     vehicle: Vehicle
-    gravity: str = "j2"                 # "j2" | "two_body" | "none"
+    gravity: str = "j2"                 # "j2" | "two_body" | "none" | "patched" (physics.soi: SOI hand-offs + J2)
+    third_body: bool = False            # "patched": add the Moon / Sun tidal pull inside the Earth's SOI
+    epoch_days: float = 0.0             # "patched": days from J2000 at t = 0 (ephemeris phase)
     atmosphere_on: bool = True
     earth_rotation: bool = True
     throttle: Callable[[float], float] = lambda t: 1.0
@@ -183,6 +186,14 @@ class Dynamics:
             return np.inf
         return mp / (eng.mdot * thr)
 
+    def gravity_accel(self, t, r):
+        """Gravitational acceleration at ECI position r [m] and time t [s] for the chosen model."""
+        if self.gravity == "none":
+            return np.zeros(3)
+        if self.gravity == "patched":
+            return accel_patched(r, t, j2=True, third_body=self.third_body, epoch_days=self.epoch_days)
+        return accel_gravity(r, j2=self.gravity == "j2")
+
     def evaluate(self, t, y):
         """Return (dy, diagnostics dict) – diagnostics feed telemetry/residuals."""
         veh = self.vehicle
@@ -193,7 +204,7 @@ class Dynamics:
         props = veh.assembly.properties(mp_now)
         C = quat_to_dcm(q / np.linalg.norm(q))
 
-        g = np.zeros(3) if self.gravity == "none" else accel_gravity(r, j2=self.gravity == "j2")
+        g = self.gravity_accel(t, r)
         alt = float(np.linalg.norm(r) - R_EARTH)
         v_air_I = v - cross(_OMEGA_E, r) if self.earth_rotation else v
         wx = self.weather.at(t) if self.weather is not None else None      # weather at this time (timeline)
@@ -274,7 +285,7 @@ class Dynamics:
         r, v, q, w, m = y[R], y[V], y[Q], y[W], y[M]
         props = pr.mass_properties(veh.assembly.dry_moments, y)
         C = quat_to_dcm(q / np.linalg.norm(q))
-        g = np.zeros(3) if self.gravity == "none" else accel_gravity(r, j2=self.gravity == "j2")
+        g = self.gravity_accel(t, r)
         alt = float(np.linalg.norm(r) - R_EARTH)
         v_air_I = v - cross(_OMEGA_E, r) if self.earth_rotation else v
         wx = self.weather.at(t) if self.weather is not None else None      # weather at this time (timeline)

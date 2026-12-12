@@ -1,21 +1,21 @@
-// HTML overlay: one tool bar on top (view, mission, design, placement, camera mode), a small
+// HTML overlay: one tool bar on top (view, mission, workshop, placement, camera mode), a small
 // time bar at the bottom (pause, speed, layers), the info card and body labels. No framework.
 
 // place: { onToggle(open) } — "Yerleştir": the placement panel (ui/placePanel.js fills
-// hud.placeRoot) for vehicles and components on the ground. onDesign(): open/close the design
-// panel (its state shows as body.design-open). hud.flightRoot: for ui/flightPanel.js.
+// hud.placeRoot) for vehicles and components on the ground. The vehicle is built only in the
+// "Üretim" workshop (onWorkshop, U). hud.flightRoot: for ui/flightPanel.js.
 // Sims-style time control: ❚❚/▶ and 1× 2× 3× ⏩. onPause() / onRate(rate) (rate 1, 2, 3 or 'auto')
 // and isPaused() come from main.js: during a flight they drive the physics clock (pause holds
 // everything at t_sim), otherwise the scene clock. The log slider sets the scene's day speed.
-export function createHud(root, { views, state, onView, onToggleMode, onMission, onDesign, onWorkshop, place, onPause, onRate, isPaused }) {
+export function createHud(root, { views, state, onView, onToggleMode, onMission, onWorkshop, onUav, place, onPause, onRate, onSpeedSlider, isPaused }) {
   root.innerHTML = `
     <div class="stack">
     <div class="bar top" role="toolbar" aria-label="Sahne">
       <label class="view">Görünüm <select data-act="view" aria-label="Kamera görünümü (1–0)"></select></label>
       <button type="button" data-act="mission" title="Görev kurulumu (M)">Görev</button>
-      <button type="button" data-act="design" title="Araç tasarımı (T)">Tasarım</button>
       <button type="button" data-act="workshop" title="Üretim: aracı parça parça boyutlandırarak kur (U)">Üretim</button>
       <button type="button" data-act="place" aria-pressed="false" title="Araç ve rüzgâr yerleştir, fizikle uçur (B)">Yerleştir</button>
+      <button type="button" data-act="uav" title="İHA / drone: ana üsteki İHA pistinden kumandayla uçur (tasarım: Üretim → İHA)">İHA 🚁</button>
       <button type="button" data-act="mode" aria-pressed="false" title="Kamera modu (C)">Serbest uçuş</button>
     </div>
     <div class="info" aria-live="polite"></div>
@@ -50,8 +50,8 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
   const modeBtn = $('[data-act=mode]');
   modeBtn.addEventListener('click', () => onToggleMode());
   $('[data-act=mission]').addEventListener('click', () => onMission());
-  $('[data-act=design]').addEventListener('click', () => onDesign());
   $('[data-act=workshop]').addEventListener('click', () => onWorkshop());
+  $('[data-act=uav]').addEventListener('click', (e) => { e.currentTarget.blur(); if (onUav) onUav(); });
   const placeBtn = $('[data-act=place]'), placeRoot = $('.place');
   placeBtn.addEventListener('click', () => place.onToggle(placeRoot.hidden));
   const speed = $('[data-act=speed]');
@@ -69,7 +69,9 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
   const baseSpeed = state.timeScale;
   const syncSpeed = () => {
     state.timeScale = baseSpeed * 10 ** Number(speed.value);
-    speedOut.textContent = `${state.timeScale.toPrecision(2)} gün/s`;
+    // 1×/2×/3× run real time; the slider's days per second is the ⏩ rate
+    speedOut.textContent = state.simRate === 'auto' ? `${state.timeScale.toPrecision(2)} gün/s` : `${state.simRate}× gerçek zaman`;
+    speed.classList.toggle('idle', state.simRate !== 'auto');
   };
   const paused = () => (isPaused ? isPaused() : state.paused);
   const syncPause = () => {
@@ -92,6 +94,7 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', String(on));
     }
+    syncSpeed();
   };
   for (const b of rateBtns) {
     b.addEventListener('click', () => {
@@ -106,7 +109,11 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
   syncPause();
   syncRate();
   pause.addEventListener('click', togglePause);
-  speed.addEventListener('input', syncSpeed);
+  speed.addEventListener('input', () => {
+    if (onSpeedSlider) onSpeedSlider();
+    syncSpeed();
+    syncRate();
+  });
   labelsBox.addEventListener('change', () => (state.showLabels = labelsBox.checked));
   orbitsBox.addEventListener('change', () => (state.showOrbits = orbitsBox.checked));
 

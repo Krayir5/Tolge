@@ -33,7 +33,24 @@ def elements(r, v):
     return a * (1 - e) - R_EARTH, a * (1 + e) - R_EARTH, e, inc, a
 
 
-HOLD_TAU, HOLD_TGO_MIN, VR_MAX = 15.0, 15.0, 2000.0   # s, s, m/s: climb shaping onto the perigee (_steer)
+def _time_to_go(dv, m0, F, mdot, max_g=math.inf):
+    """Burn time for a speed gain dv [m/s] at thrust F [N], mass m0 [kg], mass flow mdot [kg/s]:
+    rocket equation (the acceleration F/m grows as the propellant goes) until the max-g throttle cap
+    a_max = max_g·g0, then a constant a_max. A stage already at the cap gets dv / a_max."""
+    if dv <= 0 or F <= 0 or m0 <= 0:
+        return 0.0
+    if mdot <= 1e-9:                                 # no mass flow reported: constant acceleration
+        return dv * m0 / F
+    ve = F / mdot
+    a_max = max_g * 9.80665 if math.isfinite(max_g) and max_g > 0 else math.inf
+    m_cap = min(F / a_max, m0) if math.isfinite(a_max) else 0.0      # mass at which the cap is reached
+    dv_free = ve * math.log(m0 / m_cap) if m_cap > 0 else math.inf
+    if dv <= dv_free:
+        return (m0 - m0 * math.exp(-dv / ve)) / mdot
+    return (m0 - m_cap) / mdot + (dv - dv_free) / a_max
+
+
+HOLD_TGO_MIN = 15.0   # s: shortest time-to-go the terminal law uses (_steer)
 COAST_S = 30.0   # the flight ends this long after insertion: an orbit's coast adds nothing to see
 
 
@@ -54,10 +71,12 @@ class OrbitCutoff:
 
     def _steer(self, sim, t1, y1):
         """Climb shaping onto the target perigee altitude (last stage, above the air). Time to go
-        t_go = (v_p − v_h)/a (v_p: horizontal speed of the target orbit at perigee; a grows as the stage
-        empties, so this overestimates t_go and the climb arrives a little low) and a vertical
-        speed that falls linearly to zero on arrival, v_r,des = 2(h_p − h)/t_go; the thrust is pitched
-        so that a·sinθ = (v_r,des − v_r)/τ + g − v_h²/r. The energy cutoff then leaves the target apogee."""
+        t_go for the remaining Δv = v_p − v_h (v_p: horizontal speed of the target orbit at perigee) from
+        the rocket equation, with the acceleration growing as the stage empties up to the max-g throttle
+        cap (_time_to_go), and an explicit terminal law that arrives at the perigee altitude with zero
+        vertical speed: a_r = 6(h_p − h)/t_go² − 4 v_r/t_go (constant jerk; a lagging v_r tracker overshot
+        as the stage's acceleration grew); the thrust is pitched so that a·sinθ = a_r + g − v_h²/r.
+        The energy cutoff then leaves the target apogee."""
         pr = sim.dyn.vehicle.propulsion
         if pr is not None and pr.stage < pr.n_stages:
             return
@@ -75,9 +94,12 @@ class OrbitCutoff:
         vh = float(np.linalg.norm(v - vr * up))
         rp = R_EARTH + self.target[0] * 1e3
         v_p = math.sqrt(MU_EARTH * (2.0 / rp - 1.0 / self.a_target))
-        t_go = max((v_p - vh) / a, HOLD_TGO_MIN)
-        vr_des = float(np.clip(2.0 * (rp - rn) / t_go, -VR_MAX, VR_MAX))
-        need = (vr_des - vr) / HOLD_TAU + MU_EARTH / rn ** 2 - vh * vh / rn
+        t_go = max(_time_to_go(v_p - vh, float(y1[13]), d["thrust"], d.get("mdot", 0.0),
+                               getattr(pr, "max_g", math.inf) if pr is not None else math.inf), HOLD_TGO_MIN)
+        # explicit terminal law: the vertical acceleration (linear in time) that brings the climb to the
+        # perigee altitude with zero vertical speed in t_go: a_r = 6 Δh / t_go² − 4 v_r / t_go
+        ar = 6.0 * (rp - rn) / (t_go * t_go) - 4.0 * vr / t_go
+        need = ar + MU_EARTH / rn ** 2 - vh * vh / rn
         self.cmd["sin_pitch"] = float(np.clip(need / a, -0.6, 0.9))
 
     def after_step(self, sim, t0, y0, t1, y1):

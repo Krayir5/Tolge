@@ -1,5 +1,6 @@
-// Things the user places on Earth by hand ("Yerleştir"): vehicles and environment components
-// such as wind. Plain data plus helpers; main.js turns each entry into a scene node and the
+// Things on Earth listed in "Yerleştir": vehicles and environment components such as wind.
+// Vehicles are not placed by hand: they always stand on the main base's pad (main.js
+// pinToBase, scene/mainBase.js); only components such as wind go where the user clicks. Plain data plus helpers; main.js turns each entry into a scene node and the
 // editor (ui/placePanel.js) is generated from the field specs below.
 //
 // Entry: { id, type, dir: [x,y,z] unit vector in Earth's body frame, heightM: ground height
@@ -20,7 +21,6 @@ export const placementTypes = {
     fields: [
       { key: 'headingDeg', label: 'Yön', unit: '°', min: 0, max: 359, step: 1, value: 0, hint: 'kuzeyden saat yönünde; eğim bu yöne yatar' },
       { key: 'tiltDeg', label: 'Eğim', unit: '°', min: 0, max: 90, step: 1, value: 0, hint: 'dikeyden' },
-      { key: 'raiseM', label: 'Yerden yükseklik', unit: 'm', min: 0, max: 500, step: 0.5, value: 0 },
     ],
   },
   wind: {

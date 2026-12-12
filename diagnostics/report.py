@@ -63,6 +63,7 @@ class DiagnosisReport:
     propulsion: object = None       # diagnostics.propulsion.PropulsionReport for designs with a propulsion section
     separation: object = None       # diagnostics.separation.SeparationReport for designs with a separation section
     atmosphere: object = None       # diagnostics.atmosphere.AtmosphereReport: layers flown, onset layer, solar effect
+    soi: object = None              # diagnostics.soi.SoiReport: patched-conics SOI transitions (beyond the Earth only)
 
     def to_dict(self):
         t = {k: v for k, v in self.terms.items() if k != "series"}
@@ -74,11 +75,14 @@ class DiagnosisReport:
                 "weather": self.weather.to_dict() if self.weather is not None else None,
                 "propulsion": self.propulsion.to_dict() if self.propulsion is not None else None,
                 "separation": self.separation.to_dict() if self.separation is not None else None,
-                "atmosphere": self.atmosphere.to_dict() if self.atmosphere is not None else None}
+                "atmosphere": self.atmosphere.to_dict() if self.atmosphere is not None else None,
+                "soi": self.soi.to_dict() if self.soi is not None else None}
 
     def text(self):
         parts = [x.text() for x in (self.crew, self.separation, self.propulsion, self.weather) if x is not None]
         tail = [self.atmosphere.text()] if self.atmosphere is not None else []
+        if self.soi is not None and self.soi.left_earth:      # Earth-only flights: nothing to add
+            tail.append(self.soi.text())
         return "\n\n".join(parts + [self._text()] + tail)
 
     def _text(self):
@@ -140,6 +144,8 @@ def diagnose(nominal, actual, scenario=None, *, parametric: bool = True, sample_
     if crew and scenario is not None and actual.crew is not None:
         from .crew import diagnose_crew
         rep.crew = diagnose_crew(scenario, actual, budget_s=budget_s, calm=calm)
+    from .soi import diagnose_soi
+    rep.soi = diagnose_soi(actual)
     if scenario is not None and rep.atmosphere is not None:
         solar_counterfactual(scenario, actual, rep.atmosphere, budget_s=budget_s)
     return rep

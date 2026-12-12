@@ -7,7 +7,16 @@ export const sceneConfig = {
   // Night / eclipse visibility floor (visual only: the physics' solar power and heating still see
   // the true eclipse). Night sides and night ground get a dim moonlit fill instead of black; a
   // vehicle in the Earth's shadow gets a stronger fill and a bright rim outline.
-  nightFloor: [0.11, 0.12, 0.16],
+  // One floor for every surface the Sun does not reach (planets, ground, ridges; clouds at 60 %),
+  // applied on the night side only, plus a dim fixed moonlight that shades slopes and crests, and
+  // a night haze. render/nightLight.js; shaders bodyFrag / terrainFrag.
+  nightFloor: [0.26, 0.29, 0.38],
+  moonlight: [0.16, 0.18, 0.25],
+  nightFog: [0.075, 0.085, 0.11],
+  ridges: true,                      // mountain ranges around the main base (terrain/ridges.js)
+  // The single launch site, "main_base": the active pad. Its surroundings (trees here, the ranges
+  // above) are built around it once; away from it the ground stays plain. renderer _drawTerrain.
+  mainBase: { id: 'main_base', trees: true, treesRadiusM: 5000, treesRadiusLowM: 3200, maxTrees: 4000, maxTreesLow: 1200, treesMaxAglM: 30000 },
   vehicleNight: { fill: [0.2, 0.22, 0.27], rim: [0.55, 0.78, 1.0], rimDay: 0.15, rimNight: 0.75 },
   stars: { count: 7000, seed: 5, galacticTiltDeg: 62, brightness: 1.0 }, // skybox at infinity
   nearStars: { count: 1800, seed: 9, galacticTiltDeg: 62, brightness: 0.7, shell: [6000, 30000] }, // parallax shell

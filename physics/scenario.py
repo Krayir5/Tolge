@@ -306,10 +306,25 @@ def make_dynamics(p: DesignParams, weather=None, rail: bool = False) -> Dynamics
                         ctl.get("steer_after_mps", 40.0), {}) if ctl.get("mode") == "gravity_turn"
            else rate_damper(p.control_torque_max, gain))
     from .atmosphere import exospheric_t_inf
-    return Dynamics(veh, gravity="j2", control_torque=law,
+    gm = gravity_model(p.design)
+    return Dynamics(veh, gravity=gm["dyn"], third_body=gm["third_body"], epoch_days=gm["epoch_days"],
+                    control_torque=law,
                     atm_delta_T=p.atm_delta_T, atm_density_scale=p.atm_density_scale,
                     atm_t_inf=exospheric_t_inf(p.solar_f107, p.geomag_ap),
                     weather=weather if weather is not None and weather.active else None, rail=rail_spec)
+
+
+GRAVITY_MODELS = {"patched_conics": "patched", "j2": "j2", "two_body": "two_body"}
+
+
+def gravity_model(design) -> dict:
+    """environment.gravity of a design: {model, third_body, epoch_days}. The default is patched
+    conics (physics.soi): exactly two-body + J2 near the Earth, SOI hand-offs to the Moon and the
+    planets beyond 250,000 km, at no extra cost for ordinary flights."""
+    g = dict(design.section("environment").get("gravity") or {})
+    model = g.get("model", "patched_conics")
+    return {"model": model, "dyn": GRAVITY_MODELS.get(model, "patched"),
+            "third_body": bool(g.get("third_body", False)), "epoch_days": float(g.get("epoch_days", 0.0))}
 
 
 def design_weather(design):
@@ -367,16 +382,22 @@ def _fin_or_nose(part, design=None):
 
 @dataclass(frozen=True)
 class BirdStrike:
+    """Player-triggered bird strike. ``zone`` (nose | body | fin | engine, physics/birds.py) picks
+    where it hits; empty: a fin part's leading edge, else the nose tip (the former behaviour)."""
     t: float
     part: str = "fin_py"
     mass: float = 1.8          # kg (4 lb certification bird)
     length: float = 0.2        # m
+    zone: str = ""
 
     def to_sim(self, design=None):
-        point, _ = _fin_or_nose(self.part, design)   # fin leading edge or nose tip
-        # bird at rest in the air, hits the leading edge (outward normal +x)
-        return ImpactEvent(self.t, self.part, self.mass, point, [1.0, 0, 0],
-                           restitution=0.0, friction=0.2, impactor_length=self.length, label="bird strike")
+        from .birds import resolve_zone, zone_point
+        d = design or DesignParams().design
+        zone, part = resolve_zone(d, self.zone, self.part)
+        point, normal = zone_point(d, zone, part)
+        # bird at rest in the air, hit head-on by the climbing vehicle (outward normal +x)
+        return ImpactEvent(self.t, part, self.mass, point, normal, restitution=0.0, friction=0.2,
+                           impactor_length=self.length, label="bird strike", zone=zone)
 
 
 @dataclass(frozen=True)
@@ -433,7 +454,7 @@ class EngineCutoff:
 
 EVENT_TYPES = {"bird": BirdStrike, "debris": DebrisGraze, "detach": Detach, "leak": FuelLeak,
                "cutoff": EngineCutoff}
-_TEXT_FIELDS = {"part", "tank"}
+_TEXT_FIELDS = {"part", "tank", "zone"}
 
 
 def event_from_dict(d: dict):
@@ -564,6 +585,9 @@ class Scenario:
             from .separation import SeparationConfig, SeparationMonitor
             tgt = (self.params.target_perigee_km, self.params.target_apogee_km) if self.params.target_apogee_km > 0 else None
             monitors.append(SeparationMonitor(SeparationConfig.from_design(design, self.params), tgt))
+        if dyn.gravity == "patched":             # logs SOI crossings (one norm per step near the Earth)
+            from .soi import SoiMonitor
+            monitors.append(SoiMonitor(dyn.epoch_days))
         return Simulation(dyn, y0, 0.0, self.dt, events=[e.to_sim(design) for e in self.events],
                           guard=guard, record_every=record_every, monitors=monitors,
                           space_dt=self.dt * SPACE_DT_FACTOR)

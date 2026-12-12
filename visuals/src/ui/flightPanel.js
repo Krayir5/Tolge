@@ -26,6 +26,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const tr = (v, d = 0) => (Number.isFinite(v) ? v.toLocaleString('tr-TR', { maximumFractionDigits: d, minimumFractionDigits: d }) : '–');
 
 // Turkish names for the engine's preset designs and weathers (others keep the file's label).
+const SOI_TR = { earth: 'Dünya', moon: 'Ay', sun: 'Güneş', venus: 'Venüs', mars: 'Mars' };
 export const DESIGN_NAMES = {
   sounding_rocket: 'Sonda roketi (2,9 t)', crewed_hop: 'İnsanlı roket (2 yolcu)', high_school_rocket: 'Lise roketi (3,2 kg)',
   university_rocket: 'Üniversite roketi (25 kg)', sounding_rocket_heavy_payload: 'Sonda roketi + ağır yük',
@@ -312,6 +313,7 @@ export function createFlightPanel(root, deps) {
 
   function eventText(e) {
     switch (e.kind) {
+      case 'soi': return ['Etki küresi geçişi', `${SOI_TR[e.from] || e.from} → ${SOI_TR[e.to] || e.to}, ${tr(e.r_rel_km, 0)} km`, ''];
       case 'impact': return [/bird/.test(e.label) ? 'Kuş çarpması' : 'Enkaz çarpması', `${partName(e.part)}${e.fractured ? ', kırıldı' : ''}`, 'bad'];
       case 'detach': return ['Parça koptu', partName(e.part), 'bad'];
       case 'aero_overload': return ['Aşırı yükle koptu', partName(e.part), 'bad'];

@@ -12,3 +12,4 @@ from .crew import CrewReport, diagnose_crew  # noqa: F401
 from .propulsion import PropulsionReport, diagnose_propulsion  # noqa: F401
 from .separation import SeparationReport, diagnose_separation  # noqa: F401
 from .atmosphere import AtmosphereReport, layer_exposure  # noqa: F401
+from .soi import SoiReport, diagnose_soi  # noqa: F401

@@ -40,12 +40,14 @@ physics/            çekirdek fizik motoru
   integrators.py    RK4 adımı + sabit adımlı integratör (NumPy/CuPy bağımsız)
   gravity.py        iki cisim + J2 ivmesi, yörünge sürüklemesi (balistik katsayı, dönen atmosfer),
                     J2 seküler RAAN/perije kayması, dairesel yörünge bozunum hızı
+  soi.py            etki küreleri (patched conics): Dünya, Ay, Venüs, Mars; baskın cisim ve geçiş günlüğü
   atmosphere.py     beş katmanlı atmosfer (troposfer → ekzosfer): 0–86 km ISA/US76, üstü US76
                     termosfer sıcaklığı + düzgün yoğunluk; güneş etkinliği (F10.7, Ap), ekzosfer tabanı,
                     serbest yol, Knudsen sayısı; standart dışı gün (ΔT_ISA), yoğunluk dağılımı (1+δρ)
   frames.py         kuaterniyonlar, yön kosinüs matrisleri, yönelim yardımcıları
   mass_properties.py parçalar, montaj, paralel eksen teoremi, Δm / Δr_cm / ΔI
   impact.py         kuş çarpması / enkaz sıyırması itkisi, tepe yük, kırılma kontrolü
+  birds.py          oyuncunun kuş çarpması: bölge (burun/gövde/kanatçık/motor), enerji, WARN/CRIT, teşhis
   aero.py           sirkülasyonlu taşıyıcı yüzeyler (Kutta–Joukowski), gövde aerodinamiği, asimetri
   vehicle.py        6 serbestlik dereceli değişken kütleli dinamik; her denklem terimi ayrı raporlanır
   simulator.py      adım adım ilerleyen olay güdümlü RK4: çarpma → kırılma → kopma, canlı olay ekleme
@@ -84,6 +86,7 @@ diagnostics/        artık tabanlı tasarım hatası teşhisi
   residuals.py      nominal ve gerçek uçuş arasındaki kanal artıkları, eşik aşımı (başlangıç anı)
   attribution.py    denklem terimi, tasarım parametresi ve olay bazlı kök neden atfı
   report.py         uçuş evreleri ve kısa nicel kök neden raporu
+  soi.py            etki küresi geçişlerinin özeti (Dünya küresinden çıkan uçuşlar)
   subsystems.py     uydu testi artıkları, alt sistem kök nedeni, fırlatma/uçuş ↔ uydu alanı ayrımı
   station.py        istasyon artıkları, belirtiler, olay / denklem terimi / parametre atfı
   crew.py           mürettebat hayatta kalma teşhisi: karşı-olgusal olay / parametre atfı
@@ -446,6 +449,31 @@ verilirse son kademe, yörünge enerjisi hedefe ulaşınca (vis-viva, yarı büy
 Elde edilen yerberi, yeröte, dışmerkezlik ve eğim `orbit` olayında ve `SimResult.orbit` alanında
 raporlanır. Yerberi 100 km'nin üstündeyse uçuş 30 s süzülmeden sonra biter.
 
+**Hazır yörünge fırlatıcısı (`visuals/src/design/orbital_satellite_launcher.json`):** Üretim'in
+"Orbital Satellite Launcher (LEO Demo)" şablonu (`visuals/src/design/presets.js` ile aynı belge).
+2 kademe LOX/RP-1, 29,5 m, 53,4 t: dengeleyici kanatçıklı 760 kN 1. kademe, 110 km'de atılan kaporta,
+70 kN / 345 s vakum üst kademesi, 300 kg uydu. Ana üsten 400 km LEO hedefinde ~397 × 408 km'ye girer,
+uyduyu ~180 gün ömürlü yörüngeye bırakır; ön kontrolde bulgu yoktur. `tests/test_orbital_launcher_preset.py`
+sakin havada ve yan rüzgârda uçurur (NaN/Inf yok, kırılma yok, kademe → kaporta → uydu sırası).
+
+**Uzay istasyonu modülü fırlatıcısı (`visuals/src/design/space_station_launcher.json`):** Üretim'in
+"Space Station Module Launcher (LEO Demo)" şablonu. 2 kademe LOX/RP-1, 43,1 m, 187 t: 2700 kN 1. kademe
+(kalkışta T/W 1,47, kanatçıklarla basınç merkezi ağırlık merkezinin 1 çaptan fazla arkasında), 110 km'de
+atılan 4,6 m kaporta, 240 kN / 348 s vakum üst kademesi, 2 t uzay istasyonu çekirdek modülü. Ana üsten
+400 km LEO hedefinde ~398 × 403 km'ye girer, modülü ~475 gün ömürlü yörüngeye bırakır. Max-Q'da burun
+eğilmesi sınırın %0,3'ü; ön kontrolde bulgu yoktur. `tests/test_station_launcher_preset.py` sakin havada
+ve yan rüzgârda uçurur.
+
+**Yörüngede kalan araçlar (`physics/orbiter.py`):** bırakılan uydu ya da istasyon modülü fırlatma koşusu
+bittikten sonra da izlenir: yama konik / SOI yerçekimi (`physics/soi.py`, LEO'da Dünya iki cisim + J2),
+termosfer sürüklemesi, Güneş yönünden silindirik Dünya gölgesi ve güç dengesi (güneşte panel, tutulmada
+batarya; istasyon 9 kW / 4,2 kW yük / 24 kWh, uydu 600 W / 320 W / 1,2 kWh). RK4, 10 s adım, tur başına
+~550 adım. Tasarımda faydalı yükün cinsi `separation.payload.kind` (`satellite` | `station`) ile yazılır;
+3B tasarımdan çeviri bunu yükün adından seçer. Sunucunun `done` mesajı aracı `orbiter` alanında taşır;
+sahne onu oradan devralıp uçurmaya devam eder. Test: iki araç da üç tur boyunca yörüngede kalır
+(irtifa 400 ± 30 km, turun ~%63'ü güneşte, tur başına bir tutulma, batarya %50'nin altına inmez,
+NaN/Inf yok).
+
 **3B tasarımdan fizik tasarımına (`config/visual_design.py`):** 3B sahnede tasarlanan roket
 (burun, faydalı yük, tank, motor, gövde, kanatçık, kademe numaraları) `mergen.design/1`
 belgesine çevrilir. Kütleler sahnedeki ince cidar analiziyle aynıdır. Çift bileşenli tanklar,
@@ -455,7 +483,7 @@ Sunucu ucu: `POST /api/designs/visual {design}`.
 
 ```
 Mergen-1 (2 kademe, LOX/RP-1, 47,6 t): 1. kademe 163,7 s'de söner, 165,7 s'de ayrılır;
-2. kademe hedef yerberi irtifasına tırmanıp 200 × 400 km hedefe karşı 198 × 405 km'de kesilir.
+2. kademe hedef yerberi irtifasına tırmanıp 200 × 400 km hedefe karşı 200 × 405 km'de kesilir.
 ```
 
 ## Ayrılmalar: kademe, burun kaplaması ve uydu bırakma
@@ -501,9 +529,13 @@ hız) kadar yürütülür; diğerleri `orbiting` veya `reentering` olarak sını
 küçük işaretler olarak görünürler.
 
 **Yörüngeye giriş güdümü:** son kademede atmosfer üstünde tırmanış, hedef yerberi irtifasına
-yatay olarak varacak şekilde biçimlenir. Kalan süre t_go = (v_p − v_h)/a ve istenen dikey hız
-v_r = 2(h_p − h)/t_go olur. Enerji hedefe ulaşınca motor kesilir. Mergen-1, 200 × 400 km hedefe
-karşı 198 × 405 km yörüngeye girer.
+yatay olarak varacak şekilde biçimlenir. Kalan süre t_go roket denkleminden hesaplanır: kademe
+boşaldıkça ivme büyür (Δv = v_e ln(m₀/m₁)), max-g gaz kısma sınırına gelince sabit kalır. Dikey
+ivme açık bir uç yasasıyla seçilir: a_r = 6(h_p − h)/t_go² − 4 v_r/t_go, yani tırmanış yerberi
+irtifasına sıfır dikey hızla varır. Eski yasa (t_go = (v_p − v_h)/a, v_r'yi 15 s gecikmeyle izleyen)
+süreyi fazla buluyor, ivme büyüdükçe hedefi aşıp basık yörünge bırakıyordu. Enerji hedefe ulaşınca
+motor kesilir. Mergen-1: 200 × 400 km hedefe 200 × 405, 300 × 400 km hedefe 298 × 407 km (yan
+rüzgârda 297 × 406). 80 kN üst kademesi 400 km dairesel hedef için zayıf kalır (~250 × 555 km).
 
 **Hata enjeksiyonu (DesignParams):**
 
@@ -769,6 +801,30 @@ katmanı satır yoluyla raporlanır.
    uydunun yörünge bozunumu 17 → 193 m/gün olur; yoğunluk ×11,4 > zarf ×3,
    yani dış uzay havası.
 
+## Kütle çekimi: etki küreleri (patched conics, `physics/soi.py`)
+
+Tam N-cisim toplamı düşük donanımda her RK4 adımında pahalıdır. Bunun yerine bir anda tek bir
+cisim baskındır: aracı içine alan en küçük etki küresinin sahibi,
+
+    r_SOI = a (m / M)^(2/5)      (Dünya ≈ 925.000 km, Ay ≈ 66.000 km, Venüs ≈ 616.000 km, Mars ≈ 577.000 km)
+
+Araç o cismin çevresinde iki cisim koniği izler; küre sınırını geçince merkez ve yörüngenin
+referansı değişir (`SoiMonitor`, günlüğe `{"kind": "soi", "from", "to", "r_rel_km", "v_rel_kms"}`).
+Durum Dünya merkezli (ECI) kalır; çerçeve ivmesi eklenerek cisme göre hareket tam konik olur.
+Gök cisimleri dairesel yörüngelidir (J2000 ortalama boylamları), birkaç trigonometri çağrısı.
+250.000 km altında efemeris hiç hesaplanmaz: her fırlatma, yörünge ve dönüş eski iki cisim + J2
+modeliyle aynı sonucu aynı maliyetle verir. İsteğe bağlı `third_body` Dünya küresi içinde Ay ve
+Güneş'in gelgit etkisini ekler.
+
+Tasarım dosyasında (varsayılan `patched_conics`):
+
+```yaml
+environment:
+  gravity: {model: patched_conics, third_body: false, epoch_days: 0}   # ya da j2 / two_body
+```
+
+Teşhis raporu (`diagnostics/soi.py`) Dünya küresinden çıkan uçuşlarda geçişleri listeler.
+
 ## Tasarım hatası teşhisi nasıl çalışır?
 
 1. **Artıklar:** nominal ve bozulmuş uçuş ortak bir zaman ızgarasına örneklenir.
@@ -960,6 +1016,39 @@ Her kare `clock` alanını taşır: `t_sim`, hız, duraklatma durumu, kare aral�
 nedeni. `done` iletisi ulaşılan hızı ve anomalileri özetler. Roket ve istasyon koşuları aynı
 `drive` döngüsünü kullanır.
 
+## İHA / drone (`physics/uav.py`, `ui/uav_run.py`)
+
+Ana üssün içinde, ana rampanın kuzeybatısında (~920 m) ayrı bir **İHA pisti ve hangarı** var (30 m beton
+pist, sarı halka ve H işareti, küçük hangar, rüzgâr çorabı, ana yola bağlanan yol). Yeni bir harita yok:
+tesis aynı `main_base` ağının parçası, başka hiçbir yapının ve yolun üstüne binmez.
+
+- **Fizik:** çok rotorlu (4 / 6 / 8, X düzeni) 6 serbestlik dereceli gövde, sabit adımlı RK4 (10 ms),
+  birinci dereceden motor gecikmesi, istenirse kaldırma kanadı (dikey kalkışlı melez). Yoğunluk,
+  sıcaklık ve rüzgâr `physics/environment.py`'den gelir; `timeline` ile değişen hava uçuş sürerken
+  İHA'ya ulaşır (rüzgâr, yağmur, bulutta buzlanma). Askıda güç ideal disk kuramıyla
+  (`F^1.5 / sqrt(2ρA) / η`), batarya soğukta kapasite kaybeder (15 °C altında ~%1/K).
+- **Kumanda:** `throttle / pitch / roll / yaw` çubukları (−1..1) ve üç mod: *Elle (dengeli)* (çubuk =
+  eğim açısı, gaz = kolektif), *İrtifa tutma* (gaz = tırmanma hızı) ve *Konum tutma* (çubuk = hız,
+  bırakınca olduğu yerde durur). `takeoff` 15 m'ye tırmanıp konum tutar, `land` olduğu yere iner ve
+  motorları durdurur. Karıştırıcı arızaya duyarlıdır (ESC devir bilgisi): zayıflayan rotoru hesaba
+  katar, itki yetmezse önce sapmadan (yaw) vazgeçer; altı rotorlu araç bir rotor kaybında inebilir,
+  dört rotorlu düşer.
+- **Hasar:** gövde (yük çarpanı), her rotor (itki), motorlar / ESC (sıcaklık), aviyonik + kamera (yağmur
+  sızdırmazlığı), batarya (deşarj hızı, kalan şarj), kanat (dinamik basınç). Her parçanın anlık yükü,
+  tepe değeri, sağlığı ve nedeni var; sağlık yalnızca düşer. Kuş çarpması 150 m altında rastgele (uçulan
+  yol ve irtifayla) ya da oyuncu tetikler; enerji `½ m v²` ve bölgenin kırılma enerjisiyle hasar verir.
+  4 m/s üstü dikey hızla (ya da 45° eğimle) yere değmek düşmedir.
+- **Günlük:** her olay `INFO / WARN / CRIT` düzeyinde, aynı anahtar 5 sn (yağmur, rüzgâr: 15 sn) içinde
+  tekrar yazılmaz.
+- **Sunucu:** `POST /api/uav` canlı bir oturum açar (tek koşu kuralı: bir roket uçuşu İHA'yı bitirir, tersi
+  de). `POST /api/runs/<id>/control` çubuk / mod / komut, `/trigger` kuş, `/clock` ❚❚ ve 1× / 2× / 3×
+  (en çok 3×), `/stop`. Kareler 20 Hz (düşük güç: 10 Hz); bir saatlik oturumda belleği sınırlamak
+  için eski kareler boşaltılır. 30 sn duvar saati kuralı toplu uçuşlar içindir: oturumu pilot bitirir
+  (en çok 1 saat benzetim, ya da düşünce).
+- **Testler:** `tests/test_uav.py` (kalkış, çubuk girdileri, modlar, rüzgâr / yağmur / buzlanma / zamanla
+  değişen hava, kuş çarpması ve rotor kaybı, batarya, düşme, günlük kısıtlama, sunucu oturumu, tesisin
+  üs içindeki yeri).
+
 ## Arayüz
 
 - **Tasarım parametreleri:** itki, Isp, kanatçık eğim hatası, yanal ağırlık
@@ -1019,7 +1108,7 @@ telemetride irtifa, menzil, Mach, q, hücum açısı, yanal yük, KM kayması, k
 ve motor kesme olayları canlı tetiklenir. Tam teşhis raporu açılır bir kutuda görünür. Sahne fizik hesabı yapmaz; tüm fizik `physics/` içindedir. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.
 Çalıştırma ve özelleştirme: [visuals/README.md](visuals/README.md).
 
-**Tasarım hatası işareti.** "Araç tasarımı" sekmesinin yanındaki işaret (⛔ kritik, ⚠ uyarı,
+**Tasarım hatası işareti.** **Üretim** atölyesindeki işaret (tek araç kurucusu; ayrı "Tasarım" sekmesi yoktur) (⛔ kritik, ⚠ uyarı,
 yanında bulgu sayısı) `diagnostics/design_check.py` denetimlerinden beslenir. Tasarım her
 değiştiğinde `POST /api/designs/visual/check` ile yeniden denetlenir (ilk sefer ~25 ms, sonra ~1 ms).
 Denetimler şunlardır:

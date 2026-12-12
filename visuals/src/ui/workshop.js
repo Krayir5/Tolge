@@ -7,7 +7,9 @@
 // vehicle where they should go); the "Şekil" panel edits the rest (material, propellant, wall,
 // thrust…). Undo / redo, duplicate, delete, stack order and the live analysis (length, mass, T/W,
 // errors) are always at hand. "Bitti" hands the design to the scene (same schema as
-// design/presets.js), "Vazgeç" drops the edits.
+// design/presets.js), "Vazgeç" drops the edits, "Fırlat" hands it over and launches it from the
+// main base. This is the only builder: the pre-launch fault badge (⛔/⚠, ui/designReport.js), the
+// full analysis report, templates and JSON export / import live here too.
 //
 // Parts stay a stack from the nose (top) to the tail (bottom), as the analysis and the physics
 // conversion need: a shape's place is its position in that stack, not a free 3D position.
@@ -15,8 +17,10 @@
 import { analyzeDesign } from '../design/analysis.js';
 import { buildRocketMesh } from '../design/rocketMesh.js';
 import { materials, propellants, componentTypes } from '../design/materials.js';
-import { FIELDS, DEFAULTS } from './designPanel.js';
+import { FIELDS, DEFAULTS } from '../design/fields.js';
+import { analysisHtml, createFaultBadge, downloadJson } from './designReport.js';
 import { createWorkshopView } from '../render/workshopView.js';
+import { mountUavBuilder } from './uavBuilder.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const fmt = (v, d = 0) => (Number.isFinite(v) ? v.toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d }) : '–');
@@ -109,12 +113,27 @@ export function setDimension(c, key, value) {
 // ------------------------------------------------------------------ the workshop
 
 // deps: { getDesign(), onApply(design) }
-export function createWorkshop(root, { getDesign, onApply }) {
+// opts: getDesign(), onApply(design), presets ({ key: design }), onLaunch() (after onApply: fly it
+// from the main base), onUav(design) (the UAV / drone section, ui/uavBuilder.js: fly it from the
+// base's UAV pad), and returns { show, hide, setFindings(list), open }.
+// One line under a ready-made rocket's name: stages, height, what it carries.
+export function presetBlurb(p) {
+  const cs = p.components || [];
+  const stages = new Set(cs.map((c) => c.stage)).size;
+  const sat = cs.filter((c) => c.type === 'payload').reduce((m, c) => m + (c.mass || 0), 0);
+  let h = 0;
+  for (const c of cs) if (c.type !== 'fins') h += (c.length || 0) - (c.overlap || 0);
+  return `${stages} kademe · ${h.toFixed(1)} m${sat ? ` · ${sat} kg yük` : ''}`;
+}
+
+export function createWorkshop(root, { getDesign, onApply, presets = {}, onLaunch = null, onUav = null }) {
   root.innerHTML = `
     <div class="ws-top">
       <button type="button" class="primary" data-act="done" title="Tasarımı sahneye al">Bitti</button>
       <button type="button" data-act="cancel" title="Değişiklikleri at (Esc)">Vazgeç</button>
+      <button type="button" class="launch" data-act="launch" title="Tasarımı sahneye al ve ana üsten fırlat">Fırlat 🚀</button>
       <strong class="ws-title">Üretim</strong><input type="text" data-k="name" maxlength="40" aria-label="Araç adı">
+      <span data-out="faults"></span>
       <span class="ws-sep"></span>
       <button type="button" data-act="undo" title="Geri al (Ctrl+Z)" aria-label="Geri al">↶</button>
       <button type="button" data-act="redo" title="Yinele (Ctrl+Shift+Z)" aria-label="Yinele">↷</button>
@@ -137,9 +156,22 @@ export function createWorkshop(root, { getDesign, onApply }) {
         <label class="ws-snap">Izgara adımı <select data-k="snap">${SNAPS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
       </div>
       <aside class="ws-side">
+        <section class="ws-presets"><h4>Hazır roketler <small>tek tıkla yükle (geri alınabilir)</small></h4>
+          <div class="preset-list">${Object.entries(presets).map(([k, p]) => `<button type="button" data-preset="${esc(k)}"
+            title="${esc(p.name)}: tasarımı yükle (Ctrl+Z ile geri alınır)"><b>${esc(p.name)}</b><small>${esc(presetBlurb(p))}</small></button>`).join('')}</div></section>
         <section class="ws-shapes"><h4>Şekiller</h4><div class="tiles">${Object.entries(componentTypes).map(([k, n]) =>
           `<button type="button" class="tile" data-shape="${k}" title="${esc(n)}: tıkla ya da araca sürükle">${shapeIcon(k)}<span>${esc(n)}</span></button>`).join('')}</div></section>
         <section class="ws-inspect" data-out="inspect"></section>
+        <div data-out="uav"></div>
+        <details class="ws-more" data-k="analysis-box"><summary>Analiz <small>boyut, ham madde, kütle, kademeler</small></summary>
+          <div class="ws-report" data-out="analysis"></div></details>
+        <details class="ws-more"><summary>Dosya</summary>
+          <div class="ws-file">
+            <button type="button" data-act="dl-design">Tasarımı indir (JSON)</button>
+            <button type="button" data-act="dl-physics" title="physics/ Part / Engine biçimi: kg, m, kg·m², N; +x burna doğru, orijin taban">Fizik parçalarını indir (JSON)</button>
+            <label class="block">Tasarım içe aktar (JSON yapıştır)<textarea data-k="import" rows="4" spellcheck="false"></textarea></label>
+            <button type="button" data-act="import">İçe aktar</button><span class="import-msg" role="status"></span>
+          </div></details>
       </aside>
     </div>
     <div class="ws-bottom" data-out="summary" aria-live="polite"></div>`;
@@ -166,9 +198,72 @@ export function createWorkshop(root, { getDesign, onApply }) {
     if (full) {
       renderList();
       renderInspect();
+      renderReport();
     }
     renderSummary();
+    renderFaults();
   }
+  // The full report, only while its box is open (cheap, but no work for a closed box).
+  function renderReport() {
+    if ($('[data-k=analysis-box]').open) $('[data-out=analysis]').innerHTML = analysisHtml(analysis);
+  }
+  // Fault badge: the draft's own input errors (live) and the checks of the vehicle in the scene
+  // (pre-launch design check, last flight's limits: main.js) while the draft is that vehicle.
+  const faults = createFaultBadge($('[data-out=faults]'));
+  let outside = [];
+  function renderFaults() {
+    const input = analysis && !analysis.ok ? analysis.errors.map((e) => {
+      const m = /^(.+?):\s*(.+)$/.exec(e);
+      return { code: 'input', severity: 'critical', title: m ? `Girdi hatası: ${m[2]}` : `Girdi hatası: ${e}`, message: e,
+        components: m ? [m[1]] : [], params: {}, fix: 'Parçayı seçip bu alanı geçerli bir değerle düzeltin.', source: 'input' };
+    }) : [];
+    const same = design && snapshot() === JSON.stringify(getDesign());
+    const list = [...input, ...(same ? outside.filter((f) => f.source !== 'input') : [])];
+    faults.setFindings(list);
+    const crit = list.some((f) => f.severity === 'critical');
+    const L = $('[data-act=launch]');
+    L.hidden = !onLaunch;
+    L.disabled = !analysis.ok || crit;
+    L.title = crit ? 'Kritik hata var: fırlatma engellendi (⛔ işaretine tıkla)' : 'Tasarımı sahneye al ve ana üsten fırlat';
+  }
+  $('[data-k=analysis-box]').addEventListener('toggle', renderReport);
+  $('[data-act=launch]').addEventListener('click', () => {
+    if (!analysis.ok || !onLaunch) return;
+    onApply(structuredClone(design));
+    hide();
+    onLaunch();
+  });
+  root.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => {
+    const p = presets[b.dataset.preset];
+    if (!p) return;
+    design = structuredClone(p);
+    $('[data-k=name]').value = design.name;
+    sel = -1;
+    changed();
+    commit();
+    fit();
+  }));
+  const slugName = () => (design.name || 'arac').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  $('[data-act=dl-design]').addEventListener('click', () => downloadJson(`${slugName()}-tasarim.json`, design));
+  $('[data-act=dl-physics]').addEventListener('click', () => {
+    if (analysis.ok) downloadJson(`${slugName()}-fizik.json`, analysis.physics);
+  });
+  $('[data-act=import]').addEventListener('click', () => {
+    const msg = $('.import-msg');
+    try {
+      const d = JSON.parse($('[data-k=import]').value);
+      if (!d || !Array.isArray(d.components)) throw new Error('"components" dizisi yok');
+      design = { name: String(d.name || 'Araç'), components: d.components };
+      $('[data-k=name]').value = design.name;
+      sel = -1;
+      changed();
+      commit();
+      fit();
+      msg.textContent = 'İçe aktarıldı (Geri al ile dönebilirsin).';
+    } catch (err) {
+      msg.textContent = `Geçersiz JSON: ${err.message}`;
+    }
+  });
   function restore(s) {
     design = JSON.parse(s);
     sel = Math.min(sel, design.components.length - 1);
@@ -264,7 +359,8 @@ export function createWorkshop(root, { getDesign, onApply }) {
     else if (k === 'arrowdown') cmd('down');
     else if (k === 'f') fit();
     else if (k === 'escape') {
-      if (sel >= 0) select(-1);
+      if (faults.open) faults.close();
+      else if (sel >= 0) select(-1);
       else hide();
     } else return;
     e.preventDefault();
@@ -640,8 +736,17 @@ export function createWorkshop(root, { getDesign, onApply }) {
     ruler.textContent = `${mm(L)} mm`;
   }
 
+  if (onUav) mountUavBuilder($('[data-out=uav]'), { onFly: (d) => { hide(); onUav(d); } });
+
   root.hidden = true;
-  return { show, hide, get open() { return open; } };
+  return {
+    show, hide, get open() { return open; },
+    // findings of the vehicle in the scene (main.js: input errors, design check, flight limits)
+    setFindings(list) {
+      outside = list || [];
+      if (open) renderFaults();
+    },
+  };
 }
 
 // ------------------------------------------------------------------ small things

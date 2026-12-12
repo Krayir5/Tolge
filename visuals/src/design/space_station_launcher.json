@@ -1,0 +1,13 @@
+{
+  "name": "Space Station Module Launcher (LEO Demo)",
+  "components": [
+    { "type": "nose", "name": "Modül kaportası", "stage": 2, "length": 4.6, "diameter": 2.6, "wall": 5, "material": "cfrp" },
+    { "type": "payload", "name": "Uzay istasyonu çekirdek modülü", "stage": 2, "length": 4.0, "diameter": 2.6, "mass": 2000 },
+    { "type": "tank", "name": "2. kademe tankı", "stage": 2, "length": 7.5, "diameter": 2.6, "wall": 4, "material": "al2195", "propellant": "lox-rp1", "fill": 96, "pressureBar": 3 },
+    { "type": "engine", "name": "2. kademe vakum motoru", "stage": 2, "length": 2.0, "diameter": 1.6, "mass": 480, "material": "inconel718", "thrust": 240, "isp": 348 },
+    { "type": "body", "name": "Ara kademe", "stage": 1, "length": 2.6, "diameter": 2.8, "wall": 5, "material": "cfrp", "overlap": 2.0 },
+    { "type": "tank", "name": "1. kademe tankı", "stage": 1, "length": 22, "diameter": 2.8, "wall": 6, "material": "al2219", "propellant": "lox-rp1", "fill": 97, "pressureBar": 3.5 },
+    { "type": "engine", "name": "1. kademe motoru", "stage": 1, "length": 2.4, "diameter": 2.4, "mass": 2900, "material": "inconel718", "thrust": 2700, "isp": 292 },
+    { "type": "fins", "name": "Dengeleyici kanatçıklar", "stage": 1, "count": 4, "root": 6.0, "tip": 2.4, "span": 4.0, "thickness": 20, "material": "al2219" }
+  ]
+}

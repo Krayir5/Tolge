@@ -289,7 +289,14 @@ def to_physics_design(design: dict, name: str = "my_design", label: str | None =
         noses = [q["name"] for q in parts if q["stage"] == top and q["kind"] == "structure" and q.get("nose")]
         if noses:
             sep["fairing"] = {"parts": noses, "alt_km": 110.0, "q_max_kpa": 0.1, "dv_mps": 2.0, "pieces": 2}
-        sep["payload"] = {"parts": sat, "delay_s": 10.0, "dv_mps": 0.6, "observe_s": 20.0}
+        # what stays in orbit after deployment (physics/orbiter.py): a station module or a satellite
+        from physics.orbiter import payload_kind
+        pays = [c for c in comps if c.get("type") == "payload" and int(c.get("stage", 1) or 1) == top]
+        kind = "station" if any(payload_kind(c.get("name", "")) == "station" for c in pays) \
+            or payload_kind(design.get("name", "")) == "station" else "satellite"
+        sep["payload"] = {"parts": sat, "delay_s": 10.0, "dv_mps": 0.6, "observe_s": 20.0, "kind": kind,
+                          "diameter_m": max((float(c["diameter"]) for c in pays), default=1.0),
+                          "name": str(pays[0].get("name") or "Uydu") if pays else "Uydu"}
     if upper or "payload" in sep:
         doc["separation"] = sep
     if pp["type"] == "solid":

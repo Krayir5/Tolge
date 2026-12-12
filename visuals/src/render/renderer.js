@@ -17,9 +17,13 @@ import {
 import { bakeTexture, bakeDetailTile } from '../textures/procedural.js';
 import { createEarthTerrain } from '../terrain/earthTerrain.js';
 import { buildPatch, patchIsStale } from '../terrain/surfacePatch.js';
-import { buildScatter, scatterIsStale } from '../terrain/scatter.js';
+import { buildScatter } from '../terrain/scatter.js';
+import { ribbonStrip } from './ribbon.js';
+import { buildRidges, ridgesAreStale, ridgeAnchor } from '../terrain/ridges.js';
+import { moonDir, fogColor } from './nightLight.js';
 import { windVectorENU } from '../scene/placements.js';
 import { fxPrimitives } from '../scene/flightFx.js';
+import { birdPrimitives } from '../scene/birdStrike.js';
 import { LAYERS, MARKS, limbCircle } from '../scene/atmosphereLayers.js';
 
 const smoothstep = (a, b, x) => {
@@ -191,7 +195,9 @@ export class Renderer {
       const pads = terrain.setPads ? scene.nodes.filter((n) => n.cfg.kind === 'pad' && n.cfg.active && n.cfg.ground && n.cfg.ground.body === id)
         .map((n) => {
           const half = n.cfg.realRadiusKm * 1000;
-          return { dir: n.cfg.ground.dir, heightM: n.cfg.levelM ?? n.cfg.ground.heightM, radiusM: half * 1.5 + 4, blendM: Math.max(30, half * 1.5), planetM: Rm };
+          // the main base (scene/mainBase.js) brings its own grading radius, blend and clearings
+          return { dir: n.cfg.ground.dir, heightM: n.cfg.levelM ?? n.cfg.ground.heightM, radiusM: n.cfg.levelRadiusM ?? half * 1.5 + 4,
+            blendM: n.cfg.levelBlendM ?? Math.max(30, half * 1.5), treeFreeM: n.cfg.treeFreeM, lushM: n.cfg.lushM, clear: n.cfg.clearings, planetM: Rm };
         }) : [];
       const padKey = pads.map((k) => `${k.dir.map((v) => v.toFixed(7)).join()}:${k.heightM.toFixed(2)}:${Math.round(k.radiusM)}`).join('|');
       let p = this.patches.get(id);
@@ -208,28 +214,48 @@ export class Renderer {
         p = upload(p, buildPatch(terrain, local, Math.max(altM, 1), Rm, rings, segments, aglM));
         this.patches.set(id, p);
       }
-      // Trees and rocks within ~1.4 km, only when low enough to see them.
+      // The main base (the single active launch pad, terrain/ridges.js ridgeAnchor): its
+      // surroundings, simple trees and the mountain ranges, are built around it once and stay put
+      // through a launch; away from the base the ground stays plain (no props anywhere else).
+      const mb = this.config.mainBase || {};
+      const base = ridgeAnchor(local, pads, Rm);
+      // Trees in a belt around the base (low-poly, the terrain shader: haze and night floor too),
+      // until they are below a pixel.
       let sc = this.scatters.get(id);
-      const scatterOn = this.config.scatterProps === true && aglM < 2500;   // background props: off
-      // Vehicles standing on this body get a clearing (no trees through a rocket).
+      const scatterOn = mb.trees !== false && base && aglM < (mb.treesMaxAglM || 30000);
+      // The pad and vehicles standing on this body get a clearing (no trees through a rocket).
       const clear = scene.nodes.filter((n) => n.cfg.kind === 'vehicle' && n.cfg.ground && n.cfg.ground.body === id)
-        .map((n) => ({ dir: n.cfg.ground.dir, radiusM: Math.max(14, (n.cfg.radius / upm) * 2.5) }));
+        .map((n) => ({ dir: n.cfg.ground.dir, radiusM: Math.max(14, (n.cfg.radius / upm) * 2.5) }))
+        .concat(...pads.map((k) => k.clear || [{ dir: k.dir, radiusM: k.radiusM + k.blendM }]));
       const clearKey = clear.map((k) => `${k.dir.map((v) => v.toFixed(6)).join()}:${Math.round(k.radiusM)}`).join('|');
       const nowS = performance.now() / 1000;
       const moved = sc && sc.clearKey !== clearKey && nowS - sc.builtS > 0.5; // throttled while dragging
-      if (scatterOn && (!sc || moved || scatterIsStale(sc.at, local, Rm))) {
-        const low = this.quality.texture <= 512, radiusM = low ? 900 : 1400;
+      if (scatterOn && (!sc || moved || ridgesAreStale({ center: sc.at.center }, base, Rm, 50))) {
+        const low = this.quality.texture <= 512;
+        const radiusM = low ? (mb.treesRadiusLowM || 1800) : (mb.treesRadiusM || 3000);
         if (sc) sc.parts.forEach((part) => upload(part, null));
-        const built = buildScatter(terrain, local, Rm, { radiusM, maxTrees: low ? 1500 : 7000, clear });
+        const built = buildScatter(terrain, base, Rm, { radiusM, cellM: Math.max(30, radiusM / 70), maxTrees: low ? (mb.maxTreesLow || 900) : (mb.maxTrees || 3000), clear });
         sc = {
           clearKey, builtS: nowS,
-          at: { center: normalize(local), radiusM }, // where it was built (also when nothing grows)
+          at: { center: base, radiusM }, // where it was built (also when nothing grows)
           parts: built ? built.chunks.map((ch) => upload(null, { ...ch, origin: built.origin })) : [],
         };
         this.scatters.set(id, sc);
       }
       const meshes = [p];
       if (scatterOn && sc) meshes.push(...sc.parts);
+      // Mountain ranges around the main base (terrain/ridges.js): fixed through a launch, so they
+      // stay in view as the rocket climbs; drawn as long as the ground is. Same shader, haze and
+      // night floor as the ground.
+      const ridgesOn = this.config.ridges !== false && base;
+      let rg = (this.ridges || (this.ridges = new Map())).get(id);
+      if (ridgesOn && (!rg || rg.padKey !== padKey || ridgesAreStale(rg, base, Rm))) {
+        const data = buildRidges(terrain, base, Rm, { segments: this.quality.texture <= 512 ? 160 : 256, pads });
+        rg = { center: base, padKey, mesh: upload(rg && rg.mesh, data), crest: data ? data.crest : null };
+        this.ridges.set(id, rg);
+      }
+      const ridgeMesh = ridgesOn && rg && rg.mesh.gpu ? rg.mesh : null;
+      if (ridgeMesh) meshes.push(ridgeMesh);
       const up = normalize(sub(eye, node.position));
       const sunUp = sun ? dot(up, normalize(sub(sun.position, eye))) : 1;
       const day = smoothstep(-0.1, 0.25, sunUp);
@@ -242,9 +268,13 @@ export class Renderer {
       const s = cfg.atmosphere && cfg.atmosphere.scattering;
       const exposure = 1 + ((s && s.groundExposure ? 1.8 : 1) - 1) * (1 - smoothstep(10000, 60000, altM));
       t.set('uLightColor', scale(lightColor, exposure));
-      // skylight by day; a moonlit floor at night (never a black screen on the ground)
-      t.set('uAmbient', add(this.config.nightFloor || this.config.ambient, scale([0.1, 0.12, 0.14], day)));
-      t.set('uFogColor', scale([0.6, 0.68, 0.78], 0.06 + 0.74 * day));
+      // Skylight by day; at night the shared floor and a dim moonlight (render/nightLight.js), on
+      // all the ground and the ridges alike, and a haze that fades to dim blue, never to black.
+      t.set('uAmbient', add(this.config.ambient, scale([0.1, 0.12, 0.14], day)));
+      t.set('uNightFloor', this.config.nightFloor || [0, 0, 0]);
+      t.set('uMoonColor', this.config.moonlight || [0, 0, 0]);
+      t.set('uMoonDir', moonDir(quatRotate(node.rotation, below), quatRotate(node.rotation, [0, 1, 0])));
+      t.set('uFogColor', fogColor(day, this.config.nightFog || [0, 0, 0]));
       t.set('uFogDist', 120000 * upm * Math.exp(Math.max(altM, 0) / 8000)); // thinner air, clearer view
       t.set('uFogAmount', 1 - smoothstep(30000, 120000, altM));
       t.set('uMetres', 1 / upm);
@@ -265,9 +295,24 @@ export class Renderer {
         bindAttrib(gl, 2, null);
         bindAttrib(gl, 3, m.gpu.col, 4);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.gpu.idx);
+        if (m === ridgeMesh) gl.disable(gl.CULL_FACE);   // both slopes of a ridge face somewhere
         gl.drawElements(gl.TRIANGLES, m.gpu.count, gl.UNSIGNED_SHORT, 0);
+        if (m === ridgeMesh) gl.enable(gl.CULL_FACE);
       }
       bindAttrib(gl, 3, null);
+      // At night the ridge crests get a faint moonlit line: the skyline stays readable.
+      if (ridgeMesh && rg.crest && rg.crest.length && day < 0.95) {
+        const l = this.prog.line;
+        l.use();
+        l.set('uLogDepth', LOG_DEPTH);
+        l.set('uViewProj', vp);
+        l.set('uModel', mat4Compose(rel(add(node.position, quatRotate(node.rotation, scale(ridgeMesh.data.origin, upm)))), node.rotation, upm));
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        this._lines(rg.crest, [0.62, 0.7, 0.88, 0.55 * (1 - day)]);
+        gl.disable(gl.BLEND);
+        l.set('uModel', mat4Compose([0, 0, 0], [0, 0, 0, 1], 1));
+      }
     }
   }
 
@@ -305,13 +350,18 @@ export class Renderer {
     const gl = this.gl;
     for (const node of scene.nodes) {
       const g = node.cfg.ground;
-      if (!g || !g.flight || !g.flight.fx) continue;
+      if (!g || !g.flight || !(g.flight.fx || g.flight.birds)) continue;
       const body = scene.byId.get(g.body), b = body.cfg, upm = b.radius / (b.realRadiusKm * 1000);
       const up = quatRotate(body.rotation, g.dir), axis = quatRotate(body.rotation, [0, 1, 0]);
       const north = normalize(sub(axis, scale(up, dot(axis, up)))), east = cross(north, up);
       const o = rel(add(body.position, scale(up, b.radius + ((g.heightM || 0) + (g.raiseM || 0)) * upm)));
       const E = scale(east, upm), N = scale(north, upm), U = scale(up, upm);
-      for (const p of fxPrimitives(g.flight.fx, nowS)) {
+      const prims = g.flight.fx ? fxPrimitives(g.flight.fx, nowS) : [];
+      if (g.flight.birds) {                       // scene/birdStrike.js: the camera in pad ENU, so the bird comes in from the side
+        const eye = [-dot(o, east) / upm, -dot(o, north) / upm, -dot(o, up) / upm];
+        prims.push(...birdPrimitives(g.flight.birds, g.flight, nowS, eye));
+      }
+      for (const p of prims) {
         const v = p.verts, lines = p.mode !== 'tris', n = v.length;
         // Lines are 1 px in WebGL: each segment again ~1 px higher (as _drawPlaced's thick()).
         const w = new Float32Array(lines ? n * 2 : n);
@@ -379,25 +429,12 @@ export class Renderer {
   // A few flat additive cones and lines: no particles, no extra shaders. Expects the line program.
   // A path as a camera-facing ribbon `px` CSS pixels wide (WebGL lines are 1 px on most GPUs),
   // over a dark halo 2 px wider so it reads on a bright Earth and on black space alike.
-  // pts: camera-relative points; dash: draw every other pair of segments. Expects the line program.
-  _ribbon(pts, px, color, dash = false) {
+  // pts: camera-relative points. Always solid and continuous (render/ribbon.js ribbonStrip:
+  // neighbouring segments share their edge vertices, so no gaps, no overlaps doubling the alpha,
+  // no dash pattern to crawl along the line as it grows or the clock changes speed).
+  _ribbon(pts, px, color) {
     if (!pts || pts.length < 2) return;
-    const step = Math.ceil(pts.length / 1200);
-    const P = step > 1 ? pts.filter((_, k) => k % step === 0 || k === pts.length - 1) : pts;
-    const build = (w) => {
-      const v = [];
-      for (let k = 1; k < P.length; k++) {
-        if (dash && (k >> 1) % 2) continue;
-        const a = P[k - 1], b = P[k], d = sub(b, a);
-        const sd = cross(d, a), sl = length(sd);
-        if (!(sl > 0)) continue;
-        const side = scale(sd, 1 / sl);
-        const wa = length(a) * this._pxk * w * 0.5, wb = length(b) * this._pxk * w * 0.5;
-        const a0 = add(a, scale(side, wa)), a1 = add(a, scale(side, -wa)), b0 = add(b, scale(side, wb)), b1 = add(b, scale(side, -wb));
-        v.push(...a0, ...a1, ...b1, ...a0, ...b1, ...b0);
-      }
-      return v;
-    };
+    const build = (w) => ribbonStrip(pts, (p) => length(p) * this._pxk * w * 0.5);
     const gl = this.gl;
     gl.disable(gl.CULL_FACE);
     gl.depthMask(false);
@@ -412,15 +449,33 @@ export class Renderer {
     const at = (p) => rel(add(earth.position, quatRotate(earth.rotation, p)));
     const map = (list) => (list ? list.map(at) : null);
     this._ribbon(map(paths.ground), 2, [0.45, 1, 0.55, 0.75]);                  // where it has flown over
-    this._ribbon(map(paths.futureGround), 1.5, [0.45, 1, 0.55, 0.55], true);  // where it will fly over
+    this._ribbon(map(paths.futureGround), 1.5, [0.45, 1, 0.55, 0.4]);         // where it will fly over (fainter)
     for (const tr of paths.pieces.values()) this._ribbon(map(tr), 2, [1, 0.55, 0.2, 0.9]);   // stages, fairings
     this._ribbon(map(paths.past), 3, [0.35, 0.9, 1, 1]);                        // the vehicle's own track
-    if (paths.future) this._ribbon(map(paths.future), 2.5, [1, 0.85, 0.3, 0.95], !(paths.pred && paths.pred.orbit));
-    if (paths.drop) this._ribbon(map(paths.drop), 1, [1, 1, 1, 0.55], false);
+    // the prediction: solid like the flown track; an orbit brighter than a ballistic arc
+    if (paths.future) this._ribbon(map(paths.future), 2.5, paths.pred && paths.pred.orbit ? [1, 0.85, 0.3, 0.95] : [1, 0.85, 0.3, 0.7]);
+    if (paths.drop) this._ribbon(map(paths.drop), 1, [1, 1, 1, 0.55]);
     for (const m of paths.markers) {                                           // apsides, impact: small diamonds
       const c = at(m.p), k = length(c) * this._pxk * 7;
       const r = scale(this._camRight, k), u = scale(this._camUp, k);
       this._ribbon([add(c, u), add(c, r), sub(c, u), sub(c, r), add(c, u)], 2.5, [...m.color, 1]);
+    }
+  }
+
+  // Spacecraft left in orbit (main.js placeOrbiters): orbit ring + a marker each, Earth-frame units.
+  // Schematic on purpose: no mesh, a few hundred vertices per spacecraft.
+  _drawOrbiters(scene, rel, list) {
+    const earth = scene.byId.get('earth');
+    if (!earth) return;
+    const gl = this.gl;
+    const at = (p) => rel(add(earth.position, quatRotate(earth.rotation, p)));
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    for (const o of list) {
+      if (o.ring) this._ribbon(o.ring.map(at), o.focused ? 2.5 : 1.8, [...o.color, o.focused ? 0.95 : 0.6]);
+      const c = at(o.pos), k = length(c) * this._pxk * (o.focused ? 9 : 7);
+      const r = scale(this._camRight, k), u = scale(this._camUp, k);
+      this._ribbon([add(c, u), add(c, r), sub(c, u), sub(c, r), add(c, u)], 3, [...o.color, 1]);   // diamond
+      this._ribbon([add(c, scale(r, 0.25)), sub(c, scale(r, 0.25))], 3, [...o.color, 1]);            // centre dot
     }
   }
 
@@ -714,12 +769,14 @@ export class Renderer {
       if (cfg.kind === 'star') {
         b.set('uLightColor', [0, 0, 0]);
         b.set('uAmbient', [0, 0, 0]);
+        b.set('uNightFloor', [0, 0, 0]);
         drawBody(mat4Compose(t, node.rotation, cfg.radius), item.mesh, this.white, [0, 0],
           { tint: cfg.glow ? cfg.glow.color : [1, 0.9, 0.7], emissive: 1.2 }, 0);
         continue;
       }
       b.set('uLightColor', lightColor);
-      b.set('uAmbient', this.config.nightFloor || this.config.ambient);   // night sides: dim, never black
+      b.set('uAmbient', this.config.ambient);
+      b.set('uNightFloor', this.config.nightFloor || [0, 0, 0]);   // night sides: dim, never black
       if (cfg.kind === 'vehicle' || cfg.kind === 'pad') {
         const parts = this.vehicleMeshes.get(cfg.meshKey || 'current');
         if (!parts) continue;
@@ -727,6 +784,7 @@ export class Renderer {
         const vn = this.config.vehicleNight || { fill: [0.06, 0.07, 0.09], rim: [0, 0, 0], rimDay: 0, rimNight: 0 };
         const dark = 1 - (sun ? sunlit(node.position, sun.position, scene) : 1);
         b.set('uAmbient', vn.fill.map((v, i) => [0.06, 0.07, 0.09][i] + (v - [0.06, 0.07, 0.09][i]) * dark));
+        b.set('uNightFloor', [0, 0, 0]);      // vehicles have their own fill and rim
         const rim = [...vn.rim, vn.rimDay + (vn.rimNight - vn.rimDay) * dark];
         // In flight (cfg.fx, see main.js): the pose is the physics CM, which moves in the body as tanks
         // drain and stages drop; shift the mesh so the geometry stays put. Jettisoned stages are hidden.
@@ -734,6 +792,7 @@ export class Renderer {
         const tt = fx && fx.cmB ? add(t, quatRotate(node.rotation, scale(fx.cmB, -(cfg.meshScale || 1)))) : t;
         const model = mat4Compose(tt, node.rotation, cfg.meshScale || 1);
         for (const part of parts) {
+          if (fx && fx.hideAll) break;          // handed over to a spacecraft left in orbit (scene/orbiters.js)
           if (fx && fx.hideStages && fx.hideStages.has(part.stage)) continue;
           if (fx && fx.hideNames && fx.hideNames.size && fx.hideNames.has(slug(part.name))) continue;
           if (part.doubleSided) gl.disable(gl.CULL_FACE);
@@ -794,6 +853,7 @@ export class Renderer {
     const animS = options && Number.isFinite(options.fxS) ? options.fxS : performance.now() / 1000;
     this._drawPlaced(scene, eye, rel, animS);
     this._drawFlightFx(scene, rel, animS, options);
+    if (options.orbiterDraw && options.orbiterDraw.length) this._drawOrbiters(scene, rel, options.orbiterDraw);
     this._drawFx(scene, rel, animS);          // scene/flightFx.js (form2): idle until fed
     if (options.showAtmoLayers) this._drawAtmoLayers(scene, rel, camera);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -802,7 +862,8 @@ export class Renderer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     b.use();
     b.set('uLightColor', lightColor);
-    b.set('uAmbient', scale(this.config.nightFloor || this.config.ambient, 0.6));   // night clouds: faint, not black
+    b.set('uAmbient', this.config.ambient);
+    b.set('uNightFloor', scale(this.config.nightFloor || [0, 0, 0], 0.6));   // night clouds: faint, not black
     for (const node of scene.nodes) {
       const item = this.items.get(node.cfg.id);
       if (!item || !item.clouds) continue;

@@ -66,6 +66,57 @@ def fin_overload(sim, t, v_air_B, rho, exp: dict | None = None):
     return None
 
 
+def air_relative(dyn, t, y):
+    """(alt, rho, v_air_B) at state ``y``: the air velocity in the body frame (Earth rotation and
+    the weather's wind removed), or None where there is no air worth a load."""
+    r = y[0:3]
+    alt = float(np.linalg.norm(r) - R_EARTH)
+    if alt > 150e3 or alt < -10.0:           # no air worth a load (and under the ground: ground.py ends it)
+        return None
+    rho = dyn.air(alt, t)[2]
+    if rho <= 0:
+        return None
+    C = quat_to_dcm(y[6:10])
+    v_air_I = y[3:6] - (np.cross(_OMEGA_E, r) if dyn.earth_rotation else 0.0)
+    if dyn.weather is not None:
+        v_air_I = v_air_I - dyn.weather.at(t).wind_inertial(r)
+    return alt, rho, C.T @ v_air_I
+
+
+def load_fractions(dyn, t, y, nose_length: float = 0.0, nose_max: float = 0.0) -> dict:
+    """Live structural load of each part as a fraction of what breaks it (1 = failure), with the
+    same load models as the checks that detach a fin or break up the nose, but without acting:
+    ``{"fins": {part: aero normal load / joint strength}, "nose_bending": M_root / M_allow or
+    None, "alpha_deg", "q_pa"}``. For the UI (visuals/server.py); costs one fin-force evaluation."""
+    from .aero import surface_force
+    out = {"fins": {}, "nose_bending": None, "alpha_deg": 0.0, "q_pa": 0.0}
+    air = air_relative(dyn, t, y)
+    veh = dyn.vehicle
+    if air is None:
+        out["fins"] = {s.part: 0.0 for s in veh.surfaces}
+        out["nose_bending"] = 0.0 if nose_max > 0 and nose_length > 0 else None
+        return out
+    _, rho, v_air_B = air
+    V = float(np.linalg.norm(v_air_B))
+    alpha = math.acos(max(-1.0, min(1.0, float(v_air_B[0]) / V))) if V > 1.0 else 0.0
+    q = 0.5 * rho * V * V
+    out["alpha_deg"], out["q_pa"] = math.degrees(alpha), q
+    if nose_max > 0 and nose_length > 0 and veh.body is not None:
+        out["nose_bending"] = nose_moment(q, veh.body.ref_area, alpha, nose_length) / nose_max
+    cm = dyn.mass_props(y).cm
+    w = y[10:13]
+    for s in veh.surfaces:
+        try:
+            strength = veh.assembly.part(s.part).joint_strength
+        except KeyError:
+            continue
+        if not np.isfinite(strength) or strength <= 0:
+            continue
+        f, _ = surface_force(s, v_air_B + np.cross(w, s.cp - cm), rho)
+        out["fins"][s.part] = abs(float(f @ s.normal)) / strength
+    return out
+
+
 def nose_moment(q, area, alpha, nose_length):
     """Root bending moment of the nose cone, N·m (see the module docstring)."""
     return q * area * 2.0 * abs(math.sin(alpha)) * NOSE_ARM * nose_length
@@ -91,18 +142,10 @@ class StructureMonitor:
         if self.terminated:
             return
         dyn = sim.dyn
-        r = y1[0:3]
-        alt = float(np.linalg.norm(r) - R_EARTH)
-        if alt > 150e3 or alt < -10.0:           # no air worth a load (and under the ground: ground.py ends it)
+        air = air_relative(dyn, t1, y1)
+        if air is None:
             return
-        rho = dyn.air(alt, t1)[2]
-        if rho <= 0:
-            return
-        C = quat_to_dcm(y1[6:10])
-        v_air_I = y1[3:6] - (np.cross(_OMEGA_E, r) if dyn.earth_rotation else 0.0)
-        if dyn.weather is not None:
-            v_air_I = v_air_I - dyn.weather.at(t1).wind_inertial(r)
-        v_air_B = C.T @ v_air_I
+        alt, rho, v_air_B = air
         V = float(np.linalg.norm(v_air_B))
         if V < 1.0:
             return

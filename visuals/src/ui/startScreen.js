@@ -1,6 +1,6 @@
 // Start screen ("Görev kurulumu"): the type of vehicle to fly (the physics engine's designs),
 // environment (weather, gravity), target orbit, vehicle summary and a go/no-go pre-flight check.
-// Where to fly is picked on the globe itself (Yerleştir), so the screen has no site list.
+// There is one launch site, the main base (mission/sites.js), so the screen has no site list.
 // Inputs are built once; derived numbers are refreshed in update() so typing never loses focus.
 // Plain DOM, no framework.
 
@@ -55,7 +55,7 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
         <section aria-labelledby="h-kind">
           <h2 id="h-kind"><span class="step">1</span> Araç cinsi</h2>
           <div class="kinds" role="radiogroup" aria-label="Uçacak araç" data-out="kinds"></div>
-          <p class="summary-line">Fırlatma yerini sahnede seçersin: Yerleştir → araç, sonra Dünya'da bir yere tıkla. Uçuş koşulları oranın iklimine göre gelir.</p>
+          <p class="summary-line">Tek fırlatma yeri: Ana üs. Bütün uçuşlar oradaki ana rampadan kalkar; uçuş koşulları üssün iklimine göre gelir.</p>
         </section>
 
         <section aria-labelledby="h-env">
@@ -91,7 +91,7 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
         <section aria-labelledby="h-vehicle">
           <h2 id="h-vehicle"><span class="step">3</span> Araç ve hazırlık</h2>
           <dl class="facts" data-out="vehicle"></dl>
-          <button type="button" class="secondary" data-act="edit-design">Tasarımı düzenle</button>
+          <button type="button" class="secondary" data-act="edit-design" title="Aracı Üretim atölyesinde kur">Üretim’de düzenle</button>
           <div class="budget" data-out="budget"></div>
           <ul class="checks" data-out="checks"></ul>
         </section>

@@ -227,11 +227,22 @@ class Validator:
 
     def _environment(self):
         """environment: {weather, space_weather: preset name | file | inline mapping,
-        weather_limits, space_weather_limits: design envelope}."""
+        weather_limits, space_weather_limits: design envelope,
+        gravity: {model: patched_conics | j2 | two_body, third_body: bool, epoch_days: number}}."""
         e = self.doc.get("environment")
-        keys = {"weather", "space_weather", "weather_limits", "space_weather_limits"}
+        keys = {"weather", "space_weather", "weather_limits", "space_weather_limits", "gravity"}
         if not self.mapping("environment", e, keys, required=False):
             return
+        g = e.get("gravity")
+        if self.mapping("environment.gravity", g, {"model", "third_body", "epoch_days"}, required=False):
+            models = ("patched_conics", "j2", "two_body")
+            if "model" in g and g["model"] not in models:
+                self.err("environment.gravity.model", f"must be one of {', '.join(models)} (got {g['model']!r})"
+                         + hint(g["model"], models))
+            if "third_body" in g and not isinstance(g["third_body"], bool):
+                self.err("environment.gravity.third_body", f"must be true or false (got {g['third_body']!r})")
+            if "epoch_days" in g:
+                self.number("environment.gravity.epoch_days", g["epoch_days"])
         from physics import environment as env
         for k, kind in (("weather", "weather"), ("space_weather", "space_weather")):
             v = e.get(k)
@@ -737,7 +748,12 @@ class Validator:
             if not isinstance(pc, int) or isinstance(pc, bool) or not 1 <= pc <= 8:
                 self.err("separation.fairing.pieces", f"must be an integer 1–8 (got {pc!r})")
         p = s.get("payload")
-        if self.mapping("separation.payload", p, {"parts", "delay_s", "dv_mps", "observe_s"}, required=False):
+        if self.mapping("separation.payload", p, {"parts", "delay_s", "dv_mps", "observe_s", "kind", "diameter_m", "name"},
+                        required=False):
+            if p.get("kind", "satellite") not in ("satellite", "station"):      # what stays in orbit (physics.orbiter)
+                self.err("separation.payload.kind", f"must be satellite or station (got {p.get('kind')!r})")
+            if "diameter_m" in p:
+                self.number("separation.payload.diameter_m", p["diameter_m"], gt=0)
             ps = parts("separation.payload.parts", p.get("parts"))
             if ps and not any((by_name.get(x) or {}).get("type") == "core" for x in ps):
                 self.err("separation.payload.parts", "must include the core (the 6-DOF state continues as the satellite)")

@@ -47,6 +47,7 @@ class ImpactEvent:
     impactor_length: float = 0.2
     safety_factor: float = 1.0
     label: str = "impact"
+    zone: str = ""                  # bird strikes: nose | body | fin | engine (physics/birds.py)
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,7 @@ class SimResult:
     orbit: dict | None = None        # orbit insertion (physics.guidance) {perigee_km, apogee_km, …} if reached
     separation: dict | None = None   # physics.separation summary: separation records, tracked pieces, satellite handoff
     structure: dict | None = None    # physics.structure summary: peak load fractions, nose breakup if it happened
+    soi: dict | None = None          # physics.soi summary: dominant body at the end, SOI transitions
 
     def dynamics_at(self, t: float) -> Dynamics:
         dyn = self.dynamics_history[0][1]
@@ -106,6 +108,7 @@ def apply_detachment(dyn: Dynamics, y, part_name: str):
 
 
 def apply_impact(dyn: Dynamics, y, ev: ImpactEvent):
+    y_pre = y
     props = dyn.vehicle.mass_props(y)
     C = quat_to_dcm(y[Q])
     rho = np.asarray(ev.point_B, float) - props.cm
@@ -130,6 +133,9 @@ def apply_impact(dyn: Dynamics, y, ev: ImpactEvent):
         strength = np.inf  # part already gone
     frac = check_fracture(res.peak_force, strength, ev.safety_factor) if res.occurred else None
     logs = [{"kind": "impact", "label": ev.label, "part": ev.part, "result": res, "fracture": frac}]
+    if ev.label == "bird strike":                # zone, energy, severity, cause (physics/birds.py)
+        from .birds import annotate
+        annotate(logs[0], ev, dyn, y_pre)
     if frac is not None and frac.fractured:
         dyn, y, dlog = apply_detachment(dyn, y, ev.part)
         logs.append(dlog)
@@ -253,7 +259,8 @@ class Simulation:
                          p.summary() if p is not None else None, g,
                          self.monitor("guidance").summary() if self.monitor("guidance") else None,
                          self._separation(),
-                         self.monitor("structure").summary() if self.monitor("structure") else None)
+                         self.monitor("structure").summary() if self.monitor("structure") else None,
+                         self.monitor("soi").summary() if self.monitor("soi") else None)
 
     def _separation(self):
         s = self.monitor("separation")

@@ -1,4 +1,5 @@
-// "Yerleştir" panel: add vehicles and components (wind...) to the ground, list them, edit the
+// "Yerleştir" panel: put a vehicle on the main base's pad ("Rampaya koy": no ground click,
+// rockets stand only there), add components (wind...) to the ground, list them, edit the
 // selected one. Editors are generated from scene/placements.js placementTypes, so a new type
 // gets its sliders for free. Plain DOM; main.js owns the data and the picking.
 //
@@ -31,8 +32,14 @@ export function createPlacePanel(root, opts) {
   let armed = null;
 
   $('[data-act=close]').addEventListener('click', () => opts.onClose());
+  // vehicles go straight onto the base's pad; components wait for a ground click
+  const armLabel = () => (kind.value.startsWith('vehicle:') ? 'Rampaya koy' : 'Yere koy');
+  armBtn.textContent = armLabel();
   armBtn.addEventListener('click', () => opts.onArm(armed ? null : kind.value));
-  kind.addEventListener('change', () => armed && opts.onArm(kind.value));
+  kind.addEventListener('change', () => {
+    if (!armed) armBtn.textContent = armLabel();
+    else opts.onArm(kind.value.startsWith('vehicle:') ? null : kind.value);
+  });
   list.addEventListener('click', (e) => {
     const b = e.target.closest('[data-id]');
     if (b) opts.onSelect(b.dataset.id);
@@ -78,9 +85,9 @@ export function createPlacePanel(root, opts) {
           <em>${esc(f.unit)}</em></label>`).join('')}
       <div class="cmds">
         ${p.type === 'wind' ? '<button type="button" data-cmd="aim" class="primary" title="Rüzgârın üstüne bas, estiği yöne sürükle">Yönünü çiz</button>' : ''}
-        <button type="button" data-cmd="move" title="Sonraki tıklama taşır; nesneyi sürükleyerek de taşıyabilirsin">Taşı</button>
+        ${p.type === 'vehicle' ? '' : '<button type="button" data-cmd="move" title="Sonraki tıklama taşır; nesneyi sürükleyerek de taşıyabilirsin">Taşı</button>'}
         <button type="button" data-cmd="focus">Kameraya al</button>
-        <button type="button" data-cmd="remove">Sil</button>
+        ${p.type === 'vehicle' && p.vehicle === 'current' ? '' : '<button type="button" data-cmd="remove">Sil</button>'}
       </div>
       <div class="extra" data-out="extra">${opts.extra ? opts.extra(p) : ''}</div>`;
   }
@@ -90,7 +97,7 @@ export function createPlacePanel(root, opts) {
       const items = opts.getList(), sel = opts.getSelected();
       list.innerHTML = items.length
         ? items.map((p) => `<li><button type="button" data-id="${esc(p.id)}" class="${p.id === sel ? 'active' : ''}">${esc(opts.describe(p).name)}</button></li>`).join('')
-        : '<li class="empty">Henüz bir şey yok. Türü seç, "Yere koy", sonra Dünya\'da bir yere tıkla.</li>';
+        : '<li class="empty">Henüz bir şey yok. Araç için "Rampaya koy"; rüzgâr için "Yere koy", sonra Dünya\'da bir yere tıkla.</li>';
       renderEditor();
     },
     // Redraw only the extra block (live telemetry), leaving sliders being dragged alone.
@@ -105,8 +112,8 @@ export function createPlacePanel(root, opts) {
     setArmed(value) {
       armed = value;
       armBtn.classList.toggle('active', Boolean(value));
-      armBtn.textContent = value ? 'Vazgeç' : 'Yere koy';
       if (value && [...kind.options].some((o) => o.value === value)) kind.value = value;
+      armBtn.textContent = value ? 'Vazgeç' : armLabel();
     },
   };
 }

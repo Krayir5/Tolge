@@ -95,6 +95,7 @@ uniform vec3 uLightColor;
 uniform vec3 uAmbient;
 uniform vec3 uCamPos;
 uniform vec4 uRim;        // outline: rgb, strength (0 = off); vehicles, strongest in eclipse
+uniform vec3 uNightFloor; // night side only (render/nightLight.js): planets, clouds; 0 for vehicles
 varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying vec3 vTangent;
@@ -138,6 +139,7 @@ void main() {
   }
   vec3 albedo = tex.rgb * uTint * detail;
   vec3 col = albedo * (uAmbient + uLightColor * diff) + uLightColor * spec + albedo * uEmissive;
+  col += albedo * uNightFloor * (1.0 - smoothstep(-0.05, 0.3, ndl));
   if (uRim.a > 0.0) col += uRim.rgb * (uRim.a * pow(1.0 - max(dot(n, V), 0.0), 2.5));
   float alpha = uAlphaMode > 0.0 ? tex.a * clamp(diff * 1.5 + 0.1, 0.0, 1.0) * uAlphaMode : 1.0;
   gl_FragColor = vec4(col, alpha);
@@ -305,6 +307,9 @@ uniform vec3 uOffset;     // patch origin offset [m], keeps the noise fixed to t
 uniform mat3 uLocalToWorld; // patch frame -> world (normal matrix; result is renormalised)
 uniform float uBump;      // relief strength of the small-scale bumps (0 = off)
 uniform float uOctaves;   // ground detail noise octaves (low quality: 2 of 6, see renderer)
+uniform vec3 uNightFloor; // night / eclipse floor light (render/nightLight.js), ground and ridges alike
+uniform vec3 uMoonDir;    // fixed dim "moonlight" direction: slopes and crests stay readable at night
+uniform vec3 uMoonColor;
 varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying vec4 vColor;
@@ -369,6 +374,8 @@ void main() {
   vec3 base = vColor.rgb * (1.0 + g * 0.55 * (1.0 - water));
   base = mix(base, base * vec3(0.75, 1.05, 0.7), clamp(g * 1.5, 0.0, 1.0) * (1.0 - water)); // greener hollows
   vec3 col = base * (uLightColor * diff + uAmbient);
+  float night = 1.0 - smoothstep(-0.05, 0.3, dot(n, L));
+  col += base * night * (uNightFloor + uMoonColor * max(dot(n, uMoonDir), 0.0));
   // Water: sun glint plus a fresnel reflection of the sky.
   float fres = pow(1.0 - max(dot(n, V), 0.0), 5.0);
   col = mix(col, uFogColor, water * fres * 0.4);
