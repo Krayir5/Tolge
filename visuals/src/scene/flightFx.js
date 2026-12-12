@@ -1,7 +1,8 @@
 // Effects around a vehicle flown by the physics engine (visuals/server.py frames and events):
 // flight path (flown and nominal), velocity and wind arrows, a compass on the pad, the exhaust
 // flame, the parachute, impact flashes with the impactor's direction, feathers / sparks / ice,
-// and parts that come off and tumble away. Pure geometry, no GL: everything is built in metres
+// parts that come off and tumble away, and after touchdown the wreck site (scorch mark, crater
+// rim, smoke, fire: setWreck). Pure geometry, no GL: everything is built in metres
 // in the pad's East/North/Up frame; renderer.js (_drawFx) turns it into lines and triangles.
 //
 // Body frame (physics and the rocket mesh alike): +x nose, +y starboard, +z = x × y; the base of
@@ -99,12 +100,15 @@ export function createFlightFx(geom, partAngles = {}, windFromDeg = null) {
     particles: [], // feathers, sparks, ice, chips: free in the air
     pieces: [], // parts that came off
     lostFins: new Set(), // drawn fin indices to hide on the mesh
+    wreck: null, // after touchdown: { pose, severity, fire, crash, t0 } (setWreck)
+    smoke: [], // wreck smoke puffs
     lastS: null,
   };
 }
 
 // A telemetry frame arrived (wallS: performance.now() / 1000).
 export function fxFrame(fx, f, wallS) {
+  if (fx.wreck) return; // down: the wreck stays where it lies
   const enu = f.enu3 || f.enu; // enu3: straight-line offset (visuals/server.py), right far downrange
   const pose = { enuM: enu, nose: f.axes_enu[0], side: f.axes_enu[1] };
   const prev = fx.frames[fx.frames.length - 1];
@@ -130,6 +134,7 @@ export function fxFrame(fx, f, wallS) {
 
 // Pose to draw now: eased between the last two frames (lags one frame interval, no jumps).
 export function fxPose(fx, wallS) {
+  if (fx.wreck) return fx.wreck.pose;
   const [a, b] = fx.frames.length > 1 ? fx.frames : [fx.frames[0], fx.frames[0]];
   if (!b) return null;
   const span = b.wallS - a.wallS;
@@ -180,9 +185,110 @@ export function fxEvent(fx, e, wallS) {
   if (e.kind === 'rail_exit') fx.bursts.push({ kind: 'ring', centre: pose.enuM, t0: wallS });
   if (e.kind === 'proximity' && e.event === 'touchdown') {
     fx.bursts.push({ kind: 'ring', centre: pose.enuM, t0: wallS });
-    at(pose.enuM, 30, 'dust', 4, 3, 0.3);
+    const hard = e.outcome === 'crash' ? 3 : e.outcome === 'hard landing' ? 1.6 : 1;
+    at(pose.enuM, Math.round(30 * hard), 'dust', 4 * hard, 3 * hard, 0.3);
+    if (hard > 1) at(pose.enuM, Math.round(25 * hard), 'chip', 6 * hard, 2.5, 0.5);
+    if (hard > 2) at(pose.enuM, 50, 'spark', 30, 1.2);
   }
   return null;
+}
+
+// The flight ended on the ground (scene/damage.js assessDamage): the vehicle lies on its side
+// where it came down, along its last horizontal direction of travel (body +z up, so the wreck
+// mesh's thrown pieces rest on the ground), half sunk in a crash.
+export function setWreck(fx, damage, wallS) {
+  const last = fxPose(fx, wallS);
+  if (!last || !damage) return;
+  const hv = [fx.vel[0], fx.vel[1], 0], hn = [last.nose[0], last.nose[1], 0];
+  const nose = unit(len(hv) > 0.5 ? hv : len(hn) > 1e-3 ? hn : [1, 0, 0]);
+  const side = unit(cross([0, 0, 1], nose));
+  const crash = damage.outcome === 'crash', R = fx.geom.radius;
+  fx.wreck = { pose: { enuM: [last.enuM[0], last.enuM[1], R * (crash ? 0.7 : 1)], nose, side },
+    severity: damage.severity, fire: damage.fire, crash, t0: wallS };
+  fx.speed = 0;
+  fx.thrust = 0;
+  fx.chute = 0;
+}
+
+// Wreck site: dark scorch disc, crater rim, rising smoke (crossed quads), flickering fire.
+function wreckPrimitives(fx, wallS, dt, prim) {
+  const w = fx.wreck, L = fx.geom.length, pose = w.pose;
+  const mid = add([pose.enuM[0], pose.enuM[1], 0.15], mul(pose.nose, L / 2));
+  const disc = (r, z) => {
+    const tris = [];
+    for (let k = 0; k < 28; k++) {
+      const a0 = (k / 28) * 2 * Math.PI, a1 = ((k + 1) / 28) * 2 * Math.PI;
+      const wob = (a) => r * (0.85 + 0.15 * Math.sin(a * 5 + 1.3) * Math.cos(a * 3));
+      tris.push(...add(mid, [0, 0, z]), ...add(mid, [wob(a0) * Math.cos(a0), wob(a0) * Math.sin(a0), z]),
+        ...add(mid, [wob(a1) * Math.cos(a1), wob(a1) * Math.sin(a1), z]));
+    }
+    return tris;
+  };
+  const sev = w.severity;
+  if (sev > 0.2) prim('tris', [0.05, 0.04, 0.03, Math.min(0.75, 0.25 + sev * 0.6)], disc(L * (0.35 + 1.1 * sev), 0.05));
+  if (w.crash) {
+    const rim = [], rr = L * 0.45;
+    for (let k = 0; k < 40; k++) {
+      const a0 = (k / 40) * 2 * Math.PI, a1 = ((k + 1) / 40) * 2 * Math.PI;
+      rim.push(...add(mid, [rr * Math.cos(a0), rr * Math.sin(a0), 0.3]), ...add(mid, [rr * Math.cos(a1), rr * Math.sin(a1), 0.3]));
+    }
+    prim('lines', [0.45, 0.33, 0.22, 0.9], rim);
+  }
+  // Smoke: more and darker for a crash or a fire; drifts with the wind, grows and fades.
+  const rate = (w.fire ? 9 : 0) + (sev > 0.3 ? 5 * sev : 0);
+  w.acc = (w.acc || 0) + rate * dt;
+  const r = rng(Math.round(wallS * 1000));
+  const drift = fx.windFromDeg !== null ? mul([-Math.sin((fx.windFromDeg * Math.PI) / 180), -Math.cos((fx.windFromDeg * Math.PI) / 180), 0], Math.min(fx.wind, 15) * 0.4) : [0, 0, 0];
+  while (w.acc >= 1 && fx.smoke.length < 160) {
+    w.acc -= 1;
+    const along = (r() - 0.5) * L;
+    fx.smoke.push({ p: add(add(mid, mul(pose.nose, along)), [0, 0, L * 0.1]), v: add(drift, [0, 0, 2 + r() * 3 + (w.fire ? 3 : 0)]),
+      t0: wallS, life: 6 + r() * 6, size: L * (0.12 + r() * 0.1), dark: w.fire ? 0.12 : 0.35 });
+  }
+  fx.smoke = fx.smoke.filter((q) => wallS - q.t0 < q.life);
+  const byShade = new Map();
+  for (const q of fx.smoke) {
+    const age = (wallS - q.t0) / q.life;
+    q.p = add(q.p, mul(q.v, dt));
+    const sz = q.size * (1 + age * 3);
+    const shade = Math.round((q.dark + age * 0.4) * 10) / 10, a = Math.round((1 - age) * 5) / 5;
+    const key = `${shade}|${a}`;
+    if (!byShade.has(key)) byShade.set(key, { shade, a, tris: [] });
+    const tris = byShade.get(key).tris;
+    for (let k = 0; k < 3; k++) { // three vertical octagons at 60°: a round puff from every side
+      const ang = (k * Math.PI) / 3, ex = [Math.cos(ang), Math.sin(ang), 0];
+      for (let m = 0; m < 8; m++) {
+        const b0 = (m / 8) * 2 * Math.PI, b1 = ((m + 1) / 8) * 2 * Math.PI;
+        tris.push(...q.p, ...add(q.p, add(mul(ex, Math.cos(b0) * sz), [0, 0, Math.sin(b0) * sz])),
+          ...add(q.p, add(mul(ex, Math.cos(b1) * sz), [0, 0, Math.sin(b1) * sz])));
+      }
+    }
+  }
+  for (const { shade, a, tris } of byShade.values()) prim('tris', [shade, shade, shade * 1.02, 0.16 * a], tris);
+  // Fire: many thin flickering tongues along the hull, additive and faint so they glow together.
+  if (w.fire) {
+    const outer = [], inner = [], R = fx.geom.radius;
+    for (let j = 0; j < 16; j++) {
+      const h1 = ((j * 0.618) % 1), h2 = ((j * 0.371 + 0.2) % 1);
+      const base = add(add(mid, mul(pose.nose, (h1 - 0.5) * L * 0.85)), mul(pose.side, (h2 - 0.5) * R * 3));
+      const flick = 0.65 + 0.35 * Math.sin(wallS * (7 + j * 1.3) + j) * Math.sin(wallS * (3.1 + j * 0.7));
+      const hgt = L * (0.05 + 0.1 * h2) * (0.6 + sev * 0.6) * flick, rad = R * (0.5 + 0.6 * h1);
+      const sway = [Math.sin(wallS * 2.3 + j) * hgt * 0.25, Math.cos(wallS * 1.9 + j) * hgt * 0.25, hgt];
+      const cone = (list, k0, hk, rk) => {
+        const tip = add(base, mul(sway, hk));
+        for (let k = 0; k < 6; k++) {
+          const a0 = (k / 6) * 2 * Math.PI + k0, a1 = ((k + 1) / 6) * 2 * Math.PI + k0;
+          list.push(...tip, ...add(base, [rad * rk * Math.cos(a0), rad * rk * Math.sin(a0), 0]),
+            ...add(base, [rad * rk * Math.cos(a1), rad * rk * Math.sin(a1), 0]));
+        }
+      };
+      cone(outer, j, 1, 1);
+      cone(inner, j + 0.5, 0.55, 0.5);
+    }
+    prim('tris', [1, 0.32, 0.06, 0.22], outer, true);
+    prim('tris', [1, 0.78, 0.35, 0.3], inner, true);
+    if (r() < dt * 40) fx.particles.push({ p: add(mid, [(r() - 0.5) * L * 0.6, (r() - 0.5) * L * 0.3, L * 0.05]), v: [r() - 0.5, r() - 0.5, 3 + r() * 5], t0: wallS, life: 1.5, kind: 'spark' });
+  }
 }
 
 // ---------------------------------------------------------------- primitives
@@ -207,6 +313,7 @@ export function fxPrimitives(fx, wallS) {
     seg(to, sub(sub(to, mul(d, 0.18)), mul(side, h * 0.6)), list);
   };
   const cm = bodyToEnu(pose, [L / 2, 0, 0]);
+  if (fx.wreck) wreckPrimitives(fx, wallS, dt, prim);
 
   // Flight path: smoke while the motor burns, thin grey after; the nominal path dashed.
   const powered = [], coast = [], nominal = [];
@@ -230,12 +337,14 @@ export function fxPrimitives(fx, wallS) {
     prim('lines', [0.5, 0.75, 1, 0.95], w);
   }
 
-  // Compass on the pad: north arm red and longest.
-  const C = Math.max(L * 2.5, 12), comp = [], north = [];
-  for (const [e, n] of [[1, 0], [-1, 0], [0, -1]]) seg([e * C * 0.15, n * C * 0.15, 0.3], [e * C * 0.6, n * C * 0.6, 0.3], comp);
-  arrow([0, C * 0.15, 0.3], [0, C, 0.3], north);
-  prim('lines', [1, 1, 1, 0.45], comp);
-  prim('lines', [1, 0.35, 0.3, 0.9], north);
+  // Compass on the pad: north arm red and longest (fx.noCompass: main.js draws its own pad).
+  if (!fx.noCompass) {
+    const C = Math.max(L * 2.5, 12), comp = [], north = [];
+    for (const [e, n] of [[1, 0], [-1, 0], [0, -1]]) seg([e * C * 0.15, n * C * 0.15, 0.3], [e * C * 0.6, n * C * 0.6, 0.3], comp);
+    arrow([0, C * 0.15, 0.3], [0, C, 0.3], north);
+    prim('lines', [1, 1, 1, 0.45], comp);
+    prim('lines', [1, 0.35, 0.3, 0.9], north);
+  }
 
   // Exhaust flame: two cones behind the nozzle, flickering with the thrust.
   if (fx.thrust > 0.02) {

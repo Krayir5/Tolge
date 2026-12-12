@@ -5,7 +5,7 @@
 import { materials, propellants, componentTypes } from '../design/materials.js';
 
 // Editable fields per component type: [key, label, unit, kind] (kind: num | int | material | propellant)
-const FIELDS = {
+export const FIELDS = {
   nose: [['length', 'Uzunluk', 'm'], ['diameter', 'Taban çapı', 'm'], ['wall', 'Et kalınlığı', 'mm'], ['material', 'Malzeme', '', 'material']],
   payload: [['length', 'Uzunluk', 'm'], ['diameter', 'Çap', 'm'], ['mass', 'Kütle', 'kg'], ['overlap', 'Bindirme', 'm']],
   tank: [['length', 'Uzunluk', 'm'], ['diameter', 'Çap', 'm'], ['wall', 'Et kalınlığı', 'mm'], ['material', 'Malzeme', '', 'material'],
@@ -17,7 +17,7 @@ const FIELDS = {
     ['thickness', 'Kalınlık', 'mm'], ['material', 'Malzeme', '', 'material']],
 };
 
-const DEFAULTS = {
+export const DEFAULTS = {
   nose: { length: 2, diameter: 1.2, wall: 3, material: 'cfrp' },
   payload: { length: 1, diameter: 1.2, mass: 100 },
   tank: { length: 5, diameter: 1.2, wall: 4, material: 'al2219', propellant: 'lox-rp1', fill: 95, pressureBar: 3 },

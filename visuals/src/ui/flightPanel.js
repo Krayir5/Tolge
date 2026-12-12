@@ -11,11 +11,15 @@
 //                           climate (scene/climate.js) with the placed winds over the pad
 //   onStart(id), onReset(id)                            focus / redraw around a flight
 //   setLostFins(id, Set)                                rebuild the mesh without fins that came off
+//   setWreck(id, damage, lostFins)                      after touchdown: draw the wreck (design/rocketMesh.js)
+//   onVisual(id, visual) -> { design, analysis } | null the flown engine design's own model
 //   lowPower: boolean
 // }
 
 import { createFlightLink } from '../bridge/flightLink.js';
-import { createFlightFx, fxFrame, fxEvent, fxPose, heading, vehicleGeom } from '../scene/flightFx.js';
+import { createFlightFx, fxFrame, fxEvent, fxPose, heading, setWreck, vehicleGeom } from '../scene/flightFx.js';
+import { assessDamage, fuelLeftIn } from '../scene/damage.js';
+import { damageCard } from './damageCard.js';
 import { layerAt, airAt } from '../scene/atmosphereLayers.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -34,7 +38,7 @@ const WEATHER_NAMES = {
   gust_front_downburst: 'Ani hava çöküşü', sea_breeze_afternoon: 'Deniz meltemi', winter_jet_core: 'Kış jet akımı',
 };
 const SEVERITY = { ok: 'iyi', injury: 'yaralanma', fatal: 'ölümcül' };
-const ON_SCREEN_S = 90; // a flight plays at least 2x real time and in at most ~90 s
+const ON_SCREEN_S = 90; // a flight plays at least 4x real time, its design mission time in ~90 s
 
 // Live disturbances: physics/scenario.py EVENT_TYPES and their fields.
 // field: [key, label, unit, min, max, step, default, factor to SI]
@@ -108,6 +112,17 @@ export function createFlightPanel(root, deps) {
     st.events.push(e);
     const lost = st.fx ? fxEvent(st.fx, e, performance.now() / 1000) : null;
     if (lost !== null) deps.setLostFins(st.id, st.fx.lostFins);
+    if (e.kind === 'proximity' && e.event === 'touchdown' && st.fx && st.vehicle && !st.damage) {
+      const now = performance.now() / 1000, pose = fxPose(st.fx, now);
+      st.damage = assessDamage({ design: st.vehicle.design, analysis: st.vehicle.analysis, events: st.events,
+        nose: pose ? pose.nose : [0, 0, 1], fuelLeft: fuelLeftIn(st.last), finParts: Object.keys(st.partAngles) });
+      if (st.damage) {
+        setWreck(st.fx, st.damage, now);
+        deps.setWreck(st.id, st.damage, st.fx.lostFins.size ? st.fx.lostFins : null);
+        render();
+        return;
+      }
+    }
     renderLog();
   }
 
@@ -131,6 +146,7 @@ export function createFlightPanel(root, deps) {
     st.partAngles = Object.fromEntries(((cfg && cfg.fins) || []).map((f) => [f.name, Math.atan2(f.z, f.y)]));
     st.id = t.id;
     const v = (cfg && cfg.visual && deps.onVisual(t.id, cfg.visual)) || t;
+    st.vehicle = v; // the drawn vehicle: its components carry the damage
     st.fx = createFlightFx(vehicleGeom(v.design, v.analysis), st.partAngles, windFrom(weather));
     st.status = 'Fizik motoru hesaplıyor…';
     st.evPart = null;
@@ -138,8 +154,10 @@ export function createFlightPanel(root, deps) {
     render();
     const lat = Math.max(-89, Math.min(89, (Math.asin(p.dir[1]) * 180) / Math.PI)); // pad frame undefined at the poles
     try {
-      const tEnd = Math.min((cfg && cfg.t_end) || 120, (cfg && cfg.max_t_end) || 900);
-      await link.start({ design: st.design, params: { launch_lat_deg: lat }, t_end: tEnd, speed: Math.max(2, tEnd / ON_SCREEN_S),
+      // Fly until it is back on the ground (physics/ground.py ends the run at touchdown, so the
+      // damage report has something to report); play at the pace of the design's own mission time.
+      const tDesign = Math.min((cfg && cfg.t_end) || 120, (cfg && cfg.max_t_end) || 900), tEnd = (cfg && cfg.max_t_end) || 900;
+      await link.start({ design: st.design, params: { launch_lat_deg: lat }, t_end: tEnd, speed: Math.max(4, tDesign / ON_SCREEN_S),
         weather, low_power: deps.lowPower });
     } catch (err) {
       st.status = `Hata: ${err.message}`;
@@ -156,7 +174,8 @@ export function createFlightPanel(root, deps) {
   function reset() {
     if (link.running) link.stop();
     const id = st.id;
-    Object.assign(st, { id: null, fx: null, last: null, events: [], status: '', report: '', landed: '', parts: [] });
+    Object.assign(st, { id: null, fx: null, last: null, events: [], status: '', report: '', landed: '', parts: [],
+      damage: null, vehicle: null });
     if (id) deps.onReset(id);
   }
 
@@ -215,6 +234,7 @@ export function createFlightPanel(root, deps) {
       html += `<p class="status" data-out="status"></p>
         <div class="gauges" data-out="gauges"></div>
         <div class="dir"><svg viewBox="-60 -60 120 120" aria-hidden="true" data-out="compass"></svg><div data-out="dirtext"></div></div>`;
+      if (st.damage) html += damageCard(st.damage, st.vehicle);
       if (live()) {
         const spec = EVENTS[st.evType], parts = targets();
         if (!parts.some(([v]) => v === st.evPart)) st.evPart = parts.length ? parts[0][0] : null;
@@ -300,7 +320,10 @@ export function createFlightPanel(root, deps) {
       case 'recovery': return ['Paraşüt açıldı', `${e.stage}, ${tr(e.alt / 1000, 2)} km`, 'ok'];
       case 'icing': return ['Buzlanma', `${tr(e.ice_kg, 2)} kg buz`, ''];
       case 'proximity':
-        if (e.event === 'touchdown') return ['Yere indi', `${tr(e.speed, 1)} m/s (${e.outcome})`, 'ok'];
+        if (e.event === 'touchdown') {
+          return e.outcome === 'crash' ? ['Yere çakıldı', `${tr(e.speed, 1)} m/s`, 'bad']
+            : e.outcome === 'hard landing' ? ['Sert iniş', `${tr(e.speed, 1)} m/s`, 'bad'] : ['Yere indi', `${tr(e.speed, 1)} m/s`, 'ok'];
+        }
         return e.event === 'collision' ? ['Çarpışma', e.hazard || '', 'bad'] : ['Yakın geçiş', e.hazard || '', ''];
       default: return [e.label || e.kind, '', ''];
     }

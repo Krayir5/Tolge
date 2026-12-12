@@ -15,12 +15,16 @@ import { FlyCamera } from './render/flyCamera.js';
 import { createHud } from './ui/hud.js';
 import { createFlightLink } from './bridge/flightLink.js';
 import { createDesignPanel } from './ui/designPanel.js';
+import { createWorkshop } from './ui/workshop.js';
+import { damageCard } from './ui/damageCard.js';
 import { createStartScreen } from './ui/startScreen.js';
 import { createPlacePanel } from './ui/placePanel.js';
 import { defaultMission, siteOf } from './mission/sites.js';
 import { presets, defaultPreset } from './design/presets.js';
 import { analyzeDesign } from './design/analysis.js';
-import { buildRocketMesh } from './design/rocketMesh.js';
+import { buildRocketMesh, buildWreckMesh } from './design/rocketMesh.js';
+import { createFlightFx, fxFrame, fxEvent, setWreck, vehicleGeom } from './scene/flightFx.js';
+import { assessDamage, fuelLeftIn } from './scene/damage.js';
 import { buildPadMesh, padRiseM } from './design/padMesh.js';
 import { startFallback2d } from './fallback2d.js';
 import { drawnInViewport } from './render/visibility.js';
@@ -177,6 +181,15 @@ const panel = createDesignPanel(document.getElementById('design'), {
   setDesign: (d) => (design = d),
   onChange: onDesignChange,
   presets,
+});
+// "Üretim": the Tinkercad-style workshop edits a copy; "Bitti" hands it back like a preset load.
+const workshop = createWorkshop(document.getElementById('workshop'), {
+  getDesign: () => design,
+  onApply(d) {
+    design = d;
+    panel.renderComponents();
+    onDesignChange();
+  },
 });
 panel.renderAnalysis(analysis);
 
@@ -511,6 +524,10 @@ function updateActiveVehicle() {
   }
   if (!cur) vehicleNode.cfg.active = false;
   applyFlightVisual();
+  if (flight.wreck) {                       // down: the wreck model stays until "Rampaya al"
+    const node = nodeOfPlacement(flight.placementId);
+    if (node) node.cfg.meshKey = flight.wreck.key;
+  }
   updatePad();
 }
 
@@ -935,6 +952,7 @@ const hud = createHud(hudRoot, {
   onToggleMode: () => setMode(state.mode === 'fly' ? 'orbit' : 'fly'),
   onMission: () => start.open(),
   onDesign: () => panel.toggle(),
+  onWorkshop: () => (workshop.open ? workshop.hide() : workshop.show()),
   place: { onToggle: setPlaceOpen },
   // Sims-style time control. During a flight: the physics clock (pause holds physics, attitude,
   // Earth spin, weather and every visual motion at t_sim; 1×/2×/3× run them all at that rate).
@@ -1051,6 +1069,8 @@ const flightLink = createFlightLink({
       updateFx(node, f);
     }
     if (flight.status === 'Fizik motoru hesaplıyor…') flight.status = 'Uçuyor';
+    if (td && node && !flight.wreck) makeWreck(node, f);
+    flight.prevFrame = f;
     refreshTelemetry();
   },
   event(e) {
@@ -1233,7 +1253,8 @@ function flightHtml(p) {
       ...(flight.last && flight.last.propulsion ? [btn('leak', 'Yakıt sızıntısı', 'besleme tankında 2 kg/s sızıntı'), btn('cutoff', 'Motoru kes', 'MECO: motor şimdi kapanır')] : [])]
     : [btn('launch', mine && flight.pose ? 'Yeniden fırlat' : 'Fırlat (fizik)', 'physics/ bu tasarımı bu noktanın enleminden ve seçilen havada uçurur'),
       ...(mine && flight.pose ? [btn('reset', 'Rampaya al')] : [])];
-  return `<h4>Fizik uçuşu</h4>${setup}<div class="cmds">${cmds.join('')}</div><p class="telemetry" data-out="telemetry" aria-live="polite">${mine ? telemetryHtml() : ''}</p>`;
+  const dmg = mine && flight.wreck ? damageCard(flight.wreck.damage, flight.wreck.vehicle) : '';
+  return `<h4>Fizik uçuşu</h4>${setup}<div class="cmds">${cmds.join('')}</div><p class="telemetry" data-out="telemetry" aria-live="polite">${mine ? telemetryHtml() : ''}</p>${dmg}`;
 }
 
 // The selected physics design's own model, before launch too (ui/server.py config → "visual").
@@ -1285,12 +1306,51 @@ function physicsVehicleName() {
   return d ? d.label : flight.design;
 }
 
+// After touchdown (test4): the damage the touchdown did (scene/damage.js), the wreck model lying
+// where it came down (design/rocketMesh.js buildWreckMesh) and the wreck site: scorch, crater,
+// smoke, fire (scene/flightFx.js setWreck, drawn by renderer _drawFx on the animation clock).
+function makeWreck(node, f) {
+  const c = node.cfg, an = c.analysis || analysis;
+  const des = c.flightVisual || (c.analysis ? presetOfNode(node) : design);
+  if (!an || !an.ok || !des) return;
+  const s = state.fxS, prev = flight.prevFrame;
+  const fx = createFlightFx(vehicleGeom(des, an), {}, null);
+  if (prev && prev.t < f.t) fxFrame(fx, prev, s - (f.t - prev.t));
+  fxFrame(fx, f, s);
+  const td = flight.events.find((e) => e.kind === 'proximity' && e.event === 'touchdown');
+  fxEvent(fx, td, s);                                       // dust, chips, sparks by how hard it hit
+  const finParts = [...new Set(flight.events.filter((e) => e.part && /^fin/i.test(e.part)).map((e) => e.part))];
+  const damage = assessDamage({ design: des, analysis: an, events: flight.events, nose: f.axes_enu[0],
+    fuelLeft: fuelLeftIn(f), finParts });
+  if (!damage) return;
+  setWreck(fx, damage, s);
+  fx.trail = [];                                            // our own trails and paths stay (updatePaths)
+  fx.nominal = [];
+  fx.noCompass = true;
+  // lying on the ground under the last pose: drop it by its height above the terrain (agl)
+  const lastZ = (f.enu3 || f.enu)[2];
+  fx.wreck.pose.enuM[2] += lastZ - Math.max(f.agl || 0, 0);
+  const key = `wreck@${flight.placementId}`;
+  if (renderer) renderer.setVehicle(buildWreckMesh(des, an, damage), key);
+  flight.wreck = { key, damage, vehicle: { design: des, analysis: an }, prevKey: c.meshKey };
+  flight.pose = { ...fx.wreck.pose, fx };
+  c.meshKey = key;
+  if (c.ground) c.ground.flight = flight.pose;
+  // camera down to the wreck: close enough to see the damage, wide enough for the smoke
+  if (state.mode === 'orbit' && orbit.followId === c.id) orbit.targetDistance = Math.max(c.radius * 7, orbit.minDistance);
+  placePanel.renderExtra();
+}
+
 function resetFlight() {
   if (flightLink.running) flightLink.stop();
+  if (flight.wreck) {
+    const node = nodeOfPlacement(flight.placementId);
+    if (node) node.cfg.meshKey = flight.wreck.prevKey;
+  }
   for (const n of scene.nodes) delete n.cfg.fx;
   Object.assign(flight, { placementId: null, pose: null, last: null, events: [], status: '', report: '', landed: '',
     hidden: new Set(), hiddenNames: new Set(), report2: null, orbit: null, visual: null, paths: null, nominal: null, clock: null,
-    paused: false, finished: false, speed: 0, autoSpeed: 0 });
+    paused: false, finished: false, speed: 0, autoSpeed: 0, wreck: null, prevFrame: null });
   updateActiveVehicle();
 }
 
@@ -1542,8 +1602,9 @@ async function onFlight(id, cmd, value) {
   flight.status = 'Fizik motoru hesaplıyor…';
   commit();
   // One clock: from now on the scene day follows the physics time t_sim (Earth spin, Sun), frame by
-  // frame, at whatever time acceleration the server runs; the scene's own day speed waits.
-  hud.setPaused(true);
+  // frame, at whatever time acceleration the server runs; the scene's own day speed waits (the
+  // frame loop skips it while flight.clock is set: no separate pause, so ❚❚ stays the user's).
+  state.paused = false;
   flight.clock = { tDays0: state.tDays };
   focusPlacement(p.id);
   const lat = Math.max(-89, Math.min(89, Math.asin(p.dir[1]) / DEG)); // pad frame undefined at the poles

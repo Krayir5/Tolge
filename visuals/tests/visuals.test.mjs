@@ -767,3 +767,52 @@ test('night visibility: the eclipse test finds the Earth shadow, a floor keeps t
   assert.ok(sceneConfig.nightFloor.every((v) => v >= 0.08));
   assert.ok(sceneConfig.vehicleNight.fill.every((v) => v >= 0.15) && sceneConfig.vehicleNight.rimNight > sceneConfig.vehicleNight.rimDay);
 });
+
+test('damage: touchdown outcome spreads over the parts; wreck mesh stays finite', async () => {
+  const { assessDamage, fuelLeftIn, severity } = await import('../src/scene/damage.js');
+  const { buildWreckMesh } = await import('../src/design/rocketMesh.js');
+  const d = presets['iki-kademe'], a = analyzeDesign(d);
+  const td = (outcome, speed) => [{ kind: 'proximity', event: 'touchdown', outcome, speed, impact_energy_kJ: 10 }];
+  assert.equal(assessDamage({ design: d, analysis: a, events: [] }), null); // stopped in the air: no wreck
+  const soft = assessDamage({ design: d, analysis: a, events: td('landing', 4), nose: [0, 0, 1] });
+  assert.equal(soft.verdict, 'Güvenli iniş');
+  assert.ok(soft.parts.every((q) => q.level < 0.35));
+  const crash = assessDamage({ design: d, analysis: a, events: td('crash', 150), nose: [0, 0, -1], fuelLeft: true });
+  assert.equal(crash.contact, 'nose');
+  assert.equal(crash.tone, 'bad');
+  assert.ok(crash.fire && crash.parts.find((q) => q.type === 'tank').fire);
+  assert.ok(crash.parts[0].level > crash.parts[crash.parts.length - 2].level, 'nose-first: the nose is hurt most');
+  assert.ok(severity('crash', 300) > severity('hard landing', 14) && severity('hard landing', 14) > severity('landing', 8));
+  const lost = assessDamage({ design: d, analysis: a, events: [...td('landing', 4), { kind: 'detach', part: 'fin_a' }], finParts: ['fin_a'] });
+  assert.equal(lost.parts.find((q) => q.type === 'fins').state, 'Parçalandı');
+  assert.equal(fuelLeftIn({ thrust_kn: 0 }), false);
+  assert.equal(fuelLeftIn({ thrust_kn: 0, propulsion: { tanks: { lox: { role: 'oxidizer', fill: 0.3 } } } }), true);
+  assert.equal(fuelLeftIn({ thrust_kn: 5, propulsion: { tanks: { rcs: { role: 'rcs', fill: 1 } } } }), false);
+  for (const dm of [soft, crash]) {
+    const w = buildWreckMesh(d, a, dm);
+    assert.equal(w.length, d.components.length);
+    for (const m of w) assert.ok(m.mesh.positions.every(Number.isFinite) && m.color.every(Number.isFinite));
+  }
+});
+
+test('workshop: picking, drop position, dimensions and snapping', async () => {
+  const { partShapes, pickPart, insertIndexAt, setDimension, snapTo } = await import('../src/ui/workshop.js');
+  const d = structuredClone(presets['sonda-roketi']), a = analyzeDesign(d);
+  const shapes = partShapes(d, a);
+  const tank = d.components.findIndex((c) => c.type === 'tank'), mid = (a.layout[tank].xBase + a.layout[tank].xTop) / 2;
+  assert.equal(pickPart(shapes, { o: [10, mid, 0], d: [-1, 0, 0] }).i, tank); // side-on hits the tank
+  assert.equal(pickPart(shapes, { o: [10, 50, 0], d: [-1, 0, 0] }), null); // above the nose: nothing
+  const fins = d.components.findIndex((c) => c.type === 'fins'), r0 = a.layout[fins].hostRadius;
+  const hit = pickPart(shapes, { o: [r0 + 0.1, a.layout[fins].xBase + 0.05, 5], d: [0, 0, -1] }); // through fin 0 (along +x), outside the hull
+  assert.equal(hit.i, fins);
+  assert.equal(insertIndexAt(d, a, a.totals.length + 1), 0); // above the nose: on top
+  assert.equal(insertIndexAt(d, a, mid + 0.01), tank); // upper half of the tank: above it
+  assert.equal(insertIndexAt(d, a, -1), d.components.length); // below the base: at the bottom
+  assert.equal(snapTo(0.1 + 0.2, 0.01), 0.3);
+  assert.equal(snapTo(1.234, 0.05), 1.25);
+  const c = structuredClone(d.components[tank]);
+  setDimension(c, 'diameter', 0.006);
+  assert.ok(c.wall < c.diameter * 500, 'the wall stays thinner than the radius');
+  setDimension(c, 'length', -3);
+  assert.ok(c.length > 0);
+});

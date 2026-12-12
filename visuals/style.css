@@ -359,3 +359,96 @@ body.start-open .site-card, body.start-open .atmo-labels { display: none; }
 #hud .place::-webkit-scrollbar-thumb, #design .body::-webkit-scrollbar-thumb { background: linear-gradient(90deg, #5a6371, #3a414c); border: 2px solid #1b1f26; border-radius: 5px; }
 #hud .place::-webkit-scrollbar-track, #design .body::-webkit-scrollbar-track { background: #12151a; }
 #design header .summary, #design header .badge, #hud .place header .muted { text-transform: none; letter-spacing: 0; }
+
+/* post-flight damage report (flightPanel.js damageCard) */
+#hud .damage { margin: 10px 0 6px; padding: 8px 10px; border-radius: 8px; background: rgba(111, 224, 143, 0.06); border: 1px solid rgba(111, 224, 143, 0.35); }
+#hud .damage.warn { border-color: rgba(255, 200, 97, 0.4); background: rgba(255, 200, 97, 0.06); }
+#hud .damage.bad { border-color: rgba(255, 107, 94, 0.45); background: rgba(255, 80, 60, 0.07); }
+#hud .damage h4 { margin: 0 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #8a90a0; }
+#hud .damage .verdict { margin: 0 0 2px; font-size: 15px; font-weight: 650; color: #e6ebf5; }
+#hud .damage.bad .verdict { color: #ffb0a6; }
+#hud .damage .dview { width: 100%; height: auto; display: block; margin: 6px 0 2px; }
+#hud .damage .dview .hit line { stroke: #ffd27a; stroke-width: 1.6; }
+#hud .damage .legend { margin: 0 0 6px; font-size: 11px; color: #8a90a0; }
+#hud .damage .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin: 0 3px 0 6px; vertical-align: -1px; }
+#hud .damage .dparts { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+#hud .damage .dparts li { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 4px 0; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+#hud .damage .dparts .nm { color: #e6ebf5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#hud .damage .chip { font-size: 10.5px; padding: 0 6px; border-radius: 3px; background: rgba(111, 224, 143, 0.18); color: #9ff0b5; }
+#hud .damage .chip.warn { background: rgba(255, 200, 97, 0.18); color: #ffd98a; }
+#hud .damage .chip.bad { background: rgba(255, 107, 94, 0.2); color: #ffb0a6; }
+#hud .damage .bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+#hud .damage .bar i { display: block; height: 100%; }
+#hud .damage .dparts small { grid-column: 1 / -1; color: #8a90a0; }
+
+/* ---- "Üretim" workshop (ui/workshop.js): light, Tinkercad-like work surface ---- */
+#workshop { position: fixed; inset: 0; z-index: 40; display: grid; grid-template-rows: auto 1fr auto; background: #eef1f5; color: #1d2433; font-size: 13px; }
+#workshop[hidden] { display: none; }
+body.workshop-open #hud, body.workshop-open #design, body.workshop-open .site-card, body.workshop-open .atmo-labels { display: none !important; }
+#workshop button { background: #fff; color: #1d2433; border: 1px solid #c9d1de; border-radius: 6px; padding: 5px 10px; cursor: pointer; font: inherit; }
+#workshop button:hover:not(:disabled) { background: #f2f6fc; border-color: #9fb3d1; }
+#workshop button:disabled { opacity: 0.45; cursor: default; }
+#workshop button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; font-weight: 650; }
+#workshop button.primary:hover:not(:disabled) { background: #3b82f6; }
+#workshop input, #workshop select { font: inherit; color: #1d2433; background: #fff; border: 1px solid #c9d1de; border-radius: 5px; padding: 3px 6px; min-width: 0; }
+#workshop .ws-top { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #fff; border-bottom: 1px solid #d6dce6; }
+#workshop .ws-title { margin-left: 8px; color: #e8590c; letter-spacing: 0.02em; }
+#workshop .ws-top input[data-k=name] { width: 180px; }
+#workshop .ws-sep { width: 1px; height: 22px; background: #d6dce6; margin: 0 4px; }
+#workshop .ws-main { display: grid; grid-template-columns: 200px 1fr 260px; min-height: 0; }
+#workshop .ws-list, #workshop .ws-side { background: #fff; overflow-y: auto; padding: 10px; }
+#workshop .ws-list { border-right: 1px solid #d6dce6; }
+#workshop .ws-side { border-left: 1px solid #d6dce6; display: flex; flex-direction: column; gap: 12px; }
+#workshop h4 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: #556178; }
+#workshop h4 small { text-transform: none; letter-spacing: 0; color: #8a94a8; font-weight: 400; }
+#workshop .ws-list ol { list-style: none; margin: 0; padding: 0; }
+#workshop .ws-list li { display: grid; grid-template-columns: 12px 1fr; gap: 0 8px; align-items: center; padding: 6px; border-radius: 6px; cursor: pointer; }
+#workshop .ws-list li:hover { background: #f2f6fc; }
+#workshop .ws-list li.sel { background: #e1ecfd; box-shadow: inset 0 0 0 1px #8fb4f5; }
+#workshop .ws-list li.empty { display: block; color: #8a94a8; cursor: default; }
+#workshop .ws-list .sw { width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, 0.25); grid-row: span 2; }
+#workshop .ws-list .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#workshop .ws-list small { color: #8a94a8; }
+#workshop .ws-view { position: relative; min-width: 0; overflow: hidden; }
+#workshop .ws-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+#workshop .ws-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+#workshop .ws-lines .bb { stroke: #1f6feb; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+#workshop .ws-lines .dim { stroke: #1d2433; stroke-width: 1.2; fill: none; }
+#workshop .ws-handles { position: absolute; inset: 0; pointer-events: none; }
+#workshop .ws-h { position: absolute; width: 11px; height: 11px; margin: -6px 0 0 -6px; background: #fff; border: 1.5px solid #1d2433; pointer-events: auto; cursor: nwse-resize; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); }
+#workshop .ws-h.top { cursor: ns-resize; }
+#workshop .ws-h:hover, #workshop .ws-h.active { background: #ff5f3a; border-color: #b23218; }
+#workshop .ws-dim { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; pointer-events: auto; }
+#workshop .ws-dim small { font-size: 10px; color: #556178; background: rgba(238, 241, 245, 0.85); padding: 0 3px; border-radius: 3px; }
+#workshop .ws-dim input { width: 64px; text-align: center; padding: 1px 4px; font-weight: 650; font-variant-numeric: tabular-nums; border-color: #1d2433; }
+#workshop .ws-dim input:focus { outline: 2px solid #1f6feb; }
+#workshop .ws-ruler { position: absolute; transform: translate(-110%, -50%); font-size: 11px; font-weight: 650; color: #26406f; background: rgba(255, 255, 255, 0.85); padding: 1px 5px; border-radius: 4px; pointer-events: none; white-space: nowrap; }
+#workshop .ws-help { position: absolute; left: 10px; bottom: 8px; margin: 0; max-width: 70%; font-size: 11px; color: #6a7488; pointer-events: none; }
+#workshop .ws-snap { position: absolute; right: 10px; bottom: 8px; display: flex; gap: 6px; align-items: center; font-size: 12px; color: #556178; background: rgba(255, 255, 255, 0.9); padding: 4px 8px; border-radius: 6px; border: 1px solid #d6dce6; }
+#workshop .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+#workshop .tile { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 2px !important; font-size: 10.5px !important; line-height: 1.15; text-align: center; touch-action: none; }
+#workshop .tile .ic { width: 34px; height: 34px; }
+#workshop .ic path, #workshop .ic rect { fill: #3d8bfd; stroke: #1d4f9c; stroke-width: 1.2; }
+#workshop .ic.nose path { fill: #f59f00; stroke: #a35f00; }
+#workshop .ic.engine path { fill: #868e96; stroke: #495057; }
+#workshop .ic.fins path { fill: #e8590c; stroke: #9c3a06; }
+#workshop .ic.payload rect { fill: #e9ecef; stroke: #868e96; }
+#workshop .ic .ln { fill: none !important; stroke: #1d4f9c; }
+#workshop .ic .ln2 { fill: #74c0fc !important; stroke: #1d4f9c; }
+.ws-ghost { position: fixed; left: 0; top: 0; z-index: 60; width: 40px; height: 40px; pointer-events: none; opacity: 0.85; }
+.ws-ghost svg { width: 40px; height: 40px; }
+.ws-ghost path, .ws-ghost rect { fill: #3d8bfd; stroke: #1d4f9c; }
+#workshop .ws-inspect label { display: grid; grid-template-columns: 1fr 120px; align-items: center; gap: 6px; margin-bottom: 5px; }
+#workshop .ws-inspect label span { color: #3c4658; }
+#workshop .ws-inspect small { color: #8a94a8; }
+#workshop .ws-inspect .muted { color: #6a7488; margin: 0; }
+#workshop .ws-inspect .err { color: #c92a2a; margin: 4px 0; font-size: 12px; }
+#workshop .ws-bottom { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 7px 14px; background: #fff; border-top: 1px solid #d6dce6; color: #556178; font-variant-numeric: tabular-nums; }
+#workshop .ws-bottom b { color: #1d2433; }
+#workshop .ws-bottom .bad, #workshop .ws-bottom .bad b { color: #c92a2a; }
+#workshop .ws-bottom .warn { color: #b06d00; cursor: help; }
+@media (max-width: 900px) {
+  #workshop .ws-main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+  #workshop .ws-list { display: none; }
+  #workshop .ws-side { border-left: 0; border-top: 1px solid #d6dce6; max-height: 40vh; }
+}

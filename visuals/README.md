@@ -51,7 +51,7 @@ URL parametreleri:
 
 Genel kısayollar: `1`–`9`, `0` görünümler · `C` kamera modu (serbest uçuş ↔ yörünge) ·
 `boşluk` duraklat · `L` etiketler · `O` yörüngeler · `T` tasarım panelini aç/kapat ·
-`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır) · `B` yerleştir: araç ve rüzgâr (aşağıya bakın) ·
+`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır) · `U` Üretim atölyesi · `B` yerleştir: araç ve rüzgâr (aşağıya bakın) ·
 `K` atmosfer katmanları. Yerleştir paneli kapalıyken Dünya'ya tıklamak yer kartını açar (aşağıya bakın).
 Bir form alanına yazarken kısayollar çalışmaz.
 
@@ -96,21 +96,24 @@ visuals/
 │   │                           placements.js (yerleştirilen araç/rüzgâr verisi, alan tanımları, windAt),
 │   │                           flightFx.js (fizik uçuşu efektleri: iz, oklar, alev, paraşüt, çarpma, kopma),
 │   │                           climate.js (fırlatma yerinin iklimi → motorun hava biçimi),
-│   │                           atmosphereLayers.js (atmosfer katmanları, US76 standart hava)
-│   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
+│   │                           atmosphereLayers.js (atmosfer katmanları, US76 standart hava),
+│   │                           damage.js (uçuş sonu hasar tahmini: parça parça hasar, yangın)
+│   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş),
+│   │                           workshopView.js (Üretim atölyesinin 3B çalışma düzlemi)
 │   ├── bridge/simBridge.js     dışarıdan konum/tutum vermek için giriş noktası
 │   ├── bridge/flightLink.js    fizik motoru bağlantısı (server.py API'si, SSE akışı)
 │   ├── design/                 araç tasarımı (DOM'suz, test edilebilir)
 │   │   ├── materials.js        malzeme ve yakıt kütüphanesi (yoğunluk, akma, fiyat, renk)
 │   │   ├── presets.js          hazır tasarımlar (iki kademeli roket, sonda roketi)
 │   │   ├── analysis.js         boyut / ham madde / kütle / kademe analizi, fizik dışa aktarımı
-│   │   └── rocketMesh.js       tasarımdan 3B model (dönel yüzeyler, lüle, kanatçıklar)
+│   │   └── rocketMesh.js       tasarımdan 3B model (dönel yüzeyler, lüle, kanatçıklar) ve enkaz modeli
 │   ├── mission/                görev ön analizi (DOM'suz, test edilebilir)
 │   │   ├── sites.js            fırlatma üsleri, hazır yörüngeler, varsayılan görev
 │   │   └── environment.js      ISA atmosfer, WGS-84 yerçekimi, yörünge, fırlatma yönü, uygunluk denetimi
 │   ├── ui/startScreen.js       başlangıç ekranı: üs, ortam, yörünge, araç, uçuşa hazırlık
 │   ├── ui/hud.js               üst araç çubuğu, alt zaman çubuğu, katmanlar menüsü, etiketler
 │   ├── ui/designPanel.js       tasarım paneli: bileşen düzenleme, analiz, JSON dışa/içe aktarma
+│   ├── ui/workshop.js          "Üretim" atölyesi: Tinkercad gibi tutamaçlarla parça boyutlandırma
 │   ├── ui/placePanel.js        "Yerleştir" paneli: ekle, listele, seçileni düzenle
 │   ├── ui/flightPanel.js       "Fizik uçuşu" paneli: fırlatma, göstergeler, pusula, olay ekleme, günlük
 │   └── fallback2d.js           WebGL yoksa 2B canvas görünümü
@@ -706,6 +709,50 @@ kendi değerlerinizle değiştirin.
 Fizik motoru henüz bağlı değildir. Araç şimdilik ~400 km'lik dairesel bir **gösterim**
 yörüngesinde burnu önde uçar (`bodies.js` → `vehicle`, `spin: { prograde: true }`). Simülasyon
 bağlandığında konum ve tutum `bridge.setState('vehicle', …)` ile verilir (aşağıya bakın).
+
+## Uçuş sonu hasar görseli
+
+`src/scene/damage.js`, `design/rocketMesh.js` → `buildWreckMesh`, `scene/flightFx.js` → `setWreck`.
+Fizik motoru uçuşu araç yere değince bitirir (`physics/ground.py`: hız, sonuç `landing` /
+`hard landing` / `crash`, çarpma enerjisi). Uçuşlar bu ana kadar sürer; ekrandaki hız alt çubuğun
+1×/2×/3×/⏩ düğmeleriyle seçilir. Yere temas gelince (`main.js` → `makeWreck`, son telemetri karesinden):
+
+- **Hasar tahmini** (yalnızca gösterim, fizik hesabı değil): çarpma şiddeti sonuçtan ve hızdan
+  bulunur, yere ilk değen uçtan (burun, kuyruk ya da yan; temas anındaki burun yönünden) uzaklaştıkça
+  azalarak parçalara dağıtılır. Kanatçıklar ve kuyruk temasında motor daha çok hasar alır. Uçuşta
+  kuş/enkaz çarpması ve kopan parçalar da eklenir. Yakıt kalmışken çakılma yangındır (tanklarda %2'den
+  fazla yakıt, ya da motor hâlâ yanıyorsa).
+- **Sahnede enkaz**: araç son gidiş yönünde yere yatar; çarpan uç ezilir, gövdeler hasara göre
+  göçer, kanatçıklar bükülür, parçalar kararır, çakılmada "Parçalandı" durumundaki parçalar gövdenin
+  yanına savrulur. Çevresinde yanık izi, krater kenarı, yükselen duman ve yangında titreşen alevler
+  görünür; duman ve alevler de duraklatınca durur. Kamera enkaza yaklaşır. "Rampaya al" sağlam aracı geri getirir.
+- **Hasar raporu** ("Fizik uçuşu" panelinde): sonuç (Güvenli iniş / Sert iniş / Kaza), çarpma hızı,
+  enerji, temas yeri, sağlamlık yüzdesi; aracın yan görünüşü her parça hasar rengiyle (yeşil → sarı →
+  kırmızı, parçalananlar kesik çizgili ve ayrık, ✶ çarpma yeri) ve parça listesi (durum, çubuk, neden).
+
+## Üretim atölyesi (Tinkercad gibi boyutlandırma)
+
+`src/ui/workshop.js`, `src/render/workshopView.js`. Üst çubukta **Üretim** (`U`) tam ekran bir atölye
+açar; tasarımın bir kopyası üzerinde çalışılır, **Bitti** sahneye aktarır, **Vazgeç** atar.
+
+- **Çalışma düzlemi**: araç ızgaralı düzlemde dik durur (açık renkli, CAD benzeri ışık). Boşlukta
+  sürükle ya da sağ tık: döndür · Shift+sürükle ya da orta tık: kaydır · tekerlek: yakınlaş ·
+  **Sığdır** (`F`) seçili parçaya, **Ev** bütün araca bakar. Solda toplam boy cetveli durur.
+- **Seçim ve tutamaçlar**: bir parçaya tıkla, kesik çizgili sınır kutusu ve beyaz tutamaçlar çıkar.
+  Üst tutamaç **boyu**, alt köşeler **çapı** değiştirir (Shift ile ikisi orantılı). Kanatçıklarda
+  kök veter, açıklık ve uç veter tutamaçları vardır. Tutulan tutamaç kırmızıya döner.
+- **Ölçüler (mm)**: seçili parçanın boyutları kutunun yanında ölçü çizgileriyle yazar (gövdede boy ve
+  çap, kanatçıkta kök, açıklık, uç, kalınlık). Sayıya tıklayıp yeni değeri yaz, Enter.
+- **Izgara adımı** (sağ alt): Kapalı, 1 mm … 50 cm. Sürüklenen boyutlar bu adıma oturur.
+- **Şekiller** (sağ): burun konisi, tank, gövde, faydalı yük, motor, kanatçık. Tıklayınca seçilinin
+  altına eklenir; araca sürükleyip bırakınca bırakılan yükseklikteki yere girer. Yeni parçanın çapı
+  komşusuna uyar. Parçalar burundan kuyruğa bir yığındır (analiz ve fizik dönüşümü bunu ister):
+  sıra **▲ ▼** (ya da ok tuşları) ile değişir.
+- **Şekil paneli**: ad, kademe, malzeme, yakıt, et kalınlığı, doluluk, basınç, itki, Isp, kütle…
+- **Geri al / Yinele** (`Ctrl+Z`, `Ctrl+Shift+Z` / `Ctrl+Y`), **Çoğalt** (`Ctrl+D`), **Sil** (`Delete`),
+  `Esc` seçimi bırakır, bir daha basınca atölyeyi kapatır.
+- **Alt çubuk**: boy, en büyük çap, kanat açıklığı, kalkış kütlesi, ağırlık merkezi, itki/ağırlık,
+  Δv, uyarılar; hata varken "Bitti" kapalıdır ve hata yazılır.
 
 ## Simülasyona bağlamak (`simBridge`)
 

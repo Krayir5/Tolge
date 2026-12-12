@@ -7,13 +7,14 @@
 // Sims-style time control: ❚❚/▶ and 1× 2× 3× ⏩. onPause() / onRate(rate) (rate 1, 2, 3 or 'auto')
 // and isPaused() come from main.js: during a flight they drive the physics clock (pause holds
 // everything at t_sim), otherwise the scene clock. The log slider sets the scene's day speed.
-export function createHud(root, { views, state, onView, onToggleMode, onMission, onDesign, place, onPause, onRate, isPaused }) {
+export function createHud(root, { views, state, onView, onToggleMode, onMission, onDesign, onWorkshop, place, onPause, onRate, isPaused }) {
   root.innerHTML = `
     <div class="stack">
     <div class="bar top" role="toolbar" aria-label="Sahne">
       <label class="view">Görünüm <select data-act="view" aria-label="Kamera görünümü (1–0)"></select></label>
       <button type="button" data-act="mission" title="Görev kurulumu (M)">Görev</button>
       <button type="button" data-act="design" title="Araç tasarımı (T)">Tasarım</button>
+      <button type="button" data-act="workshop" title="Üretim: aracı parça parça boyutlandırarak kur (U)">Üretim</button>
       <button type="button" data-act="place" aria-pressed="false" title="Araç ve rüzgâr yerleştir, fizikle uçur (B)">Yerleştir</button>
       <button type="button" data-act="mode" aria-pressed="false" title="Kamera modu (C)">Serbest uçuş</button>
     </div>
@@ -50,6 +51,7 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
   modeBtn.addEventListener('click', () => onToggleMode());
   $('[data-act=mission]').addEventListener('click', () => onMission());
   $('[data-act=design]').addEventListener('click', () => onDesign());
+  $('[data-act=workshop]').addEventListener('click', () => onWorkshop());
   const placeBtn = $('[data-act=place]'), placeRoot = $('.place');
   placeBtn.addEventListener('click', () => place.onToggle(placeRoot.hidden));
   const speed = $('[data-act=speed]');
@@ -121,6 +123,7 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
     else if (e.code === 'KeyK') atmoBox.click();
     else if (e.code === 'KeyC') onToggleMode();
     else if (e.code === 'KeyM') onMission();
+    else if (e.code === 'KeyU') onWorkshop();
     else if (e.code === 'KeyB') place.onToggle(placeRoot.hidden);
     else if (e.key === 'Escape' && !placeRoot.hidden) place.onToggle(false);
   });

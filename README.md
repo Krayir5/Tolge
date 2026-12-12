@@ -1047,6 +1047,12 @@ kendi modelini çizer. Model, fizik tasarımından `config/visual_design.py` iç
 da o aracın gerçek boyunu ve kalkış kütlesini gösterir. "Rampaya al" ile yerleşimin kendi modeli
 geri gelir.
 
+**Hasar görseli ve Üretim.** Uçuş araç yere değene kadar sürer. Sonra sahnede enkaz (ezilen uç,
+savrulan parçalar, yanık izi, duman, yakıt kaldıysa yangın) ve panelde parça parça hasar raporu
+görünür; hasar, fizik motorunun yere temas sonucundan (hız, sonuç, enerji) tahmin edilir. **Üretim**
+(`U`) atölyesinde araç Tinkercad'deki gibi kurulur: parçayı seç, tutamaçlarla boyunu/çapını çek ya da
+ölçüyü mm olarak yaz, şekilleri araca sürükle, ızgara adımına oturt.
+
 ## Modelleme notları / mevcut sınırlar
 
 - Referans araç tek kademeli bir sonda roketidir (2,9 t, 60 kN, Isp 250 s);
