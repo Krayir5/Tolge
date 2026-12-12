@@ -1,4 +1,4 @@
-# Mergen
+# Tölge
 TU hackathon takımı — düşük donanımlı bilgisayarlar için hafif bir Uydu ve Uzay Görevi simülasyonu.
 
 Düşük donanımlı bilgisayarlara uygundur (saf NumPy, varsayılan olarak tek iş
@@ -103,7 +103,7 @@ config/             tasarım dosyası şeması, doğrulayıcı ve yükleyici
   loader.py         ön ayar / özel dosya arama, extends birleştirme, önbellek
   miniyaml.py       bağımlılıksız YAML alt kümesi okuyucu (PyYAML varsa o kullanılır)
 designs/
-  presets/          yerleşik tasarımlar (JSON): sounding_rocket, high_school_rocket,
+  presets/          yerleşik tasarımlar (JSON): sounding_rocket, high_school_rocket, high_school_model_rocket,
                     university_rocket, crewed_hop, hst_satellite, space_station,
                     liquid_sounding_rocket (LOX/RP-1 tanklı), university_rocket_apcp (katı yakıt tanesi)
   custom/           kendi tasarımlarınız (JSON/YAML); iki örnek dosya
@@ -145,6 +145,7 @@ uçuşu verir (testlerde sabitlenmiştir).
 |---|---|---|
 | `sounding_rocket` | roket | 2,9 t, 60 kN, Isp 250 s, RCS sönümleyici (varsayılan) |
 | `high_school_rocket` | roket | 3,2 kg, 150 N I sınıfı motor, kontrolsüz; tepe ≈ 1,2 km |
+| `high_school_model_rocket` | roket | "Lise Model Roket (Paraşütlü)": aynı gövde + çift paraşüt (tepe noktasında sürüklenme, 250 m'de ana); tepe ≈ 1,2 km, ≈ 4 m/s iniş |
 | `university_rocket` | roket | 24 kg, 2 kN M sınıfı motor, kontrolsüz; tepe ≈ 4,9 km |
 | `crewed_hop` | roket | 2,1 t, 2 yolcu, 55 kN; tepe ≈ 7,8 km, sürüklenme + ana paraşüt, 6,9 m/s iniş |
 | `hst_satellite` | uydu | HST benzeri gözlemevi (≈ 10 t) |
@@ -392,7 +393,7 @@ pay −55 kalibre, burun eğilmesi) işaretlenir; yan rüzgârda devrilir ve bur
 
 **Kalkışta duruş tutma:** `gravity_turn` güdümü, yönlendirme hızına (`steer_after_mps`) kadar
 rampadaki duruşu Dünya'ya sabit tutar. Önceden yalnızca dönüş hızını sönümlüyordu. Bu yüzden
-6 m/s yan rüzgâr, statik kararsız Mergen-1'i eğiyor, eğim yerçekimi dönüşüyle büyüyordu: araç
+6 m/s yan rüzgâr, statik kararsız Tölge-1'i eğiyor, eğim yerçekimi dönüşüyle büyüyordu: araç
 24 km'de 7°'ye yatıp 156 kPa'da kırılıyordu. Şimdi aynı rüzgârda yörüngeye (≈ 300 km) çıkıyor.
 TVC yetkisi de düzeltildi: %5 itki × lüle–ağırlık merkezi kolu. Önceden boyun yarısı alınıyordu;
 uzun burunlu bir tasarımda bu yaklaşık 7 kat fazlaydı.
@@ -482,7 +483,7 @@ Kanatçık eğimi Barrowman/Diederich ile, gövde basınç merkezi burun konisin
 Sunucu ucu: `POST /api/designs/visual {design}`.
 
 ```
-Mergen-1 (2 kademe, LOX/RP-1, 47,6 t): 1. kademe 163,7 s'de söner, 165,7 s'de ayrılır;
+Tölge-1 (2 kademe, LOX/RP-1, 47,6 t): 1. kademe 163,7 s'de söner, 165,7 s'de ayrılır;
 2. kademe hedef yerberi irtifasına tırmanıp 200 × 400 km hedefe karşı 200 × 405 km'de kesilir.
 ```
 
@@ -534,7 +535,7 @@ boşaldıkça ivme büyür (Δv = v_e ln(m₀/m₁)), max-g gaz kısma sınırı
 ivme açık bir uç yasasıyla seçilir: a_r = 6(h_p − h)/t_go² − 4 v_r/t_go, yani tırmanış yerberi
 irtifasına sıfır dikey hızla varır. Eski yasa (t_go = (v_p − v_h)/a, v_r'yi 15 s gecikmeyle izleyen)
 süreyi fazla buluyor, ivme büyüdükçe hedefi aşıp basık yörünge bırakıyordu. Enerji hedefe ulaşınca
-motor kesilir. Mergen-1: 200 × 400 km hedefe 200 × 405, 300 × 400 km hedefe 298 × 407 km (yan
+motor kesilir. Tölge-1: 200 × 400 km hedefe 200 × 405, 300 × 400 km hedefe 298 × 407 km (yan
 rüzgârda 297 × 406). 80 kN üst kademesi 400 km dairesel hedef için zayıf kalır (~250 × 555 km).
 
 **Hata enjeksiyonu (DesignParams):**
@@ -1016,6 +1017,46 @@ Her kare `clock` alanını taşır: `t_sim`, hız, duraklatma durumu, kare aral�
 nedeni. `done` iletisi ulaşılan hızı ve anomalileri özetler. Roket ve istasyon koşuları aynı
 `drive` döngüsünü kullanır.
 
+## Lise model roketi: paraşütle kurtarma (`physics/crew.py`)
+
+`designs/presets/high_school_model_rocket.json` ("Lise Model Roket (Paraşütlü)"): 1,6 m × 100 mm,
+~3,2 kg, 150 N katı motor, dört kanatçık, 85° rampa. `recovery` bölümünde iki kademe var:
+
+| Kademe | C_D·A | Açılma | q sınırı |
+|---|---|---|---|
+| `drogue` (Sürüklenme paraşütü) | 0,24 m² | tepe noktası (aviyonik: yanma bitti ve dikey hız < 0) | 1,5 kPa |
+| `main` (Ana paraşüt) | 2,4 m² | inişte 250 m | 0,6 kPa |
+
+- **Otomatik açılma:** sürüklenme paraşütü tepe noktasında (sakin havada ~1,2 km, ~16 s), ana paraşüt
+  250 m'de açılır. Sürükleme havaya göre hızla hesaplanır, rüzgâr da hesaba girer: paraşüt rüzgârla
+  sürüklenir.
+- **Elle açılma:** canlı uçuşta **Paraşütü aç** düğmesi (ya da `POST /api/runs/<id>/trigger`
+  `{type: "chute"}`) sıradaki katlı paraşütü hemen açar. Hepsi açıksa günlüğe "açılacak paraşüt
+  kalmadı" yazar.
+- **q denetimi:** açılma anındaki dinamik basınç kanopinin sınırını aşarsa paraşüt **aşırı yüklenir**
+  (WARN). Sınırın 2 katını aşarsa **yırtılır** (CRIT) ve sürükleme alanının ¼'ü kalır
+  (`TEAR_Q_FACTOR`, `TORN_AREA_FRACTION`). Örnek: yanma sırasında t = 2 s'de elle açılan sürüklenme
+  paraşütü 3,3 kPa'da yırtılır; roket ancak ~360 m'ye çıkar, ana paraşüt yine de güvenli indirir.
+- **Yere temas:** paraşütlü ve mürettebatsız bir araçta çarpma hızı iniş hızıyla rüzgârla sürüklenmenin
+  yarısından hesaplanır: `hypot(v_iniş, 0,5·v_sürüklenme)`. `recovery.safe_touchdown_mps` (6,5 m/s)
+  altı `terminal: "landed"`, üstü `"hard_impact"`, `hard_impact_mps` (12 m/s) üstü çarpma (enkaz).
+  Koşu temas anında biter; sahnedeki iz de orada kilitlenir. Paraşütsüz araçlar da
+  (`physics/ground.py`) aynı `terminal` alanını taşır.
+- **Kareler ve olaylar:** her karede `recovery` bloğu var: kademe başına `stowed | open | overload |
+  torn`, açılma q'su ve sınırı. `recovery` olayı şunları taşır: `stage`, `label`, `alt`, `speed`,
+  `q_kpa`, `max_q_kpa`, `state`, `manual`, `before_apogee`. Temas olayı şunları taşır: `terminal`,
+  `impact_mps`, `safe_mps`, `impact_energy_kJ`.
+- **Üretim:** yeni parça türü **Paraşüt bölmesi** (`recovery`). Uzunluk, çap, et kalınlığı ve malzemesi
+  gövde gibidir; ayrıca paraşüt çapı, C_D, paraşüt kütlesi, açılma irtifası (0: tepe noktası), q sınırı
+  ve şişme süresi alanları vardır. `config/visual_design.py` bunlardan `recovery` bölümünü kurar.
+  Paraşütlü, tek kademeli katı yakıtlı tasarımlar model roket gibi uçar: yönlendirme yok, kanatçıkla
+  kararlı, kısa rampadan 85°. Hazır tasarım **Lise Model Roket (Paraşütlü)**
+  (`visuals/src/design/lise_model_roketi.json`): 2,8 s yanma, ~1,5 km tepe, ~2 m/s iniş.
+- **Testler:** `tests/test_model_rocket_recovery.py`: tırmanış, tepe noktasında ve 250 m'de açılma,
+  paraşüt altında yavaşlama, `landed` ve iz kilidi, paraşütsüz `hard_impact`, elle açılmada yırtılma ve
+  aşırı yük, sırayla elle açılma, yan rüzgârda sürüklenme, Üretim tasarımının uçuşu, sunucu kare ve
+  olay alanları.
+
 ## İHA / drone (`physics/uav.py`, `ui/uav_run.py`)
 
 Ana üssün içinde, ana rampanın kuzeybatısında (~920 m) ayrı bir **İHA pisti ve hangarı** var (30 m beton
@@ -1033,7 +1074,17 @@ tesis aynı `main_base` ağının parçası, başka hiçbir yapının ve yolun �
   motorları durdurur. Karıştırıcı arızaya duyarlıdır (ESC devir bilgisi): zayıflayan rotoru hesaba
   katar, itki yetmezse önce sapmadan (yaw) vazgeçer; altı rotorlu araç bir rotor kaybında inebilir,
   dört rotorlu düşer.
-- **Hasar:** gövde (yük çarpanı), her rotor (itki), motorlar / ESC (sıcaklık), aviyonik + kamera (yağmur
+- **Rüzgâr:** etkin rüzgâr ve hamle alanı (zamanla değişebilir) doğrudan bağıl hava hızına girer:
+  `v_rel = v_İHA − v_rüzgâr`. Gövde sürüklemesinin yanında rotor sürüklemesi (H kuvveti, itkiyle
+  orantılı, rotor diskine yandan gelen havaya karşı) İHA'yı rüzgârla sürükler. İrtifa tutmada araç
+  rüzgârla kayar; konum tutmada rüzgâra doğru eğilir (14 m/s'de ~22°) ve yerinde kalır. Yandan gelen
+  hava pervane yükünü artırır, hamlelerde itki dalgalanır, sert rüzgârda güç artar. Günlükte:
+  10 m'deki rüzgâr 3 m/s'den fazla değişince "Rüzgâr değişti" (tırmanırken irtifa farkı sayılmaz),
+  5 m/s üstü hamlede "Sert hamle"; ikisi de 10 sn'de bir kez. Kare `air` (`v_rel`, hava hızı, yandan
+  hava, eğim) ve `env.mean_wind / gust_mps / wind_from_deg` taşır.
+- **Pervaneler:** devir itkinin kareköküyle (uç hızı tam itkide 200 m/s); fizik her rotorun döndüğü
+  tur sayısını benzetim saatiyle sayar (`rpm`, `revs`). Kopan pervane durur.
+- **Hasar:** gövde (yük çarpanı), her rotor (itki, yandan hava), motorlar / ESC (sıcaklık), aviyonik + kamera (yağmur
   sızdırmazlığı), batarya (deşarj hızı, kalan şarj), kanat (dinamik basınç). Her parçanın anlık yükü,
   tepe değeri, sağlığı ve nedeni var; sağlık yalnızca düşer. Kuş çarpması 150 m altında rastgele (uçulan
   yol ve irtifayla) ya da oyuncu tetikler; enerji `½ m v²` ve bölgenin kırılma enerjisiyle hasar verir.
@@ -1045,7 +1096,9 @@ tesis aynı `main_base` ağının parçası, başka hiçbir yapının ve yolun �
   (en çok 3×), `/stop`. Kareler 20 Hz (düşük güç: 10 Hz); bir saatlik oturumda belleği sınırlamak
   için eski kareler boşaltılır. 30 sn duvar saati kuralı toplu uçuşlar içindir: oturumu pilot bitirir
   (en çok 1 saat benzetim, ya da düşünce).
-- **Testler:** `tests/test_uav.py` (kalkış, çubuk girdileri, modlar, rüzgâr / yağmur / buzlanma / zamanla
+- **Testler:** `tests/test_uav_wind.py` (bağıl hava, rüzgârla kayma ve rüzgâra eğilme, rotor sürüklemesi,
+  hamlede pervane yükü, rüzgâr günlüğü, devir, duraklatınca duran ve 2×'te iki kat dönen pervaneler),
+  `tests/test_uav.py` (kalkış, çubuk girdileri, modlar, rüzgâr / yağmur / buzlanma / zamanla
   değişen hava, kuş çarpması ve rotor kaybı, batarya, düşme, günlük kısıtlama, sunucu oturumu, tesisin
   üs içindeki yeri).
 

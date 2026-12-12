@@ -120,7 +120,7 @@ export function fxFrame(fx, f, wallS) {
   fx.frames = [...fx.frames.slice(-1), { wallS, t: f.t, pose }];
   fx.maxThrust = Math.max(fx.maxThrust, f.thrust_kn || 0);
   fx.thrust = fx.maxThrust > 0 ? (f.thrust_kn || 0) / fx.maxThrust : 0;
-  fx.chute = (f.crew && f.crew.chute) || 0;
+  fx.chute = f.chute || (f.crew && f.crew.chute) || 0;     // canopy C_D·A [m²]: any recovery, crewed or not
   fx.wind = f.wind || 0;
   const last = fx.trail[fx.trail.length - 1], step = Math.max(fx.geom.length * 0.25, 0.5);
   if (!last || len(sub(enu, last.p)) >= step) fx.trail.push({ p: enu, powered: fx.thrust > 0.02 });

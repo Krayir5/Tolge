@@ -45,7 +45,7 @@ export const presets = {
     ],
   },
   'iki-kademe': {
-    name: 'Mergen-1',
+    name: 'Tölge-1',
     components: [
       { type: 'nose', name: 'Burun konisi', stage: 2, length: 3.2, diameter: 1.6, wall: 3, material: 'cfrp' },
       { type: 'payload', name: 'Faydalı yük', stage: 2, length: 1.5, diameter: 1.6, mass: 350 },
@@ -57,8 +57,24 @@ export const presets = {
       { type: 'fins', name: 'Kanatçıklar', stage: 1, count: 4, root: 1.6, tip: 0.7, span: 0.9, thickness: 12, material: 'al2219' },
     ],
   },
+  // Lise model roketi: 1.4 m × 100 mm, ~2.9 kg, 350 N APCP motor (2.8 s), dual-deploy parachutes:
+  // a 0.25 m drogue at apogee (~1.5 km) and a 1.2 m main at 250 m; lands at ~2–3 m/s. Flown passively
+  // off an 85° rail (config/visual_design.py model-rocket profile); tests/test_model_rocket_recovery.py.
+  'lise-model-roketi': {
+    name: 'Lise Model Roket (Paraşütlü)',
+    components: [
+      { type: 'nose', name: 'Burun konisi', stage: 1, length: 0.3, diameter: 0.1, wall: 2, material: 'gfrp' },
+      { type: 'payload', name: 'Altimetre + GPS', stage: 1, length: 0.12, diameter: 0.1, mass: 0.4 },
+      { type: 'recovery', name: 'Sürüklenme paraşütü', stage: 1, length: 0.18, diameter: 0.1, wall: 1.5, material: 'gfrp', chuteDiameter: 0.25, cd: 1.5, chuteMass: 0.04, deployAltM: 0, maxQkPa: 1.5, inflationS: 0.8 },
+      { type: 'recovery', name: 'Ana paraşüt', stage: 1, length: 0.25, diameter: 0.1, wall: 1.5, material: 'gfrp', chuteDiameter: 1.2, cd: 1.55, chuteMass: 0.18, deployAltM: 250, maxQkPa: 0.6, inflationS: 1.5 },
+      { type: 'body', name: 'Aviyonik bölmesi', stage: 1, length: 0.2, diameter: 0.1, wall: 1.5, material: 'gfrp' },
+      { type: 'tank', name: 'Katı yakıt motoru', stage: 1, length: 0.3, diameter: 0.1, wall: 1.5, material: 'al2219', propellant: 'apcp', fill: 15, pressureBar: 40 },
+      { type: 'fins', name: 'Kanatçıklar', stage: 1, count: 4, root: 0.25, tip: 0.1, span: 0.15, thickness: 3, material: 'gfrp' },
+      { type: 'engine', name: 'Lüle', stage: 1, length: 0.08, diameter: 0.06, mass: 0.15, material: 'ss304l', thrust: 0.35, isp: 180 },
+    ],
+  },
   'sonda-roketi': {
-    name: 'Mergen-S',
+    name: 'Tölge-S',
     components: [
       { type: 'nose', name: 'Burun konisi', stage: 1, length: 1.0, diameter: 0.3, wall: 3, material: 'gfrp' },
       { type: 'body', name: 'Faydalı yük bölmesi', stage: 1, length: 1.2, diameter: 0.3, wall: 3, material: 'al2219' },

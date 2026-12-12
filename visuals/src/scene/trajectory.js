@@ -191,12 +191,14 @@ export function predictionDrift(pred, dt, r) {
 // last valid state: no new track points, no prediction re-computed from a wreck, debris or a
 // stopped run (those sent stray segments to odd places after the end). A new launch or a
 // parameter change starts fresh paths (main.js resetFlight).
-export const TERMINAL_KINDS = ['landed', 'impact', 'structural_breakup', 'mission_complete', 'aborted', 'ended'];
+export const TERMINAL_KINDS = ['landed', 'hard_impact', 'impact', 'structural_breakup', 'mission_complete', 'aborted', 'ended'];
 // events: the flight's events so far; done: the run's end message (or null), orbit: the orbit
 // event (or null). -> one of TERMINAL_KINDS, or null while the flight goes on.
 export function terminalOf(events, done = null, orbit = null) {
   const td = (events || []).find((e) => e.kind === 'proximity' && e.event === 'touchdown');
-  if (td) return td.outcome === 'crash' ? 'impact' : 'landed';
+  // physics/crew.py, physics/ground.py: terminal landed | hard_impact (above the safe touchdown
+  // speed); a crash outcome is the wreck ('impact')
+  if (td) return td.outcome === 'crash' ? 'impact' : td.terminal === 'hard_impact' || td.outcome === 'hard landing' ? 'hard_impact' : 'landed';
   if ((events || []).some((e) => e.kind === 'breakup')) return 'structural_breakup';
   if (!done) return null;
   if (done.stopped) return 'aborted';

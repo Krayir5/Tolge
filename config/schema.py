@@ -775,16 +775,21 @@ class Validator:
 
     def _recovery(self):
         r = self.doc.get("recovery")
-        if not self.mapping("recovery", r, {"stages"}, required=False):
+        if not self.mapping("recovery", r, {"stages", "safe_touchdown_mps", "hard_impact_mps"}, required=False):
             return
+        for k in ("safe_touchdown_mps", "hard_impact_mps"):
+            if k in r:
+                self.number(f"recovery.{k}", r[k], gt=0)
         st = r.get("stages")
         if not isinstance(st, list) or not st:
             self.err("recovery.stages", "must be a non-empty list")
             return
         for i, s in enumerate(st):
             p = f"recovery.stages[{i}]"
-            if not self.mapping(p, s, {"name", "cd_area_m2", "deploy", "inflation_s"}):
+            if not self.mapping(p, s, {"name", "cd_area_m2", "deploy", "inflation_s", "max_q_kpa", "label"}):
                 continue
+            if "max_q_kpa" in s:
+                self.number(p + ".max_q_kpa", s["max_q_kpa"], gt=0)
             if not isinstance(s.get("name"), str) or not s["name"]:
                 self.err(p + ".name", "is required (non-empty text)")
             self.number(p + ".cd_area_m2", s.get("cd_area_m2"), gt=0)

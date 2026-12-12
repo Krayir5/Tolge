@@ -49,6 +49,13 @@ def _slug(s: str) -> str:
     return out or "part"
 
 
+HOSTS = ("tank", "body", "recovery")      # tube sections fins can mount on (analysis.js HOSTS)
+# a recovery bay ("Paraşüt bölmesi"): a body tube holding a parachute (visuals/src/design/fields.js)
+RECOVERY_DEFAULTS = {"cd": 1.5, "chuteMass": 0.0, "deployAltM": 0.0, "maxQkPa": None, "inflationS": 1.0}
+SAFE_TOUCHDOWN_MPS = 6.5                  # model / high-power rocket practice: ≤ 6–7 m/s under the main
+HARD_IMPACT_MPS = 12.0
+
+
 def layout(comps):
     """Stack bottom-up like analysis.js layoutStack: [{xBase, xTop, host?, hostRadius?}]."""
     pos = [None] * len(comps)
@@ -62,9 +69,9 @@ def layout(comps):
     for i, c in enumerate(comps):
         if c["type"] != "fins":
             continue
-        host = next((j for j in range(i - 1, -1, -1) if comps[j]["type"] in ("tank", "body")), None)
+        host = next((j for j in range(i - 1, -1, -1) if comps[j]["type"] in HOSTS), None)
         if host is None:
-            host = next((j for j in range(i + 1, len(comps)) if comps[j]["type"] in ("tank", "body")), None)
+            host = next((j for j in range(i + 1, len(comps)) if comps[j]["type"] in HOSTS), None)
         hp = pos[host] if host is not None else {"xBase": 0.0}
         pos[i] = {"xBase": hp["xBase"], "xTop": hp["xBase"], "host": host,
                   "hostRadius": comps[host]["diameter"] / 2 if host is not None else 0.0}
@@ -78,7 +85,7 @@ def _validate(design):
         return ["design has no components"]
     for i, c in enumerate(comps):
         tag = f"{i + 1}. {c.get('name') or c.get('type')}"
-        if c.get("type") not in ("nose", "payload", "tank", "body", "engine", "fins"):
+        if c.get("type") not in ("nose", "payload", "tank", "body", "engine", "fins", "recovery"):
             errs.append(f"{tag}: unknown type {c.get('type')!r}")
             continue
         if not (isinstance(c.get("stage"), int) and c["stage"] >= 1):
@@ -89,7 +96,15 @@ def _validate(design):
             v = c.get(k)
             if not (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0):
                 errs.append(f"{tag}: {k} must be a finite positive number (got {v!r})")
-        for k in ("tip", "sweep", "overlap", "fill", "pressureBar"):     # optional, may be zero
+        if c["type"] == "recovery":
+            for k in ("chuteDiameter", "cd"):
+                v = c.get(k, RECOVERY_DEFAULTS.get(k))
+                if not (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0):
+                    errs.append(f"{tag}: {k} must be a finite positive number (got {v!r})")
+            v = c.get("maxQkPa")
+            if v is not None and not (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0):
+                errs.append(f"{tag}: maxQkPa must be a finite positive number (got {v!r})")
+        for k in ("tip", "sweep", "overlap", "fill", "pressureBar", "chuteMass", "deployAltM", "inflationS"):     # optional, may be zero
             v = c.get(k)
             if v is not None and not (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0):
                 errs.append(f"{tag}: {k} must be a finite number ≥ 0 (got {v!r})")
@@ -135,6 +150,7 @@ def to_physics_design(design: dict, name: str = "my_design", label: str | None =
     parts = []          # dicts: name, type, stage, mass, x, inertia {…}, extra
     tanks = []          # (component name, role, stage)
     fins = []
+    chutes = []         # recovery bays, nose first
     used = set()
 
     def uniq(s):
@@ -154,9 +170,12 @@ def to_physics_design(design: dict, name: str = "my_design", label: str | None =
             m = PI * r * math.hypot(r, L) * t * rho
             parts.append({"name": uniq(c["name"]), "kind": "structure", "stage": st, "mass": m, "nose": True,
                           "x": p["xBase"] + L / 3, "inertia": {"shape": "cylinder", "radius": r, "length": L}})
-        elif c["type"] in ("body", "tank"):
+        elif c["type"] in ("body", "tank", "recovery"):
             ends = 2 * PI * r * r if c["type"] == "tank" else 0.0
             m = (PI * 2 * r * L + ends) * t * rho
+            if c["type"] == "recovery":
+                m += float(c.get("chuteMass", RECOVERY_DEFAULTS["chuteMass"]))
+                chutes.append(c)
             parts.append({"name": uniq(c["name"]), "kind": "structure", "stage": st, "mass": m,
                           "x": p["xBase"] + L / 2, "inertia": {"shape": "cylinder", "radius": r, "length": L}})
             if c["type"] == "tank":
@@ -299,11 +318,43 @@ def to_physics_design(design: dict, name: str = "my_design", label: str | None =
                           "name": str(pays[0].get("name") or "Uydu") if pays else "Uydu"}
     if upper or "payload" in sep:
         doc["separation"] = sep
+    if chutes:
+        doc["recovery"] = recovery_section(chutes)
+        if not upper and pp["type"] == "solid":
+            # a single-stage solid rocket with parachutes is a model / sounding rocket: passive and
+            # fin-stabilised off a short rail at 85° (like designs/presets/high_school_model_rocket.json),
+            # not steered through a gravity turn; it comes back down, so the run lasts to touchdown
+            doc["params"].update(control_torque_max=0.0, pitch_kick_deg=5.0)
+            doc["control"] = {"rate_damper_gain": 0.0}
+            doc["geometry"]["rail_m"] = round(max(1.5, 1.2 * length), 3)
+            doc["mission"]["t_end"] = 900.0
     if pp["type"] == "solid":
         del doc["propulsion"]["throttle"]
     if not upper:
         del doc["propulsion"]["stages"]
     return doc
+
+
+def recovery_section(bays) -> dict:
+    """physics recovery section (physics/crew.py RecoveryStage) from the designer's recovery bays:
+    apogee stages first, then by deployment altitude, highest first (the order they open)."""
+    stages, used = [], set()
+    for c in bays:
+        g = {**RECOVERY_DEFAULTS, **{k: v for k, v in c.items() if v is not None}}
+        name = base = _slug(c.get("name") or "chute") or "chute"
+        k = 2
+        while name in used:
+            name, k = f"{base}_{k}", k + 1
+        used.add(name)
+        st = {"name": name, "label": str(c.get("name") or "Paraşüt"),
+              "cd_area_m2": round(float(g["cd"]) * PI * (float(g["chuteDiameter"]) / 2) ** 2, 6),
+              "deploy": "apogee" if not g["deployAltM"] else {"altitude_m": float(g["deployAltM"])},
+              "inflation_s": float(g["inflationS"])}
+        if g.get("maxQkPa"):
+            st["max_q_kpa"] = float(g["maxQkPa"])
+        stages.append(st)
+    stages.sort(key=lambda s: (s["deploy"] != "apogee", -(s["deploy"]["altitude_m"] if s["deploy"] != "apogee" else 0)))
+    return {"safe_touchdown_mps": SAFE_TOUCHDOWN_MPS, "hard_impact_mps": HARD_IMPACT_MPS, "stages": stages}
 
 
 # ---- physics design → scene model (the reverse direction, for drawing only) ---------------------
@@ -349,6 +400,22 @@ def to_visual_design(d, mass_kg: float | None = None) -> dict | None:
     comps = [{"type": "nose", "name": "Burun konisi", "stage": max([stage(c) for c in d.components()] or [1]),
               "length": round(nose_L, 4), "diameter": round(D, 4), "wall": wall, "material": "gfrp" if D < 0.5 else "cfrp"}]
     cursor = hi_lim
+    # parachutes: recovery bays under the nose, in the free tube above the propellant
+    rstages = (d.section("recovery") or {}).get("stages") or []
+    if rstages:
+        free = cursor - (spans[0][0] if spans else lo_lim)
+        bay = min(0.12 * L, free / len(rstages))
+        if bay > 0.02 * L:
+            for s in rstages:
+                cd = 1.5
+                dep = s.get("deploy", "apogee")
+                comps.append({"type": "recovery", "name": s.get("label") or s["name"], "stage": comps[0]["stage"],
+                              "length": round(bay, 4), "diameter": round(D, 4), "wall": wall, "material": "gfrp",
+                              "chuteDiameter": round(2 * math.sqrt(float(s["cd_area_m2"]) / (cd * math.pi)), 3), "cd": cd,
+                              "chuteMass": 0.0, "deployAltM": 0.0 if dep == "apogee" else float(dep["altitude_m"]),
+                              "maxQkPa": s.get("max_q_kpa"), "inflationS": float(s.get("inflation_s", 1.0)),
+                              "physicsName": s["name"]})
+                cursor -= bay
 
     def body(upto, st, name="Gövde"):
         if cursor - upto > 1e-3:

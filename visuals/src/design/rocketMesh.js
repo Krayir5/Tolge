@@ -102,12 +102,13 @@ export function buildRocketMesh(design, analysis, lib = {}) {
       const prof = ogive(x0, c.length, r);
       for (let k = 0; k < prof.length - 1; k++) band(b, prof[k][0], prof[k][1], prof[k + 1][0], prof[k + 1][1]);
       cap(b, x0, r, -1);
-    } else if (c.type === 'tank' || c.type === 'body' || c.type === 'payload') {
+    } else if (c.type === 'tank' || c.type === 'body' || c.type === 'payload' || c.type === 'recovery') {
       band(b, x0, r, x1, r);
       cap(b, x0, r, -1);
       cap(b, x1, r, 1);
       if (c.type === 'payload') color = [0.93, 0.93, 0.92];
-      if (c.type === 'body') spec = 0.2;
+      if (c.type === 'body' || c.type === 'recovery') spec = 0.2;
+      if (c.type === 'recovery') color = [0.95, 0.47, 0.13];   // the recovery bay: safety orange
     } else if (c.type === 'engine') {
       // Bell nozzle -> throat -> combustion chamber -> top plate; open exit, so draw both sides.
       const L = c.length, xt = x0 + 0.62 * L, rt = 0.3 * r, rc = 0.48 * r;

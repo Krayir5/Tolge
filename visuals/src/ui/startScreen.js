@@ -19,6 +19,7 @@ const compass = (deg) => COMPASS[Math.round((((deg % 360) + 360) % 360) / 45) % 
 // page runs without visuals/server.py.
 const VEHICLES = [
   { name: 'high_school_rocket', text: 'Okul yarışması model roketi, ~1 km irtifa.' },
+  { name: 'high_school_model_rocket', text: 'Lise model roketi: tepe noktasında sürüklenme, 250 m\'de ana paraşüt; elle de açılır.' },
   { name: 'university_rocket', text: 'Öğrenci yarışma roketi, birkaç km irtifa, paraşütle iniş.' },
   { name: 'sounding_rocket', text: 'Bilimsel sonda roketi: atmosferin üstüne çıkıp düşer.' },
   { name: 'sounding_rocket_heavy_payload', text: 'Aynı sonda roketi, ağır faydalı yükle: daha alçak, daha yavaş.' },
@@ -26,6 +27,10 @@ const VEHICLES = [
   { name: 'liquid_sounding_rocket', text: 'Sıvı yakıtlı (LOX/RP-1) sonda roketi: ayrı tanklar, gaz kısma, yakıt çalkantısı.' },
   { name: 'university_rocket_apcp', text: 'Üniversite roketi, motoru yanan APCP yakıt çubuğu olarak modellenmiş.' },
 ];
+// The drone: not a rocket design, flown live from the main base's UAV pad (main.js startUav).
+export const UAV_KIND = 'uav';
+const UAV_CARD = { name: UAV_KIND, label: 'İHA / drone (kumandalı)',
+  text: 'Ana üsteki İHA pistinden kalkar; klavye ya da ekran çubuklarıyla uçar. Tasarım: Üretim → İHA / Drone.' };
 const storedVehicle = () => {
   try {
     return localStorage.getItem(DESIGN_KEY) || 'sounding_rocket';
@@ -46,7 +51,7 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
     <div class="start-inner" role="dialog" aria-modal="true" aria-labelledby="start-title">
       <header>
         <div>
-          <p class="eyebrow">MERGEN · Uçuş benzetimi</p>
+          <p class="eyebrow">TÖLGE · Uçuş benzetimi</p>
           <h1 id="start-title">Görev kurulumu</h1>
         </div>
         <div class="status" data-out="status" aria-live="polite"></div>
@@ -164,11 +169,11 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
   // Vehicle cards: the static list first, the engine's own list (and labels) once it answers.
   function renderKinds(designs) {
     const byName = new Map(designs.map((d) => [d.name, d]));
-    const list = designs.length ? designs.map((d) => ({ name: d.name, text: (VEHICLES.find((v) => v.name === d.name) || {}).text || d.description || '' })) : VEHICLES;
+    const list = [...(designs.length ? designs.map((d) => ({ name: d.name, text: (VEHICLES.find((v) => v.name === d.name) || {}).text || d.description || '' })) : VEHICLES), UAV_CARD];
     if (!list.some((v) => v.name === vehicle)) vehicle = list[0].name;
     out('kinds').innerHTML = list.map((v) => {
       const d = byName.get(v.name);
-      const label = DESIGN_NAMES[v.name] || (d && d.label) || v.name;
+      const label = v.label || DESIGN_NAMES[v.name] || (d && d.label) || v.name;
       return `<label class="site"><input type="radio" name="vehicle" value="${esc(v.name)}"${v.name === vehicle ? ' checked' : ''}>
         <span><b>${esc(label)}</b><small>${esc(v.text)}</small></span></label>`;
     }).join('');
@@ -193,7 +198,7 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
       design: getDesign(),
     };
     const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }));
-    Object.assign(document.createElement('a'), { href: url, download: 'mergen-gorev.json' }).click();
+    Object.assign(document.createElement('a'), { href: url, download: 'tolge-gorev.json' }).click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
   root.addEventListener('keydown', (e) => {
@@ -251,6 +256,7 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
       document.body.classList.remove('start-open');
     },
     get isOpen() { return !root.hidden; },
+    get vehicle() { return vehicle; },
     update() { if (!root.hidden) update(); },
     assessment: () => last,
   };

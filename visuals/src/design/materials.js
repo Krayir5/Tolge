@@ -32,4 +32,5 @@ export const componentTypes = {
   payload: 'Faydalı yük',
   engine: 'Motor',
   fins: 'Kanatçıklar',
+  recovery: 'Paraşüt bölmesi',
 };

@@ -1,5 +1,5 @@
 [project]
-name = "mergen"
+name = "tolge"
 version = "0.1.0"
 description = "Lightweight satellite & space mission simulation (RK4, J2, impact/detachment, fault diagnostics)"
 requires-python = ">=3.10"

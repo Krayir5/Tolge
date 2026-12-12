@@ -796,7 +796,11 @@ export class Renderer {
           if (fx && fx.hideStages && fx.hideStages.has(part.stage)) continue;
           if (fx && fx.hideNames && fx.hideNames.size && fx.hideNames.has(slug(part.name))) continue;
           if (part.doubleSided) gl.disable(gl.CULL_FACE);
-          drawBody(model, part.gpu, this.white, [0, 0], { tint: part.color, spec: part.spec, specPower: 40, wrap: 0.05, rim }, 0);
+          // a spinning part (scene/uav.js propellers): turned about the mesh's +x (up) through its
+          // pivot by fx.spin[spinIndex] radians; one small matrix per part, no extra geometry
+          const pm = part.pivot && fx && fx.spin ? mat4Multiply(model, mat4Compose(part.pivot,
+            quatFromAxisAngle([1, 0, 0], fx.spin[part.spinIndex] || 0), 1)) : model;
+          drawBody(pm, part.gpu, this.white, [0, 0], { tint: part.color, spec: part.spec, specPower: 40, wrap: 0.05, rim }, 0);
           if (part.doubleSided) gl.enable(gl.CULL_FACE);
         }
         continue;

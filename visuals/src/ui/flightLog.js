@@ -16,7 +16,7 @@ export const LEVELS = ['INFO', 'WARN', 'CRIT'];
 export const FILTERS = ['ALL', 'WARN', 'CRIT'];
 const RANK = { INFO: 0, WARN: 1, CRIT: 2 };
 export const TERMINAL_TR = {
-  landed: 'yere indi', impact: 'yere çakıldı', structural_breakup: 'yapısal parçalanma',
+  landed: 'yere indi', hard_impact: 'sert iniş', impact: 'yere çakıldı', structural_breakup: 'yapısal parçalanma',
   mission_complete: 'görev tamam', aborted: 'durduruldu', ended: 'uçuş bitti',
 };
 
@@ -35,6 +35,9 @@ export function eventLevel(e) {
       if (e.event === 'touchdown') return e.outcome === 'crash' ? 'CRIT' : e.outcome === 'hard landing' ? 'WARN' : 'INFO';
       return 'WARN';
     case 'clock': return e.reason === 'anomaly' ? 'CRIT' : 'WARN';
+    // parachutes (physics/crew.py): torn above 2× the canopy's q limit, overloaded above it; a
+    // manual command with nothing left to open, or an opening before apogee, is worth a look
+    case 'recovery': return e.state === 'torn' ? 'CRIT' : e.state === 'overload' || e.state === 'none' || e.before_apogee ? 'WARN' : 'INFO';
     case 'leak': case 'icing': case 'weather': case 'throttle': return 'WARN';
     case 'orbit': return e.orbit === 'orbit' ? 'INFO' : 'WARN';
     case 'exhaust': return e.regime === 'sputtering_flameout' || e.regime === 'fuel_leak_vent' ? 'WARN' : 'INFO';
@@ -121,7 +124,7 @@ export function createFlightLog({ cap = 200, throttleS = 5 } = {}) {
     // The one summary line at a terminal state; later pushes are ignored.
     end(kind, { t, ctx = '', detail = '' } = {}) {
       if (ended) return null;
-      const level = kind === 'impact' || kind === 'structural_breakup' ? 'CRIT' : kind === 'aborted' ? 'WARN' : 'INFO';
+      const level = kind === 'impact' || kind === 'structural_breakup' ? 'CRIT' : kind === 'aborted' || kind === 'hard_impact' ? 'WARN' : 'INFO';
       const name = TERMINAL_TR[kind] || kind;
       const tally = `${counts.WARN} uyarı, ${counts.CRIT} kritik`;
       const e = log.push({ t, level, kind: 'terminal', ctx, msg: `■ SON: ${name}${detail ? ` · ${detail}` : ''} · ${tally}` });

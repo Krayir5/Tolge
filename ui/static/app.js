@@ -1,4 +1,4 @@
-// Mergen UI — vanilla JS, 2D canvas only (no libraries, no WebGL): low-end friendly.
+// Tölge UI — vanilla JS, 2D canvas only (no libraries, no WebGL): low-end friendly.
 "use strict";
 
 const $ = (id) => document.getElementById(id);

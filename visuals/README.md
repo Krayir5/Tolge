@@ -1,4 +1,4 @@
-# Mergen · Uzay görsel katmanı (`visuals/`)
+# Tölge · Uzay görsel katmanı (`visuals/`)
 
 Bağımlılıksız 3B uzay sahnesi, **görev kurulumu** (başlangıç ekranı) ve **araç tasarım arayüzü**.
 Açılışta uçacak aracın cinsi, ortam koşulları (rüzgâr, sıcaklık, yerçekimi) ve hedef yörünge seçilir,
@@ -801,7 +801,7 @@ Sinop konumu yaklaşıktır.
 **Sahneye etkisi:** "Görevi başlat" deyince araç, sahnede yerberi irtifasında ve seçilen eğimde
 (Dünya'nın ekvatoruna göre) daire yörüngeye geçer. Bu yörünge yalnızca gösterimdir.
 
-**Dışa aktarım:** "Görev dosyasını indir" düğmesi `mergen-gorev.json` dosyasını indirir. İçinde görev, üs,
+**Dışa aktarım:** "Görev dosyasını indir" düğmesi `tolge-gorev.json` dosyasını indirir. İçinde görev, üs,
 ön analiz sonucu ve tasarım vardır. `physics` alanı fizik motorunun anahtarlarını kullanır:
 `launch_lat_deg`, `pitch_kick_deg` (`scenario.DesignParams`), `gravity` (`vehicle.Dynamics`)
 ve araç parça listesi. Rüzgâr ve sıcaklık fizik motorunda henüz yoktur. Şimdilik yalnızca ön
@@ -872,6 +872,25 @@ Fizik motoru uçuşu araç yere değince bitirir (`physics/ground.py`: hız, son
 - **Hasar raporu** ("Fizik uçuşu" panelinde): sonuç (Güvenli iniş / Sert iniş / Kaza), çarpma hızı,
   enerji, temas yeri, sağlamlık yüzdesi; aracın yan görünüşü her parça hasar rengiyle (yeşil → sarı →
   kırmızı, parçalananlar kesik çizgili ve ayrık, ✶ çarpma yeri) ve parça listesi (durum, çubuk, neden).
+
+## Paraşütle kurtarma: Lise Model Roket (Paraşütlü)
+
+- **Başlatma:** Görev kurulumunda **Lise Model Roket (Paraşütlü)** kartını seçip **Görevi başlat**
+  deyince bu ön ayar (`high_school_model_rocket`) uçar. Diğer kartlarda **Görevi başlat** eskisi gibi
+  Üretim tasarımını uçurur. Üretim'de de **Lise Model Roket (Paraşütlü)** hazır tasarımı var:
+  **Paraşüt bölmesi** parçaları turuncu çizilir.
+- **Uçuşta:** "Fizik uçuşu" panelinde katlı paraşüt kaldıkça **Paraşütü aç: …** düğmesi görünür.
+  Telemetride paraşütlerin durumu yazar (Katlı / Açık / Aşırı yüklendi / Yırtıldı). Kanopi çizimi
+  mürettebatsız roketlerde de görünür (`flightFx.js`, karedeki `chute`).
+- **Hasar kartı:** her paraşüt bölmesi kendi kademesine bağlanır (adla, yoksa sırayla). Gösterilen yük,
+  açılma q'sunun sınıra oranıdır: aşırı yükte "Ağır yük", yırtılınca "Koptu / kırıldı"
+  (`scene/componentStress.js` → `chuteLoad`). Yere temas hasarı her zamanki gibi gövde ve
+  kanatçıklara yazılır.
+- **Günlük:** açılma satırında irtifa, hız ve q / sınır yazar. Açılma tepe noktasından önceyse ya da
+  paraşüt aşırı yüklendiyse WARN, yırtıldıysa CRIT olur. Temas satırında çarpma hızı (iniş + rüzgârla
+  sürüklenme), güvenli sınır, enerji ve `[landed]` / `[hard_impact]` yazar.
+- **Uçuş sonu:** `terminalOf` şunlardan birini verir: `landed`, `hard_impact` (sert iniş, WARN) ya da
+  `impact` (çarpma, enkaz). Üçünde de iz kilitlenir.
 
 ## Üretim atölyesi (Tinkercad gibi boyutlandırma)
 
@@ -944,13 +963,18 @@ Uydu ya da uzay istasyonu modülü bırakıldıktan sonra fizik koşusu birkaç 
   batarya (Wh, kg), kamera / sensör (kütle, görüş açısı), su geçirmezlik, kanat alanı, en büyük eğim ve
   hız. Özet (kütle, itki/ağırlık, askıda güç, havada kalma) Python'daki sayılarla aynıdır; çakışan
   pervane ya da yetersiz itki uyarılır ve uçuş düğmesi kapanır. Tasarım `localStorage`'da kalır.
-- **Uçuş:** "İHA'yı uçur 🚁" ya da üst çubuktaki **İHA 🚁** düğmesi. Sol altta kumanda: telemetri,
+- **Uçuş:** "İHA'yı uçur 🚁" ya da üst çubuktaki **İHA** düğmesi. Sol altta kumanda: telemetri,
   mod, Kalkış / İniş / Kuş ve iki ekran çubuğu (dokunmatik de olur). Klavye: `W/S` gaz, `A/D` dönüş,
   oklar ileri / yana, `T` kalkış, `G` iniş, `V` mod, `Shift` tam çubuk. Kamera İHA'yı izler.
 - **Saat:** ❚❚ ve 1× / 2× / 3× İHA'nın fizik saatine gider (⏩ = 3×); sahnenin günü bu saatle ilerler,
   yörüngedeki uydu ve istasyon da onunla akar.
 - **Hasar kartı:** F1 tarzı kart İHA'yı üstten gösterir (gövde, kollar, her rotor, motorlar, aviyonik +
   kamera, batarya, kanat); yan panelde neden ve sağlık. Kopan rotor 3B modelde de kaybolur.
+- **Dönen pervaneler ve korumalar:** her pervane iki kanatlı tek çubuk ve göbek (en çok 24 üçgen),
+  çevresinde 10 parçalı ince koruma halkası. Çizici pervaneyi kendi ekseninde bir küçük matrisle
+  döndürür (`part.pivot`, `fx.spin`); yeni geometri yok. Açı fiziğin tur sayısından gelir (`rotorSpin`):
+  ❚❚'de kareler arası ileri kestirme tutulur, pervaneler olduğu yerde durur; 2× / 3×'te aynı oranda
+  hızlanır. Ekranda devir ×1/15 gösterilir (5 500 rpm ≈ saniyede 6 tur), gazla orantılı.
 - **Düşük donanım:** model birkaç yüz üçgen, kareler arası poz hızla ileri kestirilir (20 Hz kare,
   akıcı görüntü), panel en çok 10 kez/sn yenilenir.
 

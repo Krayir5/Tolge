@@ -11,6 +11,9 @@
 //                   1.5 ultimate factor (diagnostics/design_check.py BENDING_SF)
 //     breakup       the structural breakup entry (the vehicle came apart: every part failed)
 //   frame.crew      passengers' G vs their tolerance, injury / fatal
+//   frame.recovery  parachute stages (ui/server.py _recovery_frame) and the "recovery" events: a
+//                   recovery bay shows its canopy's opening load (q at opening / the canopy's q
+//                   limit), overloaded above the limit, torn (failed) above 2× (physics/crew.py)
 //   events          impacts, torn-off fins (detach / aero_overload), fuel leaks, staging and
 //                   fairing separation (planned: shown detached, not damaged), breakup
 //   landing         the touchdown damage (scene/damage.js assessDamage)
@@ -79,7 +82,29 @@ export function birdDetail(e) {
 
 // Peaks per component, kept across frames of one flight.
 export function createStressTrack() {
-  return { peak: [], cause: [], detail: [] };
+  return { peak: [], cause: [], detail: [], chutes: [] };
+}
+
+// --- parachutes (physics/crew.py recovery stages) ------------------------------------------------
+export const CHUTE_STATE = { stowed: 'Katlı', open: 'Açık', overload: 'Aşırı yüklendi', torn: 'Yırtıldı' };
+// The physics stage of the k-th recovery bay: by its name (the builder names stages after the bay,
+// the preset model names the bay after the stage's label), else in order.
+export function bayStage(c, k, stages) {
+  return stages.find((s) => (c.physicsName && s.name === c.physicsName) || slug(s.label) === slug(c.name) || slug(s.name) === slug(c.name))
+    || stages[k] || null;
+}
+// { ratio, cause, detail, failed } of a recovery bay from its stage and its opening event.
+export function chuteLoad(stage, ev) {
+  const st = (ev && ev.state) || (stage && stage.state) || 'stowed';
+  if (st === 'stowed' || st === 'none') return { ratio: 0, cause: '', detail: 'paraşüt katlı, açılmayı bekliyor', failed: false, state: 'stowed' };
+  const q = fin((ev && ev.q_kpa) ?? (stage && stage.q_kpa));
+  const lim = (ev && ev.max_q_kpa) ?? (stage && stage.max_q_kpa);
+  const r = lim > 0 ? q / lim : 0;
+  const how = `${ev && ev.manual ? 'elle' : 'otomatik'} açıldı${ev && Number.isFinite(ev.t) ? ` t=${tr(ev.t, 1)} s` : ''}` +
+    `${ev && Number.isFinite(ev.alt) ? `, ${tr(ev.alt)} m` : ''} · açılma q ${tr(q, 2)} kPa${lim > 0 ? ` / sınır ${tr(lim, 2)} kPa` : ''}`;
+  if (st === 'torn') return { ratio: Math.max(1.5, r), cause: 'Paraşüt yırtıldı', detail: `${how} · alanın %25'i kaldı (physics/crew.py TORN_AREA_FRACTION)`, failed: true, state: st };
+  if (st === 'overload') return { ratio: 0.9, cause: 'Paraşüt aşırı yüklendi', detail: how, failed: false, state: st };
+  return { ratio: Math.min(r, 0.49), cause: 'Paraşüt açılma yükü', detail: how, failed: false, state: st };
 }
 
 // Which diagnostics findings concern a component: those naming it, else by finding code and type.
@@ -116,6 +141,9 @@ export function componentStress({
   const g = fin(s.g_axial), gRatio = s.max_g > 0 ? Math.abs(g) / (s.max_g * G_ULTIMATE) : 0;
   const crew = frame && frame.crew;
   const birdIndex = birdZoneIndex(comps);
+  if (frame && frame.recovery && Array.isArray(frame.recovery.stages)) track.chutes = frame.recovery.stages;
+  const chuteStages = track.chutes || [];
+  const bays = comps.map((c, i) => (c.type === 'recovery' ? i : -1)).filter((i) => i >= 0);
 
   const parts = comps.map((c, i) => {
     const src = [];                              // { ratio, cause, detail }
@@ -138,6 +166,13 @@ export function componentStress({
     }
     if (c.type !== 'fins' && s.max_g > 0) {
       add(gRatio, 'Eksenel yük (G)', `${tr(g, 1)} g · tasarım sınırı ${tr(s.max_g, 1)} g (kırılma ≈ ×${G_ULTIMATE})`);
+    }
+    if (c.type === 'recovery') {
+      const stage = bayStage(c, bays.indexOf(i), chuteStages);
+      const ev = stage && events.find((e) => e.kind === 'recovery' && e.stage === stage.name);
+      const L = chuteLoad(stage, ev);
+      if (L.cause) add(L.ratio, L.cause, L.detail);
+      if (L.failed) status = 'failed';
     }
     if (c.type === 'tank' && leakT) add(0.8, 'Yakıt sızıntısı', `t=${tr(leakT.t, 1)} s'den beri tank sızdırıyor`);
     if (c.type === 'payload' && crew) {

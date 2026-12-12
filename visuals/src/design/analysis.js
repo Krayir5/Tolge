@@ -12,6 +12,8 @@ export const G0 = 9.80665;
 const PI = Math.PI;
 
 const tr = (v, d) => v.toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
+const CANOPY_PRICE_PER_KG = 40;     // ripstop nylon canopy, lines and shock cord [$/kg]
+const HOSTS = new Set(['tank', 'body', 'recovery']);    // tube sections fins can mount on
 const positive = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
 // Checks inputs; returns a list of human-readable errors (empty = valid).
@@ -30,6 +32,13 @@ export function validateDesign(design, lib = {}) {
       return;
     }
     need('length', 'uzunluk'); need('diameter', 'çap');
+    if (c.type === 'recovery') {
+      need('chuteDiameter', 'paraşüt çapı'); need('cd', 'sürükleme katsayısı');
+      for (const [k, label] of [['chuteMass', 'paraşüt kütlesi'], ['deployAltM', 'açılma irtifası'], ['inflationS', 'şişme süresi']]) {
+        if (c[k] !== undefined && !(c[k] >= 0)) errors.push(`${tag}: ${label} 0 veya daha büyük olmalı.`);
+      }
+      if (c.maxQkPa !== undefined && !positive(c.maxQkPa)) errors.push(`${tag}: açılma q sınırı pozitif olmalı.`);
+    }
     if (c.type === 'engine') {
       need('mass', 'kütle'); need('thrust', 'itki'); need('isp', 'Isp');
     } else if (c.type === 'payload') {
@@ -58,12 +67,12 @@ export function layoutStack(components) {
     pos[i] = { xBase: x, xTop: x + c.length };
     x = pos[i].xTop - (c.overlap || 0);
   }
-  // Fins sit at the base of the nearest tank/body listed above them.
+  // Fins sit at the base of the nearest tank/body (or recovery bay) listed above them.
   components.forEach((c, i) => {
     if (c.type !== 'fins') return;
     let host = -1;
-    for (let j = i - 1; j >= 0; j--) if (components[j].type === 'tank' || components[j].type === 'body') { host = j; break; }
-    if (host < 0) for (let j = i + 1; j < components.length; j++) if (components[j].type === 'tank' || components[j].type === 'body') { host = j; break; }
+    for (let j = i - 1; j >= 0; j--) if (HOSTS.has(components[j].type)) { host = j; break; }
+    if (host < 0) for (let j = i + 1; j < components.length; j++) if (HOSTS.has(components[j].type)) { host = j; break; }
     const hp = host >= 0 ? pos[host] : { xBase: 0 };
     pos[i] = { xBase: hp.xBase, xTop: hp.xBase, host, hostRadius: host >= 0 ? components[host].diameter / 2 : 0 };
   });
@@ -90,7 +99,7 @@ function analyzeComponent(c, p, mats, props) {
     out.tr = out.structMass * (r * r / 4 + (L * L) / 18);
     out.wettedArea = area;
     out.internalVolume = (PI * (r - t) ** 2 * L) / 3;
-  } else if (c.type === 'tank' || c.type === 'body') {
+  } else if (c.type === 'tank' || c.type === 'body' || c.type === 'recovery') {
     const shell = PI * c.diameter * L, ends = c.type === 'tank' ? 2 * PI * r * r : 0;
     out.materialVolume = (shell + ends) * t;
     out.structMass = out.materialVolume * mat.density;
@@ -138,6 +147,13 @@ function analyzeComponent(c, p, mats, props) {
     out.finCentroidRadius = rc;
   }
   out.cost = out.structMass * mat.pricePerKg;
+  if (c.type === 'recovery') {                // the folded canopy and shock cord sit mid-bay
+    const mc = c.chuteMass > 0 ? c.chuteMass : 0;
+    out.structMass += mc;
+    out.tr += mc * (L * L) / 12;
+    out.cost += mc * CANOPY_PRICE_PER_KG;
+    out.chute = { cdArea: (c.cd || 0) * PI * (c.chuteDiameter / 2) ** 2, mass: mc };
+  }
   return out;
 }
 

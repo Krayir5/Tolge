@@ -1,4 +1,4 @@
-// Mergen station UI — vanilla JS, 2-D canvas only. Physics runs on the server;
+// Tölge station UI — vanilla JS, 2-D canvas only. Physics runs on the server;
 // this page only draws the frames it receives (decoupled from the RK4 step).
 "use strict";
 

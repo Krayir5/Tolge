@@ -138,7 +138,7 @@ def event_summary(e: dict) -> dict:
     elif e["kind"] == "detach":
         out.update(dm=e["dm"], dcm_mm=np.asarray(e["dcm_B"]) * 1e3)
     elif e["kind"] in ("crew", "proximity", "recovery", "icing", "aero_overload", "rail_exit",
-                       "leak", "cutoff", "flameout", "throttle", "exhaust", "noop", "staging", "orbit",
+                       "leak", "cutoff", "flameout", "throttle", "exhaust", "noop", "staging", "orbit", "chute_command",
                        "separation", "deploy", "ignition", "weather", "breakup"):
         out.update({k: v for k, v in e.items() if k not in out and k not in HEAVY_EVENT_KEYS})
         if e.get("entities"):
@@ -286,8 +286,24 @@ class Run(ClockControl):
             "wind": float(np.linalg.norm(dyn.weather.at(t).wind_enu(d["alt"]))) if dyn.weather is not None else None,
             "propulsion": propulsion_frame(dyn, d),
             "chute": dyn.chute_area(t),
+            "recovery": self._recovery_frame(sim),
             "atm": atmosphere_frame(dyn, d, t),
         }
+
+    @staticmethod
+    def _recovery_frame(sim):
+        """Parachute stages for the damage view: stowed | open | overload | torn, opening q vs limit."""
+        m = sim.crew
+        if m is None or not m.spec.recovery:
+            return None
+        out = []
+        for s in m.spec.recovery:
+            c = m.chutes.get(s.name)
+            out.append({"name": s.name, "label": s.label or s.name, "state": c["state"] if c else "stowed",
+                        "q_kpa": c["q_kpa"] if c else None,
+                        "max_q_kpa": s.max_q_kpa if math.isfinite(s.max_q_kpa) else None,
+                        "deploy": "apogee" if s.deploy_alt_m is None else s.deploy_alt_m})
+        return {"stages": out, "apogee_t": m.apogee_t, "safe_mps": m.spec.safe_touchdown_mps}
 
     @staticmethod
     def _crew_frame(sim):
@@ -365,7 +381,7 @@ def config(design: str | None = None):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Mergen/0.1"
+    server_version = "Tolge/0.1"
 
     def log_message(self, *a):  # quiet
         pass

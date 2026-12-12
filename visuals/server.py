@@ -207,7 +207,7 @@ base.Run = FlightRun
 
 
 class Handler(base.Handler):
-    server_version = "MergenVisuals/0.1"
+    server_version = "TolgeVisuals/0.1"
 
     def do_GET(self):
         path = unquote(self.path.split("?")[0])
@@ -226,7 +226,7 @@ class Handler(base.Handler):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Mergen görsel sahne + fizik sunucusu")
+    ap = argparse.ArgumentParser(description="Tölge görsel sahne + fizik sunucusu")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8060)
     ap.add_argument("--cpu", action="store_true", help="GPU taraması yapma")
@@ -235,7 +235,7 @@ def main():
         os.environ["MERGEN_FORCE_CPU"] = "1"
     srv = base.ThreadingHTTPServer((a.host, a.port), Handler)
     srv.daemon_threads = True
-    print(f"Mergen görsel + fizik: http://{a.host}:{srv.server_address[1]}  (Ctrl+C ile çık)")
+    print(f"Tölge görsel + fizik: http://{a.host}:{srv.server_address[1]}  (Ctrl+C ile çık)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

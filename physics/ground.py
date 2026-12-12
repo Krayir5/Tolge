@@ -172,10 +172,13 @@ class GroundMonitor:
         _, t, y, speed, v_vert = touchdown_state(t0, y0, t1, y1, h0, h1, self.hull.ground)
         out = outcome(speed, self.landing_mps, self.crash_mps)
         energy = 0.5 * float(y[M]) * speed * speed / 1e3
-        self.landing = {"t": t, "speed": speed, "vertical_speed": v_vert, "outcome": out, "impact_energy_kJ": energy}
+        terminal = "landed" if out == "landing" else "hard_impact"     # the trajectory locks here
+        self.landing = {"t": t, "speed": speed, "vertical_speed": v_vert, "outcome": out, "terminal": terminal,
+                        "impact_energy_kJ": energy}
         sim.t, sim.y = t, y
         sim.log.append({"kind": "proximity", "t": t, "hazard": "surface", "event": "touchdown", "distance": 0.0,
-                        "speed": speed, "vertical_speed": v_vert, "outcome": out, "impact_energy_kJ": energy})
+                        "speed": speed, "vertical_speed": v_vert, "outcome": out, "terminal": terminal,
+                        "impact_energy_kJ": energy})
         self.terminated = True
 
     def summary(self):

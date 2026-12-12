@@ -1,5 +1,5 @@
 {
-  "name": "mergen-visuals",
+  "name": "tolge-visuals",
   "private": true,
   "type": "module",
   "description": "Dependency-free WebGL space scene (visual layer only, no physics).",

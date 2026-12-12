@@ -19,7 +19,7 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Mergen space-station run (headless)")
+    ap = argparse.ArgumentParser(description="Tölge space-station run (headless)")
     ap.add_argument("--design", default="space_station",
                     help="preset name, custom design name (designs/custom/) or path to a .json/.yaml file")
     ap.add_argument("--orbits", type=float, default=1.0)

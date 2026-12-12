@@ -452,8 +452,26 @@ class EngineCutoff:
         return CutoffEvent(self.t)
 
 
+@dataclass(frozen=True)
+class ChuteDeploy:
+    """Manual parachute command: the recovery monitor (physics/crew.py) opens the next stowed stage."""
+    t: float
+
+    def to_sim(self, design=None):
+        return ChuteCommand(self.t)
+
+
+@dataclass(frozen=True)
+class ChuteCommand:
+    t: float
+    label: str = "parachute command"
+
+    def apply(self, dyn, y):
+        return dyn, y, [{"kind": "chute_command", "label": self.label, "part": "recovery"}]
+
+
 EVENT_TYPES = {"bird": BirdStrike, "debris": DebrisGraze, "detach": Detach, "leak": FuelLeak,
-               "cutoff": EngineCutoff}
+               "cutoff": EngineCutoff, "chute": ChuteDeploy}
 _TEXT_FIELDS = {"part", "tank", "zone"}
 
 

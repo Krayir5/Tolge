@@ -1130,7 +1130,7 @@ test('main base: the pad stands on the hardstand, surroundings are green', async
   const mb = await import('../src/scene/mainBase.js');
   const { padRiseM } = await import('../src/design/padMesh.js');
   assert.ok(mb.PAD_DECK_M > 0.3, 'the deck is the hardstand top');
-  for (const L of [2, 27]) {                                // a hobby rocket and Mergen-1
+  for (const L of [2, 27]) {                                // a hobby rocket and Tölge-1
     const padTop = mb.PAD_DECK_M + padRiseM(L);
     assert.ok(padTop - mb.PAD_DECK_M >= 0.08, `pad ${L} m stands proud of the hardstand (no sinking, no z-fight)`);
   }
@@ -1448,7 +1448,7 @@ test('UAV: drone mesh, damage schematic, sticks and builder numbers (physics/uav
       assert.ok(p.mesh.positions.every(Number.isFinite) && p.mesh.indices.every((i) => i < nv), p.name);
       tris += p.mesh.indices.length / 3;
     }
-    assert.ok(tris < 1200, `${key}: ${tris} triangles (low-end budget)`);
+    assert.ok(tris < 2500, `${key}: ${tris} triangles (low-end budget)`);
     // the HUD schematic lists every component the physics reports
     const v = U.uavHudVehicle(d);
     const ids = v.design.components.map((c) => c.id);
@@ -1508,4 +1508,131 @@ test('UAV: the facility is in the base mesh and its clearing', async () => {
   assert.ok(found, 'UAV pad corner in the base mesh');
   const cl = baseClearings([1, 0, 0], 6371000);
   assert.ok(cl.length > 40 && cl.every((c) => c.radiusM > 0 && c.dir.every(Number.isFinite)));
+});
+
+test('UAV: guarded propellers spin from the physics revolutions, still when paused, faster at 2×', async () => {
+  const U = await import('../src/scene/uav.js');
+  const { uavPresets } = await import('../src/design/uav_presets.js');
+  for (const d of Object.values(uavPresets)) {
+    const parts = U.buildUavMesh(d);
+    const guard = parts.find((p) => p.name === 'uav-guards');
+    assert.ok(guard, 'guard rings');
+    assert.equal(guard.mesh.indices.length / 3, d.rotors * (U.GUARD_SEG + 1) * 12);   // GUARD_SEG boxes + a strut each
+    const props = parts.filter((p) => /^uav-rotor\d$/.test(p.name));
+    props.forEach((p, k) => {
+      assert.equal(p.spinIndex, k);
+      assert.ok(p.pivot.every(Number.isFinite) && p.pivot[0] > 0.2);
+      assert.ok(p.mesh.indices.length / 3 <= 24, 'a bar and a hub, not a blade mesh');
+      // built about its own axis: the renderer moves it to the pivot
+      const P = p.mesh.positions;
+      let cy = 0, cz = 0;
+      for (let i = 0; i < P.length; i += 3) { cy += P[i + 1]; cz += P[i + 2]; }
+      assert.ok(Math.abs(cy) < 1e-6 && Math.abs(cz) < 1e-6);
+    });
+    // guard ring encloses the blade tips
+    const tip = d.rotor_d_m / 2;
+    const [, gx, gy] = props[0].pivot;
+    const G = guard.mesh.positions;
+    let rmin = Infinity;
+    for (let i = 0; i < G.length; i += 3) {
+      const r = Math.hypot(G[i + 1] - gx, G[i + 2] - gy);
+      if (r < d.rotor_d_m) rmin = Math.min(rmin, r);
+    }
+    assert.ok(rmin > tip, `guard inside the tips: ${rmin} vs ${tip}`);
+  }
+  const frame = { revs: [100.25, 100.25, 3, 3], rpm: [6000, 6000, 0, 0] };
+  const a0 = U.rotorSpin(frame, 0);
+  assert.deepEqual(U.rotorSpin(frame, 0), a0);                         // paused: age held at 0 → still
+  assert.ok(Math.abs(a0[0] + a0[1]) < 1e-9 && a0[0] !== 0);            // neighbours turn opposite ways
+  const turn = (x, y) => ((y - x) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+  const d1 = turn(a0[0], U.rotorSpin(frame, 0.01)[0]);                 // 1×: 0.01 s simulated
+  const d2 = turn(a0[0], U.rotorSpin(frame, 0.02)[0]);                 // 2×: the same wall time, twice the sim time
+  assert.ok(Math.abs(d2 - 2 * d1) < 1e-9 && d1 > 0);
+  assert.ok(Math.abs(d1 - 2 * Math.PI * (6000 / 60) * 0.01 * U.SPIN_VIS) < 1e-9);   // ∝ rpm
+  assert.deepEqual(U.rotorSpin(frame, 0.5).slice(2), a0.slice(2));     // stopped rotors stay put
+  assert.equal(U.rotorSpin({}, 0), null);
+  // main.js holds the age while paused and feeds the renderer's fx.spin
+  const { readFileSync } = await import('node:fs');
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.ok(/if \(!uav\.paused\) uav\.ageHeld =/.test(main) && /spin: rotorSpin\(f, age/.test(main));
+  const rend = readFileSync(new URL('../src/render/renderer.js', import.meta.url), 'utf8');
+  assert.ok(/part\.pivot && fx && fx\.spin/.test(rend));
+});
+
+test('Lise model roketi: Üretim preset with recovery bays, same as the Python flight test', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { FIELDS, DEFAULTS } = await import('../src/design/fields.js');
+  const { componentTypes } = await import('../src/design/materials.js');
+  const p = presets['lise-model-roketi'];
+  assert.ok(p, 'registered in design/presets.js');
+  assert.equal(p.name, 'Lise Model Roket (Paraşütlü)');
+  const file = JSON.parse(readFileSync(new URL('../src/design/lise_model_roketi.json', import.meta.url), 'utf8'));
+  assert.deepEqual(p, file, 'presets.js and design/lise_model_roketi.json must stay identical');
+  assert.equal(componentTypes.recovery, 'Paraşüt bölmesi');
+  assert.ok(FIELDS.recovery.some(([k]) => k === 'chuteDiameter') && FIELDS.recovery.some(([k]) => k === 'maxQkPa'));
+  assert.ok(analyzeDesign({ components: [{ type: 'nose', name: 'n', stage: 1, length: 0.3, diameter: 0.1, wall: 2, material: 'gfrp' },
+    { type: 'recovery', name: 'r', stage: 1, ...DEFAULTS.recovery }, ...p.components.slice(5)] }).ok, 'default bay is valid');
+  const a = analyzeDesign(p);
+  assert.ok(a.ok, a.errors && a.errors.join());
+  const bays = p.components.map((c, i) => [c, i]).filter(([c]) => c.type === 'recovery');
+  assert.equal(bays.length, 2);
+  const shell = analyzeDesign({ components: p.components.map((c) => (c.type === 'recovery' ? { ...c, chuteMass: 0 } : c)) });
+  assert.ok(Math.abs(a.totals.totalMass - shell.totals.totalMass - 0.22) < 1e-9, 'canopy masses counted');
+  // fins mount on the nearest tube above them, a recovery bay included
+  const finsOnly = layoutStack([{ type: 'recovery', name: 'r', stage: 1, length: 0.3, diameter: 0.1 }, { type: 'fins', count: 3, root: 0.1, span: 0.1 }]);
+  assert.equal(finsOnly[1].host, 0);
+  const parts = buildRocketMesh(p, a);
+  assert.ok(parts.length >= p.components.length - 1, 'every part drawn');
+  const b = structuredClone(p);
+  b.components[2].chuteDiameter = 0;
+  assert.ok(!analyzeDesign(b).ok, 'a canopy needs a diameter');
+});
+
+test('recovery bays on the damage card: stowed, open, overloaded, torn', async () => {
+  const { componentStress, chuteLoad, bayStage, createStressTrack, CHUTE_STATE } = await import('../src/scene/componentStress.js');
+  const design = presets['lise-model-roketi'];
+  const stages = [{ name: 'sürüklenme_paraşütü', label: 'Sürüklenme paraşütü', state: 'open', q_kpa: 0.06, max_q_kpa: 1.5 },
+    { name: 'ana_paraşüt', label: 'Ana paraşüt', state: 'stowed', q_kpa: null, max_q_kpa: 0.6 }];
+  assert.equal(bayStage(design.components[3], 1, stages).name, 'ana_paraşüt', 'matched by name');
+  assert.equal(bayStage({ name: 'x' }, 0, stages).name, 'sürüklenme_paraşütü', 'else in order');
+  assert.equal(chuteLoad(stages[1], null).ratio, 0);
+  assert.equal(chuteLoad(null, { state: 'overload', q_kpa: 2, max_q_kpa: 1.5 }).ratio, 0.9);
+  const torn = chuteLoad(null, { state: 'torn', q_kpa: 3.3, max_q_kpa: 1.5, manual: true, t: 2, alt: 74 });
+  assert.ok(torn.failed && torn.ratio >= 1.5 && /elle/.test(torn.detail));
+  assert.equal(CHUTE_STATE.torn, 'Yırtıldı');
+  const frame = { parts: [], recovery: { stages } };
+  const track = createStressTrack();
+  let res = componentStress({ design, frame, events: [], track });
+  const drogue = res.parts[2], main = res.parts[3];
+  assert.equal(drogue.type, 'recovery');
+  assert.ok(drogue.level > 0 && drogue.level < 0.5 && drogue.tone === 'ok' && main.level === 0);
+  // the main torn by a manual opening at high q: failed, and it stays after later frames
+  const ev = { kind: 'recovery', t: 30, stage: 'ana_paraşüt', label: 'Ana paraşüt', state: 'torn', q_kpa: 1.5, max_q_kpa: 0.6, manual: true, alt: 900 };
+  res = componentStress({ design, frame: { parts: [], recovery: { stages: [stages[0], { ...stages[1], state: 'torn', q_kpa: 1.5 }] } }, events: [ev], track });
+  assert.equal(res.parts[3].status, 'failed');
+  assert.equal(res.parts[3].cause, 'Paraşüt yırtıldı');
+  res = componentStress({ design, frame: { parts: [] }, events: [ev], track });
+  assert.equal(res.parts[3].status, 'failed', 'kept from the event and the remembered stages');
+  assert.ok(res.integrity < 1);
+});
+
+test('parachute and touchdown lines: levels, texts and the hard_impact terminal state', async () => {
+  const { eventLevel, TERMINAL_TR } = await import('../src/ui/flightLog.js');
+  const { terminalOf, TERMINAL_KINDS } = await import('../src/scene/trajectory.js');
+  assert.equal(eventLevel({ kind: 'recovery', state: 'open', before_apogee: false }), 'INFO');
+  assert.equal(eventLevel({ kind: 'recovery', state: 'open', before_apogee: true }), 'WARN');
+  assert.equal(eventLevel({ kind: 'recovery', state: 'overload' }), 'WARN');
+  assert.equal(eventLevel({ kind: 'recovery', state: 'torn' }), 'CRIT');
+  assert.equal(eventLevel({ kind: 'recovery', state: 'none' }), 'WARN');
+  const td = (outcome, terminal) => ({ kind: 'proximity', event: 'touchdown', outcome, terminal });
+  assert.equal(terminalOf([td('landing', 'landed')]), 'landed');
+  assert.equal(terminalOf([td('hard landing', 'hard_impact')]), 'hard_impact');
+  assert.equal(terminalOf([td('crash', 'hard_impact')]), 'impact', 'a crash leaves a wreck');
+  assert.ok(TERMINAL_KINDS.includes('hard_impact') && TERMINAL_TR.hard_impact === 'sert iniş');
+  const { readFileSync } = await import('node:fs');
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.ok(/case 'recovery': \{/.test(main) && /case 'chute_command'/.test(main), 'console texts');
+  assert.ok(/btn\('chute', `Paraşütü aç/.test(main) && /trigger\('chute', 'recovery'\)/.test(main), 'manual deploy button');
+  const fx = readFileSync(new URL('../src/scene/flightFx.js', import.meta.url), 'utf8');
+  assert.ok(/fx\.chute = f\.chute \|\|/.test(fx), 'canopy drawn for uncrewed rockets too');
 });

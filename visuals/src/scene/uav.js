@@ -12,10 +12,14 @@ import { bandOf } from './componentStress.js';
 
 export const UAV_NODE_ID = 'uav';
 const SKID_H = 0.18;                       // skids: bottom of the frame above the ground [m]
+export const GUARD_SEG = 10;               // segments of a propeller guard ring (low-poly)
+// Propellers turn at the physics' rpm × SPIN_VIS: 5 500 rpm reads as ~6 turns a second on
+// screen instead of a strobing blur; still in proportion to throttle (rpm ∝ √thrust).
+export const SPIN_VIS = 1 / 15;
 
 // Defaults mirror physics/uav.py UavDesign (the server's own defaults win when they differ).
 export const UAV_DEFAULTS = {
-  name: 'Mergen-K4 Gözcü', rotors: 4, arm_m: 0.45, rotor_d_m: 0.38, motor_max_thrust_n: 32, motor_mass_kg: 0.12,
+  name: 'Tölge-K4 Gözcü', rotors: 4, arm_m: 0.45, rotor_d_m: 0.38, motor_max_thrust_n: 32, motor_mass_kg: 0.12,
   frame_mass_kg: 1.6, battery_wh: 222, battery_mass_kg: 1.35, camera_mass_kg: 0.45, camera_fov_deg: 84,
   rain_limit_mmh: 15, wing_area_m2: 0, wing_mass_kg: 0, max_tilt_deg: 30, max_speed_mps: 16, max_climb_mps: 5,
 };
@@ -85,15 +89,33 @@ export function buildUavMesh(design = UAV_DEFAULTS) {
     { size: [0.09, 0.09, 0.09], offset: at(hBody - 0.09, 0.13, 0) },
     { size: [0.04, 0.02, 0.04], offset: at(hBody - 0.09, 0.185, 0) },
   ]));
-  // motors (one part) and one blade pair per rotor
+  // motors (one part); guards: a ring of GUARD_SEG flat boxes round every propeller (static);
+  // propellers: one two-blade bar and hub per rotor, built about its own axis and spun by the
+  // renderer (part.pivot, part.spinIndex, fx.spin) — the same few triangles every frame
   add('uav-motors', [0.6, 0.62, 0.66], 0.6, createBoxes(rot.map(([x, y]) => ({ size: [0.07, 0.06, 0.06], offset: at(hBody + 0.05, x, y) }))));
+  const rg = rd / 2 + 0.025, seg = (2 * Math.PI * rg) / GUARD_SEG * 1.08;
+  const guards = [];
+  rot.forEach(([x, y]) => {
+    for (let j = 0; j < GUARD_SEG; j++) {
+      const a = (2 * Math.PI * (j + 0.5)) / GUARD_SEG;
+      const m = turned([{ size: [0.045, 0.012, seg] }], a);           // tangent along z, then turned
+      for (let i = 0; i < m.positions.length; i += 3) {
+        m.positions[i] += hRotor;
+        m.positions[i + 1] += x + rg * Math.cos(a);
+        m.positions[i + 2] += y + rg * Math.sin(a);
+      }
+      guards.push(m);
+    }
+    const strut = Math.hypot(x, y);                                       // a strut from the arm to the ring
+    const m = turned([{ size: [0.012, 0.02, 0.012], offset: at(hRotor - 0.01, 0, 0) }], 0);
+    for (let i = 0; i < m.positions.length; i += 3) { m.positions[i + 1] += x * (1 + rg / strut); m.positions[i + 2] += y * (1 + rg / strut); }
+    guards.push(m);
+  });
+  add('uav-guards', [0.24, 0.27, 0.32], 0.2, merge(guards));
   rot.forEach(([x, y], k) => {
-    const blades = merge([0, Math.PI / 2].map((a) => {
-      const m = turned([{ size: [0.008, rd, 0.03] }], a + k * 0.4);
-      for (let i = 0; i < m.positions.length; i += 3) { m.positions[i] += hRotor; m.positions[i + 1] += x; m.positions[i + 2] += y; }
-      return m;
-    }));
-    add(`uav-rotor${k + 1}`, [0.86, 0.87, 0.9], 0.15, blades);
+    const blade = createBoxes([{ size: [0.006, rd, 0.032] }, { size: [0.025, 0.035, 0.035] }]);
+    parts.push({ name: `uav-rotor${k + 1}`, stage: 0, color: [0.86, 0.87, 0.9], spec: 0.15, mesh: blade,
+      pivot: [hRotor, x, y], spinIndex: k });
   });
   if (d.wing_area_m2 > 0) {
     const span = Math.sqrt(d.wing_area_m2 * 6), chord = d.wing_area_m2 / span;
@@ -114,6 +136,19 @@ export function uavFlightPose(frame, pad, deckM, R) {
   const e = pad.e + x, n = pad.n + y;
   const ax = frame && frame.axes_enu ? frame.axes_enu : [[0, 1, 0], [-1, 0, 0], [0, 0, 1]];
   return { enuM: [e, n, deckM + Math.max(0, z) - dropAt(e, n, R)], nose: ax[2], side: ax[0] };
+}
+
+// Propeller angles [rad] for the renderer (fx.spin): from the physics' revolutions (frame.revs,
+// counted on the simulation clock), moved on by rpm × ageSimS, the simulated seconds since that
+// frame (0 while paused: the propellers stand still; × the 1× / 2× / 3× speed otherwise).
+// Alternate rotors turn the other way (rotorLayout's spin).
+export function rotorSpin(frame, ageSimS = 0, design = UAV_DEFAULTS) {
+  if (!frame || !frame.revs) return null;
+  const rot = rotorLayout({ ...UAV_DEFAULTS, ...design, rotors: frame.revs.length });
+  return frame.revs.map((r, k) => {
+    const turns = (r + ((frame.rpm && frame.rpm[k]) || 0) / 60 * Math.max(0, ageSimS)) * SPIN_VIS;
+    return rot[k][2] * 2 * Math.PI * (turns - Math.floor(turns));
+  });
 }
 
 // --- damage HUD (ui/stressHud.js) ----------------------------------------------------------------

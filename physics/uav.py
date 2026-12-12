@@ -47,13 +47,18 @@ BIRD_TOP_M = 150.0                 # automatic strikes only below this height ab
 BIRD_RATE_PER_KM = 0.15            # strikes per km flown at the ground (falls off with height)
 LOG_THROTTLE_S = 5.0
 GEOFENCE_M = 2800.0                # the graded main base: beyond it the ground is not modelled
+ROTOR_DRAG_K = 0.01                # rotor "H-force": N of drag per N of thrust per m/s of edgewise air
+TIP_SPEED_MPS = 200.0              # propeller tip speed at full thrust (sets the rpm: rpm ∝ √thrust)
+EDGEWISE_REF_MPS = 25.0            # edgewise airflow that doubles the blade load (advancing / retreating blade)
+WIND_SHIFT_MPS = 3.0               # a change of the mean wind this big since the last line is logged
+GUST_WARN_MPS = 5.0                # a gust this strong (over the mean wind) is a WARN
 BIRD_CRIT_J = {"rotor": 60.0, "frame": 400.0, "camera": 150.0, "battery": 300.0, "wing": 200.0}
 
 
 @dataclass(frozen=True)
 class UavDesign:
     """Airframe, rotors, motors, battery and payload. Units: m, kg, N, Wh, W."""
-    name: str = "Mergen-K4 Gözcü"
+    name: str = "Tölge-K4 Gözcü"
     rotors: int = 4                     # 4 quad, 6 hexa, 8 octo (X layout)
     arm_m: float = 0.45                 # centre → motor
     rotor_d_m: float = 0.38             # propeller diameter
@@ -232,6 +237,15 @@ class UavSim:
         self._env = None
         self.landings = 0
         self.i_att = np.zeros(2)                       # roll / pitch integrators (trim out a weak rotor)
+        # rotor speed: revolutions turned so far (the scene spins the propellers from this, on the
+        # physics clock: they stop when it is paused and run 2× / 3× with it) and rev/s now
+        self.rps_max = TIP_SPEED_MPS / (math.pi * self.d.rotor_d_m)
+        self.revs = np.zeros(n)
+        self.rps = np.zeros(n)
+        self.mean_wind = np.zeros(3)
+        self.gust = np.zeros(3)
+        self.wind10 = np.zeros(3)
+        self._wind_ref = None                          # mean wind at the last "wind changed" line
 
     # ---------------------------------------------------------------- pilot input
     def set_controls(self, c: dict):
@@ -290,6 +304,8 @@ class UavSim:
         s = (self.t * max(U, 3.0)) % 1500.0            # frozen turbulence blowing past the drone
         gust = w.gust(h + s) if h + s < 2900.0 else np.zeros(3)
         wind = mean + gust
+        self.mean_wind, self.gust = mean, gust
+        self.wind10 = w.mean_wind(10.0)                # the weather's own wind (10 m): changes only in time
         rain = _wx(w, "rain_rate_mmh") if h <= _wx(w, "rain_top_m", 0.0) + 1e-9 or _wx(w, "rain_top_m") == 0 else 0.0
         cb, ct = _wx(w, "cloud_base_m"), _wx(w, "cloud_top_m")
         in_cloud = ct > cb and cb <= h + self.elevation_m <= ct
@@ -409,9 +425,14 @@ class UavSim:
             fr_eff = np.maximum(fr, 0.0)
             R = body_to_local(*ang)
             thrust = R[:, 2] * float(fr_eff.sum())
-            va = v - wind
+            va = v - wind                              # air relative to the drone: v_rel = v_uav − v_wind
             van = float(np.linalg.norm(va))
             drag = -0.5 * rho * d.cd_area_m2 * van * va
+            # rotor drag (H-force): spinning rotors in edgewise air push back along it, ∝ thrust; the
+            # main reason a multirotor drifts with a gust and must lean into the wind to hold
+            up = R[:, 2]
+            edge = va - float(va @ up) * up
+            drag = drag - ROTOR_DRAG_K * float(fr_eff.sum()) * edge
             lift = np.zeros(3)
             if d.wing_area_m2 > 0 and self.health["wing"] > 0:
                 u_fwd = -float(va @ R[:, 0])           # air flowing back over the wing as it flies forward
@@ -457,6 +478,10 @@ class UavSim:
         self.distance_m += float(np.linalg.norm(y2[0:2] - y[0:2]))
         acc = (y2[3:6] - y[3:6]) / h
         self.y = y2
+        fmax0 = self.d.motor_max_thrust_n
+        self.rps = self.rps_max * np.sqrt(np.clip(y2[12:12 + self.n], 0.0, None) / fmax0)
+        self.rps *= np.array([self.health[f"rotor{k + 1}"] > 0.05 for k in range(self.n)])   # a lost rotor
+        self.revs = (self.revs + self.rps * h) % 1e6
         self._ground(acc)
         self._wear(h, env, acc)
         if self.birds and not self.on_ground and not self.terminal:
@@ -510,8 +535,14 @@ class UavSim:
         rho, temp, wind, rain, lwc = env
         fr = np.maximum(y[12:12 + n], 0.0)
         fmax = d.motor_max_thrust_n
+        # blade load: thrust, raised by edgewise air (wind and speed across the rotor disc)
+        R = body_to_local(*y[6:9])
+        va = y[3:6] - wind
+        v_edge = float(np.linalg.norm(va - float(va @ R[:, 2]) * R[:, 2]))
+        edge_f = 1.0 + (v_edge / EDGEWISE_REF_MPS) ** 2
         for k in range(n):
-            self._set_load(f"rotor{k + 1}", 0.9 * fr[k] / fmax, "Pervane itkisi", f"{fr[k]:.1f} N / {fmax:.0f} N")
+            self._set_load(f"rotor{k + 1}", 0.9 * fr[k] / fmax * edge_f, "Pervane yükü",
+                           f"{fr[k]:.1f} N / {fmax:.0f} N, yandan hava {v_edge:.1f} m/s")
         # motors: first-order temperature, heat ∝ throttle²
         thr = float(np.max(fr)) / fmax if n else 0.0
         self.motor_temp += h * ((temp + 80.0 * thr * thr) - self.motor_temp) / 60.0
@@ -552,7 +583,20 @@ class UavSim:
             self.ice = min(0.6, self.ice + h * 0.002 * lwc * min(1.0, -temp / 5))
             if self.ice > 0.05:
                 self._log("WARN", "ice", f"Pervanelerde buzlanma: itki %{self.ice * 100:.0f} azaldı", part="rotors")
-        # wind
+        # wind: a shift of the mean wind (weather timeline, height), gusts over it
+        if not self.on_ground or self.armed:
+            mw = self.wind10                           # not the climb through the wind's shear
+            if self._wind_ref is None:
+                self._wind_ref = mw.copy()
+            elif float(np.linalg.norm(mw[:2] - self._wind_ref[:2])) > WIND_SHIFT_MPS:
+                old, new = float(np.linalg.norm(self._wind_ref[:2])), float(np.linalg.norm(mw[:2]))
+                lvl = "WARN" if new > 0.6 * d.max_speed_mps else "INFO"
+                if self._log(lvl, "windshift", f"Rüzgâr değişti: {old:.1f} → {new:.1f} m/s, {wind_from_tr(mw)}",
+                             every=10.0):
+                    self._wind_ref = mw.copy()
+            g = float(np.linalg.norm(self.gust[:2]))
+            if g > GUST_WARN_MPS and not self.on_ground:
+                self._log("WARN", "gust", f"Sert hamle: +{g:.1f} m/s, motorlar dengelemek için zorlanıyor", every=10.0)
         wn = float(np.linalg.norm(wind[:2]))
         if wn > 0.7 * d.max_speed_mps and not self.on_ground:
             self._log("WARN", "wind", f"Rüzgâr {wn:.1f} m/s: İHA'nın hız sınırına yakın ({d.max_speed_mps:.0f} m/s)", every=15.0)
@@ -633,9 +677,10 @@ class UavSim:
     def _log(self, level, key, msg, part=None, every=LOG_THROTTLE_S):
         last = self._last_log.get(key)
         if last is not None and self.t - last < every:
-            return
+            return False
         self._last_log[key] = self.t
         self.log.append({"kind": "uav", "level": level, "key": key, "t": self.t, "msg": msg, "part": part})
+        return True
 
     # ---------------------------------------------------------------- telemetry
     def components(self):
@@ -665,19 +710,48 @@ class UavSim:
             "att": {"roll": math.degrees(y[6]), "pitch": math.degrees(y[7]), "heading": math.degrees(y[8]) % 360.0},
             "axes_enu": [R[:, 0].tolist(), R[:, 1].tolist(), R[:, 2].tolist()],
             "rotors": (fr / d.motor_max_thrust_n).tolist(),
+            "rpm": (60.0 * self.rps).tolist(), "revs": self.revs.tolist(),
             "mode": self.mode, "armed": self.armed, "landing": self.landing, "on_ground": self.on_ground,
             "battery": {"soc": soc, "wh_left": soc * cap, "power_w": power,
                         "minutes_left": 60.0 * soc * cap / max(power, 1.0)},
+            "air": self.air(wind, R),
             "env": {"rho": rho, "temp_c": temp, "wind": wind.tolist(), "wind_mps": float(np.linalg.norm(wind[:2])),
+                    "mean_wind": self.mean_wind.tolist(), "gust_mps": float(np.linalg.norm(self.gust[:2])),
+                    "wind_from_deg": wind_from_deg(self.mean_wind),
                     "rain_mmh": rain, "lwc_gm3": lwc, "ice": self.ice},
             "motor_temp_c": self.motor_temp, "distance_m": self.distance_m,
             "components": self.components(), "terminal": self.terminal,
         }
 
+    def air(self, wind=None, R=None) -> dict:
+        """The drone's air: v_rel = v_uav − v_wind (ENU), airspeed, the edgewise part across the rotors,
+        and the tilt (deg) it holds against it."""
+        y = self.y
+        if wind is None:
+            wind = (self._env or self.env(float(y[2])))[2]
+        R = body_to_local(*y[6:9]) if R is None else R
+        va = y[3:6] - wind
+        edge = va - float(va @ R[:, 2]) * R[:, 2]
+        tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(R[2, 2])))))
+        return {"v_rel": va.tolist(), "airspeed": float(np.linalg.norm(va)), "edgewise": float(np.linalg.norm(edge)),
+                "tilt_deg": tilt}
+
     def summary(self) -> dict:
         return {"t": self.t, "max_alt_m": self.max_alt, "distance_m": self.distance_m, "terminal": self.terminal,
                 "landings": self.landings, "strikes": list(self.strikes), "health": dict(self.health),
                 "finite": bool(np.all(np.isfinite(self.y)))}
+
+
+_FROM_TR = ["kuzeyden", "kuzeydoğudan", "doğudan", "güneydoğudan", "güneyden", "güneybatıdan", "batıdan", "kuzeybatıdan"]
+
+
+def wind_from_deg(w) -> float:
+    """Meteorological direction the wind blows FROM (0 north, 90 east) of an ENU wind vector."""
+    return math.degrees(math.atan2(-float(w[0]), -float(w[1]))) % 360.0
+
+
+def wind_from_tr(w) -> str:
+    return _FROM_TR[int(round(wind_from_deg(w) / 45.0)) % 8]
 
 
 def run_script(sim: UavSim, script, t_end: float):

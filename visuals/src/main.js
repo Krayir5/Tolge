@@ -20,7 +20,7 @@ import { createHud } from './ui/hud.js';
 import { createFlightLink } from './bridge/flightLink.js';
 import { createWorkshop } from './ui/workshop.js';
 import { damageCard } from './ui/damageCard.js';
-import { createStartScreen } from './ui/startScreen.js';
+import { createStartScreen, UAV_KIND } from './ui/startScreen.js';
 import { createPlacePanel } from './ui/placePanel.js';
 import { defaultMission, siteOf } from './mission/sites.js';
 import { presets, defaultPreset } from './design/presets.js';
@@ -34,11 +34,11 @@ import { BASE_ID, BASE_LEVEL_M, BASE_BLEND_M, BASE_LUSH_M, PAD_DECK_M, UAV_PAD, 
 import { createUavLink } from './bridge/uavLink.js';
 import { createUavPanel } from './ui/uavPanel.js';
 import { loadUavDesign } from './ui/uavBuilder.js';
-import { UAV_NODE_ID, UAV_KEYS, MODES, MODE_TR, buildUavMesh, meshKeyOf, uavFlightPose, uavHudVehicle, uavStress, uavSummary, lostRotors, sticksFromKeys } from './scene/uav.js';
+import { UAV_NODE_ID, UAV_KEYS, MODES, MODE_TR, buildUavMesh, meshKeyOf, uavFlightPose, uavHudVehicle, uavStress, uavSummary, lostRotors, rotorSpin, sticksFromKeys } from './scene/uav.js';
 import { startFallback2d } from './fallback2d.js';
 import { drawnInViewport } from './render/visibility.js';
 import { pickTerrain } from './terrain/pick.js';
-import { componentStress, createStressTrack, slug as stressSlug, ZONE_NAMES as ZONE_TR, BIRD_CRIT_KJ } from './scene/componentStress.js';
+import { componentStress, createStressTrack, slug as stressSlug, ZONE_NAMES as ZONE_TR, BIRD_CRIT_KJ, CHUTE_STATE } from './scene/componentStress.js';
 import { createStressHud } from './ui/stressHud.js';
 import { climateAt, siteWeather } from './scene/climate.js';
 import { dirToLatLon } from './terrain/continents.js';
@@ -220,7 +220,8 @@ const start = createStartScreen(document.getElementById('start'), {
     start.close();
     applyMission();
     syncPlacements();               // the main base moves with the mission's launch site
-    launchMission();
+    if (start.vehicle === UAV_KIND) startUav(loadUavDesign());   // the drone: its own pad and session
+    else launchMission(start.vehicle === MODEL_ROCKET ? MODEL_ROCKET : MINE);   // the model rocket flies itself
   },
   onClose: () => {
     start.close();
@@ -619,7 +620,7 @@ function updatePad() {
 
 // The flown physics design's own model (ui/server.py config → "visual", config/visual_design.py)
 // replaces the placement's model while it flies: a University rocket flight draws that rocket,
-// not Mergen-1. The scene draws the base at the physics reference point, as before (liftM = cmX).
+// not Tölge-1. The scene draws the base at the physics reference point, as before (liftM = cmX).
 let swapped = null;                  // the node whose model is swapped, with what it had
 function reframe(node, oldRadius) {   // keep the chase framing when the drawn rocket changes size
   if (state.mode !== 'orbit' || orbit.followId !== node.cfg.id || !(oldRadius > 0)) return;
@@ -1247,12 +1248,15 @@ const flightLink = createFlightLink({
     const td = flight.events.find((e) => e.kind === 'proximity' && e.event === 'touchdown');
     if (td) {
       flight.landed = td.outcome === 'crash' ? `Yere çakıldı (${trNum(td.t, 1)} s, ${trNum(td.speed, 0)} m/s)`
-        : `Yere indi (${trNum(td.t, 1)} s, ${trNum(td.speed, 1)} m/s${td.outcome === 'hard landing' ? ', sert' : ''})`;
+        : `Yere indi (${trNum(td.t, 1)} s, ${trNum(td.impact_mps ?? td.speed, 1)} m/s${td.outcome === 'hard landing' || td.terminal === 'hard_impact' ? ', sert' : ''})`;
     }
     if (flight.clock) state.tDays = flightDays(flight.clock.tDays0, f.t);   // same t_sim as the pose below
     const firstProp = f.propulsion && !(flight.last && flight.last.propulsion);
+    const chuteKey = f.recovery ? f.recovery.stages.map((s) => s.state).join() : '';
+    const chutesChanged = chuteKey !== flight.chuteKey;
+    flight.chuteKey = chuteKey;
     flight.last = f;
-    if (firstProp) placePanel.renderExtra(); // leak / cutoff buttons
+    if (firstProp || chutesChanged) placePanel.renderExtra(); // leak / cutoff / parachute buttons
     flight.pose = { enuM: f.enu3 || f.enu, nose: f.axes_enu[0], side: f.axes_enu[1], birds: flight.birds };
     const p = placements.find((q) => q.id === flight.placementId);
     const node = p && scene.byId.get(nodeIdOf(p));
@@ -1340,7 +1344,7 @@ function logTerminal() {
   if (!kind) return;
   const f = flight.last, td = flight.events.find((e) => e.kind === 'proximity' && e.event === 'touchdown');
   const br = flight.events.find((e) => e.kind === 'breakup');
-  const detail = td ? `${trn(td.speed, 1)} m/s` : br ? `${trn((br.alt || 0) / 1000, 1)} km`
+  const detail = td ? `${trn(td.impact_mps ?? td.speed, 1)} m/s` : br ? `${trn((br.alt || 0) / 1000, 1)} km`
     : kind === 'mission_complete' && flight.orbit ? `${trn(flight.orbit.perigee_km, 0)} × ${trn(flight.orbit.apogee_km, 0)} km`
       : f ? `irtifa ${trn(f.alt / 1000, 1)} km` : '';
   const t = td ? td.t : br ? br.t : f ? f.t : 0;
@@ -1370,7 +1374,17 @@ function eventText(e) {
     case 'aero_overload': return `Aerodinamik aşırı yük, ${e.part} koptu`;
     case 'rail_exit': return `Rampadan çıkış: ${trn(e.speed, 1)} m/s, rüzgâr ${trn(e.wind_mps, 1)} m/s, hücum ${trn(e.aoa_deg, 1)}°`;
     case 'crew': return `Yolcu ${e.passenger}: ${SEVERITY[e.severity] || e.severity} (${e.cause})`;
-    case 'recovery': return `Paraşüt açıldı: ${e.stage}, ${trn(e.alt / 1000, 2)} km`;
+    case 'recovery': {
+      if (e.state === 'none') return 'Paraşüt komutu: açılacak paraşüt kalmadı';
+      const name = e.label || e.stage, q = Number.isFinite(e.q_kpa) ? `q ${trn(e.q_kpa, 2)} kPa` : '';
+      const lim = Number.isFinite(e.max_q_kpa) ? ` / sınır ${trn(e.max_q_kpa, 2)} kPa` : '';
+      const how = e.manual ? 'elle' : 'otomatik';
+      const head = `${name} ${how} açıldı: ${trn(e.alt, 0)} m, ${trn(e.speed, 1)} m/s, ${q}${lim}`;
+      return e.state === 'torn' ? `${head} · AŞIRI q: paraşüt yırtıldı, sürükleme alanının ¼'ü kaldı`
+        : e.state === 'overload' ? `${head} · aşırı yük: paraşüt zorlandı` + (e.before_apogee ? ' (tepe noktasından önce)' : '')
+          : e.before_apogee ? `${head} · tepe noktasından önce` : head;
+    }
+    case 'chute_command': return 'Paraşüt komutu verildi (elle)';
     case 'clock': return e.reason === 'cpu'
       ? `Zaman hızlandırma sınırlandı: işlemci ${trn(e.achieved_speed, 1)}× yetişiyor (istenen ${trn(e.requested_speed, 0)}×); fizik adımı aynı`
       : e.reason === 'max_speed' ? `Zaman hızlandırma ${trn(e.speed, 0)}× ile sınırlandı (istenen ${trn(e.requested_speed, 0)}×)`
@@ -1395,7 +1409,11 @@ function eventText(e) {
     case 'proximity':
       if (e.event === 'touchdown') {
         const o = { landing: 'yumuşak iniş', 'hard landing': 'sert iniş', crash: 'çarpma' }[e.outcome] || e.outcome;
-        return `Yere temas: ${trn(e.speed, 1)} m/s, ${o}` + (e.impact_energy_kJ != null ? ` · ${trn(e.impact_energy_kJ, 0)} kJ` : '');
+        const sink = e.impact_mps != null && Math.abs(e.impact_mps - e.speed) > 0.05
+          ? ` (çarpma ${trn(e.impact_mps, 1)} m/s: iniş ${trn(Math.abs(e.vertical_speed), 1)} m/s + rüzgârla sürüklenme)` : '';
+        const safe = e.safe_mps != null ? ` · güvenli ≤ ${trn(e.safe_mps, 1)} m/s` : '';
+        const kj = e.impact_energy_kJ != null ? ` · ${e.impact_energy_kJ < 1 ? `${trn(e.impact_energy_kJ * 1000, 0)} J` : `${trn(e.impact_energy_kJ, 0)} kJ`}` : '';
+        return `Yere temas: ${trn(e.speed, 1)} m/s${sink}, ${o}${e.terminal ? ` [${e.terminal}]` : ''}${safe}${kj}`;
       }
       return e.event === 'collision' ? `Çarpışma: ${e.hazard}` : `Yakın geçiş: ${e.hazard}, ${trn(e.distance, 0)} m`;
     default: return e.label || e.kind;
@@ -1447,6 +1465,7 @@ function telemetryHtml() {
           (pr.impact ? `düşüş t+${trn(pr.impact.t, 0)} s` : el.bound ? 'yörüngeye yakın' : 'kaçış yörüngesi') + ` · eğim ${trn(el.inc, 1)}°`);
     }
     if (f.chute > 0) lines.push(`paraşüt açık: ${trn(f.chute, 1)} m²`);
+    if (f.recovery) lines.push(`paraşütler: ${f.recovery.stages.map((s) => `${esc(s.label)} ${CHUTE_STATE[s.state] || s.state}`).join(' · ')}`);
     if (flight.orbit) lines.push(`<strong>${esc(eventText(flight.orbit))}</strong>`);
     const c = f.crew;
     if (c) lines.push(`yolcu: ${trn(c.g, 2)} g · doz ${trn(c.dose, 1)} · ${SEVERITY[c.worst] || c.worst}${c.chute > 0 ? ' · paraşüt açık' : ''}`);
@@ -1499,7 +1518,8 @@ function flightHtml(p) {
     ? [btn('stop', 'Durdur'), select('birdzone', 'Kuş →', Object.entries(ZONE_TR), flight.birdZone),
       btn('bird', 'Kuş çarpması', '1,8 kg kuş seçilen bölgeye uçar ve çarpar'),
       btn('debris', 'Enkaz', '5 g, 3 km/s sıyırma'), btn('detach', 'Kanatçık kopar'),
-      ...(flight.last && flight.last.propulsion ? [btn('leak', 'Yakıt sızıntısı', 'besleme tankında 2 kg/s sızıntı'), btn('cutoff', 'Motoru kes', 'MECO: motor şimdi kapanır')] : [])]
+      ...(flight.last && flight.last.propulsion ? [btn('leak', 'Yakıt sızıntısı', 'besleme tankında 2 kg/s sızıntı'), btn('cutoff', 'Motoru kes', 'MECO: motor şimdi kapanır')] : []),
+      ...(stowedChute() ? [btn('chute', `Paraşütü aç: ${stowedChute().label}`, 'Sıradaki katlı paraşüt şimdi açılır; q sınırının üstünde aşırı yüklenir, 2 katında yırtılır')] : [])]
     : [btn('launch', mine && flight.pose ? 'Yeniden fırlat' : 'Fırlat (fizik)', 'physics/ bu tasarımı bu noktanın enleminden ve seçilen havada uçurur'),
       ...(mine && flight.pose ? [btn('reset', 'Rampaya al')] : [])];
   const dmg = mine && flight.wreck ? damageCard(flight.wreck.damage, flight.wreck.vehicle) : '';
@@ -1547,11 +1567,16 @@ async function previewDesign(p) {
 // The start screen's vehicle type (form2 startScreen "Araç cinsi") is the physics vehicle to fly:
 // shown on the pad at once (previewDesign) when the server lists it.
 function chooseVehicle(name) {
-  if (!name) return;
+  if (!name || name === UAV_KIND) return;          // the drone is not a rocket design
   flight.design = name;
   const p = placements.find(isCurrent);
   if (p && flight.designs.some((d) => d.name === name)) previewDesign(p);
   placePanel.renderExtra();
+}
+// The next parachute stage still folded (ui/server.py _recovery_frame), or null.
+function stowedChute() {
+  const r = flight.last && flight.last.recovery;
+  return (r && flightLive() && r.stages.find((s) => s.state === 'stowed')) || null;
 }
 function physicsVehicleName() {
   if (flight.design === MINE) return `${design.name} (tasarımım)`;
@@ -1616,7 +1641,7 @@ function resetFlight() {
   Object.assign(flight, { birds: null, placementId: null, pose: null, last: null, events: [], status: '', report: '', landed: '',
     hidden: new Set(), hiddenNames: new Set(), report2: null, orbit: null, visual: null, paths: null, nominal: null, clock: null, doneMsg: null, terminal: null, handedOff: null,
     paused: false, finished: false, speed: 0, autoSpeed: 0, wreck: null, prevFrame: null,
-    stress: createStressTrack(), allFins: null, crewTolG: 0 });
+    stress: createStressTrack(), allFins: null, crewTolG: 0, chuteKey: '' });
   updateActiveVehicle();
   refreshStress(true);
 }
@@ -1838,7 +1863,10 @@ function missionWeather(env, elevationM) {
 
 // "Görevi başlat": the designed rocket stands on the mission's launch site and the physics engine
 // flies it (staging, gravity turn, orbit insertion) in the mission's weather, toward its azimuth.
-function launchMission() {
+// vehicle: MINE (the Üretim design, flown to the mission's orbit) or a physics preset flown as is
+// (the start screen's model rocket: a suborbital hop with parachutes, no orbit target).
+const MODEL_ROCKET = 'high_school_model_rocket';
+function launchMission(vehicle = MINE) {
   if (uav.open) closeUav();                                 // one server run at a time
   const site = siteOf(mission);
   standOnPad();                                  // on the main base's pad (pinToBase)
@@ -1848,12 +1876,12 @@ function launchMission() {
   placements = placements.filter((q) => q === p || q.type !== 'vehicle');
   const a = assessMission(mission, site, analysis);
   const az = a.azimuth ? a.azimuth.groundDeg : 90;
-  flight.design = MINE;
+  flight.design = vehicle;
   flight.mission = {
     weather: missionWeather(mission.environment, site.elevationM),
-    params: {
+    params: vehicle === MINE ? {
       launch_azimuth_deg: az, target_perigee_km: mission.orbit.perigeeKm, target_apogee_km: mission.orbit.apogeeKm,
-    },
+    } : { launch_azimuth_deg: az },
     t_end: 900,
   };
   place.selectedId = p.id;
@@ -1898,6 +1926,7 @@ async function onFlight(id, cmd, value) {
   if (cmd !== 'launch') {
     // Live disturbance on a fin still attached (ui/server.py trigger, applied now).
     if (cmd === 'leak' || cmd === 'cutoff') return flightLink.trigger(cmd, '');
+    if (cmd === 'chute') return flightLink.trigger('chute', 'recovery');   // physics/crew.py opens the next stage
     const parts = (flight.last && flight.last.parts) || [];
     const part = parts[cmd === 'debris' ? 2 : 0] || parts[0];
     if (part) await flightLink.trigger(cmd, part);
@@ -2040,6 +2069,7 @@ const uavLink = createUavLink({
   frame(f) {
     uav.last = f;
     uav.recvAt = performance.now();
+    uav.ageHeld = 0;
     if (f.clock) { uav.paused = f.clock.paused; uav.speed = f.clock.speed || uav.speed; }
     uav.status = f.terminal === 'crash' ? 'İHA düştü' : f.on_ground ? (f.armed ? 'Yerde, motorlar çalışıyor' : 'Yerde') : MODE_TR[f.mode];
   },
@@ -2156,10 +2186,13 @@ function placeUav() {
   const node = uav.open && scene.byId.get(UAV_NODE_ID);
   if (!node || !uav.last) return;
   const f = uav.last;
-  const age = uav.live && !uav.paused ? Math.min((performance.now() - uav.recvAt) / 1000, 0.15) * uav.speed : 0;
+  // simulated seconds since the frame; held while paused (nothing moves on, nothing snaps back)
+  if (!uav.live) uav.ageHeld = 0;
+  else if (!uav.paused) uav.ageHeld = Math.min((performance.now() - uav.recvAt) / 1000, 0.15) * uav.speed;
+  const age = uav.ageHeld || 0;
   const ext = f.vel && f.enu ? { ...f, enu: f.enu.map((v, i) => v + f.vel[i] * age) } : f;
   node.cfg.ground.flight = uavFlightPose(ext, UAV_PAD, PAD_DECK_M, baseSite().R);
-  node.cfg.fx = { hideNames: lostRotors(f) };
+  node.cfg.fx = { hideNames: lostRotors(f), spin: rotorSpin(f, age, uav.design || {}) };
   if (uav.live) state.tDays = uav.day0 + (f.t + age) / 86400;
 }
 let uavUiAt = 0;

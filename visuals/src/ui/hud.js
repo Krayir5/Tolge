@@ -15,7 +15,7 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
       <button type="button" data-act="mission" title="Görev kurulumu (M)">Görev</button>
       <button type="button" data-act="workshop" title="Üretim: aracı parça parça boyutlandırarak kur (U)">Üretim</button>
       <button type="button" data-act="place" aria-pressed="false" title="Araç ve rüzgâr yerleştir, fizikle uçur (B)">Yerleştir</button>
-      <button type="button" data-act="uav" title="İHA / drone: ana üsteki İHA pistinden kumandayla uçur (tasarım: Üretim → İHA)">İHA 🚁</button>
+      <button type="button" data-act="uav" title="İHA / drone: ana üsteki İHA pistinden kumandayla uçur (tasarım: Üretim → İHA)">İHA</button>
       <button type="button" data-act="mode" aria-pressed="false" title="Kamera modu (C)">Serbest uçuş</button>
     </div>
     <div class="info" aria-live="polite"></div>

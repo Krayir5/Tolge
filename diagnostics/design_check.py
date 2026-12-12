@@ -82,7 +82,7 @@ def geometry_findings(vd: dict) -> list:
     for i, c in enumerate(comps):
         name = c.get("name") or c.get("type")
         if c.get("type") == "nose":
-            below = next((comps[j] for j in range(i + 1, len(comps)) if comps[j].get("type") in ("tank", "body", "payload")), None)
+            below = next((comps[j] for j in range(i + 1, len(comps)) if comps[j].get("type") in ("tank", "body", "recovery", "payload")), None)
             if below and c["diameter"] > 1.05 * below["diameter"]:
                 out.append(_f("oversized_nose", "warning", "Burun konisi alttaki gövdeden geniş",
                               f"{name}: taban çapı {c['diameter']:.2f} m, altındaki {below.get('name')} "

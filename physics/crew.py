@@ -89,6 +89,15 @@ class RecoveryStage:
     cd_area_m2: float
     deploy_alt_m: float | None = None     # None: at apogee
     inflation_s: float = 1.0
+    max_q_kpa: float = math.inf           # opening above this dynamic pressure overloads the canopy
+    label: str = ""                       # Turkish display name ("Sürüklenme paraşütü", "Ana paraşüt")
+
+
+# Opening above the stage's q limit overloads the canopy (WARN, damaged); above TEAR_Q_FACTOR × the
+# limit it tears (CRIT) and keeps only TORN_AREA_FRACTION of its drag area.
+TEAR_Q_FACTOR = 2.0
+TORN_AREA_FRACTION = 0.25
+WIND_DRAG_FACTOR = 0.5      # share of the wind drift counted in an uncrewed parachute touchdown
 
 
 @dataclass(frozen=True)
@@ -98,6 +107,7 @@ class CrewSpec:
     recovery: tuple = ()
     impact_injury_mps: float = 9.0
     impact_fatal_mps: float = 15.0
+    safe_touchdown_mps: float | None = None   # recovery: at or below it the touchdown is "landed"
 
     @property
     def active(self) -> bool:
@@ -116,11 +126,17 @@ class CrewSpec:
                    tuple(h.get("velocity_enu", (0.0, 0.0, 0.0)))) for h in design.section("mission").get("hazards", []))
         a_s = float(getattr(params, "chute_area_scale", 1.0))
         i_s = float(getattr(params, "chute_inflation_scale", 1.0))
+        rs = design.section("recovery")
         rec = tuple(RecoveryStage(s["name"], float(s["cd_area_m2"]) * a_s,
                                   None if s.get("deploy", "apogee") == "apogee" else float(s["deploy"]["altitude_m"]),
-                                  float(s.get("inflation_s", 1.0)) * i_s)
-                    for s in (design.section("recovery").get("stages") or []))
-        return cls(pax, tuple(hz), rec, float(c.get("impact_injury_mps", 9.0)), float(c.get("impact_fatal_mps", 15.0)))
+                                  float(s.get("inflation_s", 1.0)) * i_s, float(s.get("max_q_kpa", math.inf)),
+                                  str(s.get("label", "")))
+                    for s in (rs.get("stages") or []))
+        safe = rs.get("safe_touchdown_mps")
+        # an uncrewed recovery vehicle (a model rocket): its own touchdown limits, not a passenger's
+        inj = float(c.get("impact_injury_mps", safe if safe is not None and not pax else 9.0))
+        fat = float(c.get("impact_fatal_mps", rs.get("hard_impact_mps", 15.0) if not pax else 15.0))
+        return cls(pax, tuple(hz), rec, inj, fat, float(safe) if safe is not None else None)
 
 
 @dataclass
@@ -161,6 +177,7 @@ class CrewMonitor:
     max_alt: float = 0.0
     landing: dict | None = None
     deployed: list = field(default_factory=list)
+    chutes: dict = field(default_factory=dict)     # stage name -> {state, t, q_kpa, max_q_kpa, alt, manual, ...}
     events: list = field(default_factory=list)
     terminated: bool = False
     _enu_cache: tuple | None = None
@@ -204,7 +221,14 @@ class CrewMonitor:
 
     # -------------------------------------------------------------- impact pulses
     def on_events(self, sim, entries, y_before):
-        """Called with the event log entries applied before a step (impacts give seat pulses)."""
+        """Called with the event log entries applied before a step (impacts give seat pulses; a
+        manual parachute command opens the next stowed stage at once)."""
+        for e in entries:
+            if e.get("kind") == "chute_command" and not self.terminated:
+                if not self.deploy_next(sim, sim.t, sim.y, manual=True):
+                    self._log(sim, {"kind": "recovery", "t": float(sim.t), "part": "recovery", "state": "none",
+                                    "manual": True, "stage": None,
+                                    "reason": "no stowed parachute left" if self.spec.recovery else "no parachute"})
         if not self.spec.passengers:
             return
         for e in entries:
@@ -302,18 +326,44 @@ class CrewMonitor:
             st.last_g, st.last_t = n, tm
 
     def _recovery(self, sim, t, y, alt):
+        """Automatic deployment: apogee stages once the avionics see apogee, altitude stages on the
+        way down below their altitude."""
         if self.apogee_t is None or len(self.deployed) == len(self.spec.recovery):
             return
         for s in self.spec.recovery:
             if s.name in self.deployed:
                 continue
             if s.deploy_alt_m is None or alt <= s.deploy_alt_m:
-                self.deployed.append(s.name)
-                sim.dyn = sim.dyn.with_chute(s.cd_area_m2, t, s.inflation_s)
-                sim.history.append((t, sim.dyn))
-                v_rel = y[V] - np.cross(_OMEGA_E, y[R])
-                self._log(sim, {"kind": "recovery", "t": float(t), "stage": s.name, "alt": alt,
-                                "speed": float(np.linalg.norm(v_rel)), "cd_area_m2": s.cd_area_m2})
+                self._deploy(sim, s, t, y, alt, manual=False)
+
+    def deploy_next(self, sim, t, y, manual=True) -> bool:
+        """Open the next stowed stage now (the manual command). False when none is left."""
+        s = next((s for s in self.spec.recovery if s.name not in self.deployed), None)
+        if s is None:
+            return False
+        self._deploy(sim, s, t, y, float(np.linalg.norm(y[R]) - R_EARTH), manual=manual)
+        return True
+
+    def _deploy(self, sim, s, t, y, alt, manual):
+        """Open stage ``s``: the opening dynamic pressure (relative to the air, wind included) is
+        checked against the canopy's limit: above it the canopy is overloaded, above
+        TEAR_Q_FACTOR × the limit it tears and keeps TORN_AREA_FRACTION of its drag area."""
+        _, d = sim.dyn.evaluate(t, y)
+        q_kpa = float(d["q_dyn"]) / 1e3
+        state, area = "open", s.cd_area_m2
+        if q_kpa > TEAR_Q_FACTOR * s.max_q_kpa:
+            state, area = "torn", s.cd_area_m2 * TORN_AREA_FRACTION
+        elif q_kpa > s.max_q_kpa:
+            state = "overload"
+        self.deployed.append(s.name)
+        sim.dyn = sim.dyn.with_chute(area, t, s.inflation_s)
+        sim.history.append((t, sim.dyn))
+        entry = {"kind": "recovery", "t": float(t), "stage": s.name, "label": s.label or s.name, "alt": float(alt),
+                 "speed": float(d["airspeed"]), "q_kpa": q_kpa, "max_q_kpa": s.max_q_kpa if math.isfinite(s.max_q_kpa) else None,
+                 "cd_area_m2": float(area), "state": state, "manual": bool(manual),
+                 "before_apogee": self.apogee_t is None, "part": "recovery"}
+        self.chutes[s.name] = {k: entry[k] for k in ("t", "label", "alt", "q_kpa", "max_q_kpa", "state", "manual", "cd_area_m2")}
+        self._log(sim, entry)
 
     def _speed_rel(self, y):
         return float(np.linalg.norm(y[V] - cross(_OMEGA_E, y[R])))
@@ -332,11 +382,25 @@ class CrewMonitor:
         up = y1[R] / np.linalg.norm(y1[R])
         v_vert = float(((1 - s) * y0[V] + s * y1[V]) @ up)
         sp = self.spec
-        outcome = "landing" if speed <= sp.impact_injury_mps else "hard landing" if speed <= sp.impact_fatal_mps else "crash"
         t, speed = float(t), float(speed)
-        self.landing = {"t": t, "speed": speed, "vertical_speed": v_vert, "outcome": outcome}
+        judged = speed
+        if sp.recovery and not sp.passengers:
+            # under a canopy the airframe comes down at the sink rate; drift with the wind drags it
+            # sideways and counts half (WIND_DRAG_FACTOR): a windy touchdown is harder, not a crash
+            drift = math.sqrt(max(speed * speed - v_vert * v_vert, 0.0))
+            judged = math.hypot(v_vert, WIND_DRAG_FACTOR * drift)
+        outcome = "landing" if judged <= sp.impact_injury_mps else "hard landing" if judged <= sp.impact_fatal_mps else "crash"
+        # terminal state (the trajectory locks here): landed at or below the safe touchdown speed
+        safe = sp.safe_touchdown_mps if sp.safe_touchdown_mps is not None else sp.impact_injury_mps
+        terminal = "landed" if judged <= safe else "hard_impact"
+        m = float(((1 - s) * y0[M] + s * y1[M]))
+        energy = 0.5 * m * speed * speed / 1e3
+        self.landing = {"t": t, "speed": speed, "vertical_speed": v_vert, "outcome": outcome, "terminal": terminal,
+                        "impact_energy_kJ": energy, "safe_mps": safe, "impact_mps": judged}
         self._log(sim, {"kind": "proximity", "t": t, "hazard": "surface", "event": "touchdown", "distance": 0.0,
-                        "speed": speed, "outcome": outcome})
+                        "speed": speed, "vertical_speed": v_vert, "outcome": outcome, "terminal": terminal,
+                        "impact_energy_kJ": energy, "safe_mps": safe, "impact_mps": judged,
+                        "chutes": [self.chutes[k]["state"] for k in self.deployed]})
         self._crew_impact(sim, t, speed, "ground_impact")
         from .ground import touchdown_state       # the surface is solid: end the flight on it
         _, sim.t, sim.y, _, _ = touchdown_state(t0, y0, t1, y1, h0, h1, self._hull.ground)
@@ -392,5 +456,6 @@ class CrewMonitor:
         worst = max((v["severity"] for v in pax.values()), key=SEVERITY.get, default="ok")
         return {"crewed": bool(self.spec.passengers), "passengers": pax, "hazards": haz, "landing": self.landing,
                 "max_altitude_m": self.max_alt, "apogee_t": self.apogee_t, "recovery_deployed": list(self.deployed),
+                "chutes": {k: dict(v) for k, v in self.chutes.items()},
                 "worst": worst, "survived": worst != "fatal", "terminated": self.terminated,
                 "limits": {"impact_injury_mps": self.spec.impact_injury_mps, "impact_fatal_mps": self.spec.impact_fatal_mps}}

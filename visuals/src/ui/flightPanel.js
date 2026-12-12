@@ -29,6 +29,7 @@ const tr = (v, d = 0) => (Number.isFinite(v) ? v.toLocaleString('tr-TR', { maxim
 const SOI_TR = { earth: 'Dünya', moon: 'Ay', sun: 'Güneş', venus: 'Venüs', mars: 'Mars' };
 export const DESIGN_NAMES = {
   sounding_rocket: 'Sonda roketi (2,9 t)', crewed_hop: 'İnsanlı roket (2 yolcu)', high_school_rocket: 'Lise roketi (3,2 kg)',
+  high_school_model_rocket: 'Lise Model Roket (Paraşütlü)',
   university_rocket: 'Üniversite roketi (25 kg)', sounding_rocket_heavy_payload: 'Sonda roketi + ağır yük',
   liquid_sounding_rocket: 'Sıvı yakıtlı sonda roketi (LOX/RP-1)', university_rocket_apcp: 'Üniversite roketi, APCP yakıt modeli',
 };
@@ -54,7 +55,8 @@ const EVENTS = {
 export const DESIGN_KEY = 'mergen.flightDesign';
 function storedDesign() {
   try {
-    return localStorage.getItem(DESIGN_KEY) || 'sounding_rocket';
+    const v = localStorage.getItem(DESIGN_KEY);
+    return v && v !== 'uav' ? v : 'sounding_rocket';      // 'uav': the drone card, not a rocket design
   } catch {
     return 'sounding_rocket';
   }

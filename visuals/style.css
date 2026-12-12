@@ -496,64 +496,160 @@ body.workshop-open #hud, body.workshop-open #design, body.workshop-open .site-ca
 #stress .legend { margin: 6px 0 0; font-size: 10.5px; color: #8a90a0; display: flex; flex-wrap: wrap; gap: 2px 9px; }
 #stress .legend span { white-space: nowrap; }
 #stress .legend i { margin-right: 3px; vertical-align: -1px; }
+/* steel theme for the damage card: riveted panel, amber hazard header, recessed green screens */
+#stress {
+  padding: 8px 12px; border-radius: 4px; backdrop-filter: none; color: var(--ws-text);
+  background:
+    var(--ws-rivet) 5px 5px / 8px 8px no-repeat, var(--ws-rivet) calc(100% - 5px) 5px / 8px 8px no-repeat,
+    var(--ws-rivet) 5px calc(100% - 5px) / 8px 8px no-repeat, var(--ws-rivet) calc(100% - 5px) calc(100% - 5px) / 8px 8px no-repeat,
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, var(--ws-steel-hi), var(--ws-steel) 38%, var(--ws-steel-lo));
+  border: 2px solid #11141a; border-top-color: var(--ws-edge);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -2px 0 rgba(0, 0, 0, 0.35), 0 3px 10px rgba(0, 0, 0, 0.55);
+}
+#stress.bad { border-color: #7a1f17; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 12px rgba(255, 70, 60, 0.45), 0 3px 10px rgba(0, 0, 0, 0.55); }
+#stress header {
+  margin: -8px -12px 8px; padding: 5px 12px; border-radius: 2px 2px 0 0;
+  background: repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.12) 0 6px, transparent 6px 12px),
+    linear-gradient(180deg, var(--ws-amber), var(--ws-amber-lo));
+  border-bottom: 2px solid #11141a; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+#stress header b { color: var(--ws-ink); font-weight: 800; font-size: 12px; }
+#stress header span { color: var(--ws-ink); font-weight: 700; }
+#stress header .dot { box-shadow: 0 0 0 2px #11141a, 0 0 6px currentColor; }
+#stress.bad header { background: repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.16) 0 6px, transparent 6px 12px),
+  linear-gradient(180deg, #e0644c, #9c3324); }
+#stress.bad header b, #stress.bad header span { color: #fff1ec; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.4); }
+#stress .fold, #stress .unlock {
+  background: linear-gradient(180deg, #5a6371, #3a414c 55%, #2c323b); color: var(--ws-text);
+  border: 1px solid #0e1116; border-top-color: #8a93a1; border-radius: 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 0 #0b0d11; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+}
+#stress .fold:hover, #stress .unlock:hover { background: linear-gradient(180deg, #6a7482, #47505c 55%, #343b45); }
+/* folded: a small amber tag */
+#stress.min { padding: 0; border-radius: 4px; }
+#stress.min header { margin: 0; border-bottom: 0; border-radius: 2px; }
+/* schematic and detail on recessed screens */
+#stress svg, #stress .detail {
+  background: #070a08; border: 1px solid #000; border-bottom-color: #4a5260; border-radius: 3px;
+  box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.9), inset 0 0 2px rgba(125, 255, 154, 0.25);
+}
+#stress svg { background: repeating-linear-gradient(0deg, rgba(125, 255, 154, 0.04) 0 1px, transparent 1px 12px),
+  repeating-linear-gradient(90deg, rgba(125, 255, 154, 0.04) 0 1px, transparent 1px 12px), #070a08; }
+#stress .detail p { color: #b9d8c0; }
+#stress .detail .dh b { color: var(--ws-amber); text-transform: uppercase; letter-spacing: 0.05em; font-size: 12px; }
+#stress .detail .tag { color: var(--ws-amber); }
+#stress .detail .muted { color: #6f8f78; }
+/* part rows as small steel plates with green readouts */
+#stress .parts button { background: rgba(0, 0, 0, 0.22); border: 1px solid #12151a; border-top-color: rgba(255, 255, 255, 0.08); border-radius: 3px; }
+#stress .parts button:hover, #stress .parts button.hov { background: rgba(255, 255, 255, 0.07); }
+#stress .parts button[aria-pressed=true] { border-color: var(--ws-amber); background: rgba(242, 169, 59, 0.14); }
+#stress .parts b { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--ws-green); text-shadow: 0 0 6px rgba(125, 255, 154, 0.35); }
+#stress .parts button.bad b { color: #ff8a7a; text-shadow: 0 0 6px rgba(255, 120, 100, 0.4); }
+#stress .legend { color: #9aa3b1; }
+#stress .parts::-webkit-scrollbar, #stress .detail::-webkit-scrollbar { width: 8px; }
+#stress .parts::-webkit-scrollbar-thumb, #stress .detail::-webkit-scrollbar-thumb { background: linear-gradient(90deg, #5a6371, #3a414c); border-radius: 4px; }
 @media (max-width: 700px) { #stress { width: 280px; } #stress .body, #stress .detail { height: 150px; } #stress svg { height: 150px; } }
 
-/* "Yörüngede": spacecraft left in orbit (ui/orbiterPanel.js) */
-#orbiters { position: fixed; right: 12px; top: 72px; z-index: 5; width: 300px; padding: 6px 8px; border-radius: 8px;
-  background: rgba(14, 17, 24, 0.88); border: 1px solid rgba(255, 255, 255, 0.1); color: #dfe6f2; font-size: 12px;
-  font-variant-numeric: tabular-nums; }
-#orbiters[hidden] { display: none; }
-#orbiters h4 { margin: 0 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #9fb0c8; }
-#orbiters h4 small { text-transform: none; letter-spacing: 0; color: #7c869a; font-weight: 400; }
-#orbiters ol { list-style: none; margin: 0; padding: 0; }
+/* "Yörüngede" (ui/orbiterPanel.js) and the İHA cockpit (ui/uavPanel.js): the same riveted steel
+   panels, amber header strips, beveled buttons and green readouts as the rest of the HUD. */
+#orbiters, #uav {
+  position: fixed; z-index: 5; padding: 8px 12px; font-size: 12px; font-variant-numeric: tabular-nums;
+  background:
+    var(--ws-rivet) 5px 5px / 8px 8px no-repeat, var(--ws-rivet) calc(100% - 5px) 5px / 8px 8px no-repeat,
+    var(--ws-rivet) 5px calc(100% - 5px) / 8px 8px no-repeat, var(--ws-rivet) calc(100% - 5px) calc(100% - 5px) / 8px 8px no-repeat,
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, var(--ws-steel-hi), var(--ws-steel) 38%, var(--ws-steel-lo));
+  border: 2px solid #11141a; border-top-color: var(--ws-edge); border-radius: 4px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -2px 0 rgba(0, 0, 0, 0.35), 0 3px 10px rgba(0, 0, 0, 0.55);
+  color: var(--ws-text);
+}
+#orbiters[hidden], #uav[hidden] { display: none; }
+/* amber hazard header strips */
+#orbiters h4, #uav header {
+  margin: -8px -12px 8px; padding: 5px 12px; display: flex; align-items: center; gap: 8px;
+  background: repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.12) 0 6px, transparent 6px 12px),
+    linear-gradient(180deg, var(--ws-amber), var(--ws-amber-lo));
+  color: var(--ws-ink); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 800; font-size: 12px;
+  border-bottom: 2px solid #11141a; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25); border-radius: 2px 2px 0 0;
+}
+#orbiters h4 small, #uav header span { text-transform: none; letter-spacing: 0; font-weight: 600; color: rgba(23, 19, 9, 0.75); }
+#uav header span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+/* chunky beveled buttons; the chosen mode lit green like the HUD's active buttons */
+#orbiters button, #uav button {
+  font: inherit; font-weight: 600; cursor: pointer; padding: 3px 7px;
+  background: linear-gradient(180deg, #5a6371, #3a414c 55%, #2c323b); color: var(--ws-text);
+  border: 1px solid #0e1116; border-top-color: #8a93a1; border-radius: 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 0 #0b0d11; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+  transition: transform 0.04s;
+}
+#orbiters button:hover, #uav button:hover { background: linear-gradient(180deg, #6a7482, #47505c 55%, #343b45); }
+#orbiters button:active, #uav button:active { transform: translateY(1px); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5), 0 1px 0 #0b0d11; }
+#orbiters button:focus-visible, #uav button:focus-visible { outline: 2px solid var(--ws-amber); outline-offset: 1px; }
+#uav button[aria-pressed=true] {
+  background: linear-gradient(180deg, #3f6b4a, #24442d); border-top-color: #8fe0a8; color: #d8ffe2;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15), 0 0 8px rgba(125, 255, 154, 0.35), 0 2px 0 #0b0d11;
+}
+#uav header .end { margin-left: auto; padding: 1px 7px; font-size: 11px; text-transform: none; letter-spacing: 0;
+  background: linear-gradient(180deg, #d4573f, #9c3324); border-top-color: #ff9d88; }
+#uav [data-cmd=takeoff] { background: linear-gradient(180deg, #ffc45e, var(--ws-amber) 50%, var(--ws-amber-lo)); color: var(--ws-ink);
+  border-top-color: #ffe3a8; text-shadow: none; font-weight: 800; }
+
+/* orbiters: rows on a recessed green screen */
+#orbiters { right: 12px; top: 72px; width: 300px; }
+#orbiters ol { list-style: none; margin: 0; padding: 4px; background: #070a08; border: 1px solid #000; border-bottom-color: #4a5260;
+  border-radius: 3px; box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.9), inset 0 0 2px rgba(125, 255, 154, 0.25); }
 #orbiters li { display: grid; grid-template-columns: 10px 1fr auto auto auto auto; gap: 6px; align-items: center; padding: 3px 4px;
-  border-radius: 5px; cursor: pointer; }
-#orbiters li:hover { background: rgba(255, 255, 255, 0.07); }
-#orbiters li.on { background: rgba(122, 167, 255, 0.18); }
-#orbiters .dot { width: 8px; height: 8px; border-radius: 50%; }
-#orbiters .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#orbiters .v { color: #b9c2d6; }
-#orbiters .v.low { color: #ff9c9c; }
-#orbiters button { background: none; border: 0; color: #8a90a0; cursor: pointer; padding: 0 2px; font: inherit; }
-#orbiters button:hover { color: #fff; }
+  border-radius: 3px; cursor: pointer; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11.5px; }
+#orbiters li:hover { background: rgba(125, 255, 154, 0.08); }
+#orbiters li.on { background: rgba(242, 169, 59, 0.16); box-shadow: inset 2px 0 0 var(--ws-amber); }
+#orbiters .dot { width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 5px currentColor; }
+#orbiters .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ws-text); }
+#orbiters .v { color: var(--ws-green); text-shadow: 0 0 6px rgba(125, 255, 154, 0.35); }
+#orbiters .v.low { color: #ff9c8a; text-shadow: none; }
+#orbiters li button { background: none; border: 0; box-shadow: none; padding: 0 3px; color: #8a93a1; text-shadow: none; }
+#orbiters li button:hover { background: none; color: #ff9d88; }
 body.workshop-open #orbiters, body.start-open #orbiters { display: none; }
 
-/* İHA / drone cockpit (ui/uavPanel.js): bottom left, above the time bar */
-#uav { position: fixed; left: 12px; bottom: 60px; z-index: 6; width: 312px; padding: 7px 9px; border-radius: 10px;
-  background: rgba(14, 17, 24, 0.9); border: 1px solid rgba(255, 255, 255, 0.12); color: #dfe6f2; font-size: 12px;
-  font-variant-numeric: tabular-nums; }
-#uav[hidden] { display: none; }
-#uav.crashed { border-color: rgba(255, 70, 60, 0.65); }
-#uav header { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; }
-#uav header b { font-size: 11px; letter-spacing: 0.08em; color: #aab2c4; }
-#uav header span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9aa4b8; font-size: 11px; }
-#uav button { background: #1c2230; color: #dfe6f2; border: 1px solid #2f384b; border-radius: 5px; padding: 3px 7px; font: inherit; cursor: pointer; }
-#uav button:hover { background: #263047; }
-#uav button[aria-pressed=true] { background: #2b4a7a; border-color: #4d75b5; color: #fff; }
-#uav .end { padding: 1px 7px; font-size: 11px; }
-#uav .uav-tele { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px 6px; margin-bottom: 6px; }
+/* İHA cockpit: bottom left, above the time bar */
+#uav { left: 12px; bottom: 84px; width: 340px; max-height: calc(100% - 170px); overflow-y: auto; }
+#uav.crashed { border-color: #7a1f17; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 12px rgba(255, 70, 60, 0.45), 0 3px 10px rgba(0, 0, 0, 0.55); }
+#uav .uav-tele {
+  display: grid; grid-template-columns: 1.35fr 1fr 1fr 1fr; gap: 3px 6px; margin-bottom: 7px; padding: 6px 8px;
+  background: #070a08; border: 1px solid #000; border-bottom-color: #4a5260; border-radius: 3px;
+  box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.9), inset 0 0 2px rgba(125, 255, 154, 0.25);
+}
 #uav .uav-tele span { display: flex; flex-direction: column; min-width: 0; }
-#uav .uav-tele small { color: #7c869a; font-size: 10px; }
-#uav .uav-tele b { font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#uav .uav-tele .warn b { color: #f2c46d; }
-#uav .uav-tele .bad b { color: #ff7a6b; }
+#uav .uav-tele small { color: #6f8f78; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; }
+#uav .uav-tele b { font: 600 11.5px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--ws-green);
+  text-shadow: 0 0 6px rgba(125, 255, 154, 0.35); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#uav .uav-tele .warn b { color: #ffd27a; text-shadow: 0 0 6px rgba(255, 210, 122, 0.35); }
+#uav .uav-tele .bad b { color: #ff8a7a; text-shadow: 0 0 6px rgba(255, 120, 100, 0.4); }
 #uav .uav-modes, #uav .uav-cmds { display: flex; gap: 4px; margin-bottom: 5px; }
 #uav .uav-modes button, #uav .uav-cmds button { flex: 1; font-size: 11px; padding: 3px 4px; }
-#uav .uav-sticks { display: flex; justify-content: space-around; margin: 4px 0; }
-#uav .stick { position: relative; width: 78px; height: 78px; border-radius: 50%; background: radial-gradient(circle, #1b2130 55%, #141925);
-  border: 1px solid #333c50; touch-action: none; cursor: grab; display: grid; place-items: center; }
-#uav .stick i { width: 26px; height: 26px; border-radius: 50%; background: #4d75b5; box-shadow: 0 0 6px rgba(77, 117, 181, 0.6); transition: transform 0.08s; }
-#uav .stick small { position: absolute; bottom: -15px; font-size: 9.5px; color: #7c869a; white-space: nowrap; }
-#uav .uav-keys { margin: 16px 0 3px; font-size: 10px; color: #6c7588; }
-#uav .uav-status { margin: 0 0 4px; min-height: 14px; color: #b9c2d6; font-size: 11px; }
-#uav .uav-log { border: 1px solid #2a3142; border-radius: 4px; background: #0b0f17; }
+/* sticks: recessed steel wells, amber knobs */
+#uav .uav-sticks { display: flex; justify-content: space-around; margin: 6px 0 4px; }
+#uav .stick { position: relative; width: 78px; height: 78px; border-radius: 50%; display: grid; place-items: center; touch-action: none; cursor: grab;
+  background: repeating-radial-gradient(circle, rgba(255, 255, 255, 0.025) 0 2px, transparent 2px 6px), radial-gradient(circle, #171b21 55%, #0d1014);
+  border: 1px solid #0a0c0f; border-bottom-color: #5b6470; box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.8); }
+#uav .stick i { width: 26px; height: 26px; border-radius: 50%; transition: transform 0.08s;
+  background: radial-gradient(circle at 40% 35%, #ffe3a8, var(--ws-amber) 45%, var(--ws-amber-lo));
+  border: 1px solid #11141a; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.6), 0 0 6px rgba(242, 169, 59, 0.35); }
+#uav .stick small { position: absolute; bottom: -15px; font-size: 9.5px; color: #9aa3b1; white-space: nowrap; text-transform: uppercase; letter-spacing: 0.06em; }
+#uav .uav-keys { margin: 16px 0 3px; font-size: 10px; color: #9aa3b1; }
+#uav .uav-status { margin: 0 0 4px; min-height: 14px; font-size: 11px; color: var(--ws-amber); font-weight: 600; }
+/* log: the same recessed screen */
+#uav .uav-log { background: #070a08; border: 1px solid #000; border-bottom-color: #4a5260; border-radius: 3px;
+  box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.9), inset 0 0 2px rgba(125, 255, 154, 0.25); }
 #uav .uav-log .flog-bar { display: none; }
 #uav .uav-log .flog-lines { list-style: none; margin: 0; padding: 3px 6px; max-height: 96px; overflow-y: auto;
-  font: 10.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; overflow-x: hidden; }
-#uav .uav-log .flog-lines li { overflow: hidden; text-overflow: ellipsis; color: #b8c0d0; }
-#uav .uav-log .flog-lines li.lv-warn { color: #f2c46d; }
-#uav .uav-log .flog-lines li.lv-crit { color: #ff7a6b; font-weight: 600; }
-#uav .uav-log .flog-lines li.lv-more, #uav .uav-log .flog-lines li.lv-empty { color: #5d6474; }
+  font: 10.5px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; overflow-x: hidden; }
+#uav .uav-log .flog-lines li { overflow: hidden; text-overflow: ellipsis; color: var(--ws-green); text-shadow: 0 0 5px rgba(125, 255, 154, 0.25); }
+#uav .uav-log .flog-lines li.lv-warn { color: #ffd27a; text-shadow: none; }
+#uav .uav-log .flog-lines li.lv-crit { color: #ff8a7a; font-weight: 700; text-shadow: none; }
+#uav .uav-log .flog-lines li.lv-more, #uav .uav-log .flog-lines li.lv-empty { color: #4f6a56; }
+#uav .uav-log ::-webkit-scrollbar { width: 8px; }
+#uav .uav-log ::-webkit-scrollbar-thumb { background: linear-gradient(90deg, #5a6371, #3a414c); border-radius: 4px; }
 body.workshop-open #uav, body.start-open #uav { display: none; }
 
 /* Üretim → İHA / Drone (ui/uavBuilder.js) */
