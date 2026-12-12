@@ -395,6 +395,27 @@ toplanır. `getPlacements()` listenin kendisini verir. Görsel taraf bu rüzgâr
 
 ### Fizik motoruyla uçuş
 
+**Zaman düğmeleri (alt çubuk).** ❚❚/▶ (boşluk tuşu) ve `1×` `2×` `3×` `⏩`:
+
+- **Uçuş sürerken:** düğmeler fizik saatini yönetir (`flightLink.setClock`). Duraklatınca fizik,
+  aracın yönelimi, Dünya'nın dönüşü, zamanla değişen hava ve bütün görsel hareket (alevler,
+  rüzgâr çizgileri, efektler) durur; telemetri "❚❚ Duraklatıldı · … t = X s'de bekliyor" yazar.
+  1×/2×/3× hepsini gerçek zamanın tam o katında yürütür; bir hız seçmek duraklatmayı da kaldırır.
+  `⏩` eski hızlı oynatmadır (uçuş ~90 saniyede biter).
+- **Uçuş yokken:** ❚❚ sahne saatini durdurur; seçilen hız bir sonraki fırlatmada kullanılır.
+  Kaydırıcı sahnenin gün hızını ayarlamaya devam eder.
+
+Görsel hareket kendi saatiyle (`state.fxS`) ilerler: duraklatınca durur, uçuşta en çok 3× hızlanır
+(hızlı oynatmada alev titremesi doğal kalır).
+
+**Gece ve tutulmada görünürlük.** Ekran hiçbir zaman zifiri karanlık olmaz. Gezegenlerin gece
+yüzü, gece zemini ve bulutlar loş, ay ışığı gibi bir taban ışık alır (`nightFloor`). Araç Dünya'nın
+gölgesine girince (`sunlit`, silindirik gölge, yumuşak kenar) daha güçlü bir dolgu ışığı ve parlak
+mavi bir kenar çizgisi alır (`vehicleNight`, gölgelendiricide `uRim`). Gündüz kenar çizgisi hafif
+kalır. Uçuş izleri, işaretler ve başvuru çizgileri ışıktan bağımsızdır: koyu haleli parlak
+şeritler, gece de okunur. Bu yalnızca görseldir: fizikteki güneş paneli gücü ve güneşten ısınma
+gerçek tutulmayı görmeye devam eder.
+
 **Tek saat.** Uçuş sırasında sahnenin günü fiziğin zamanından gelir:
 `tDays = fırlatma anındaki gün + t_sim / 86400` (`flightDays`). Her kare, aracın konumunu ve
 Dünya'nın açısını aynı `t_sim`'den alır; sahnenin kendi gün hızı bekler. Böylece kare hızına ya da

@@ -183,3 +183,88 @@ def test_server_frames_share_one_clock_at_any_speed():
     assert np.allclose(last["enu"], enu_from_pad(sim.t, sim.y[R], r_pad0))
     assert slow["done"][0]["clock"]["anomalies"] == [] and fast["done"][0]["clock"]["anomalies"] == []
     assert fast["frame"][0]["clock"]["frame_dt"] == pytest.approx(200.0 / FRAME_RATE)
+
+
+# ------------------------------------------------------------------ pause and 1× / 2× / 3×
+
+def _drive_with_controls(controls, t_end=8.0):
+    """Drive with the fake wall; ``controls(clock, sim, wall)`` runs at every frame."""
+    scn = _scn(t_end)
+    sim = scn.simulation()
+    wall = FakeWall()
+    clock = SimClock(1.0, wall=wall, sleep=wall.sleep)
+    steps = []
+    step0 = sim.step
+
+    def step():
+        steps.append(sim.t)
+        return step0(scn.t_end)
+
+    drive(sim, scn.t_end, clock, step=step, q_slice=Q, on_frame=lambda s: controls(clock, s, wall))
+    return sim, clock, wall, steps
+
+
+def test_pause_halts_everything_and_resume_changes_nothing():
+    ref = _scn().run()
+    held = {}
+
+    def controls(clock, sim, wall):
+        if "at" not in held and sim.t >= 2.0:
+            held.update(at=sim.t, y=sim.y.copy(), wall=wall.now)
+            clock.set_paused(True)
+            # while paused the run only waits: resume after 30 s of wall time from the "UI"
+            sleep0 = wall.sleep
+
+            def sleep(s):
+                sleep0(s)
+                if wall.now - held["wall"] >= 30.0 and clock.paused:
+                    held["resumed_t"] = sim.t
+                    held["resumed_y"] = sim.y.copy()
+                    clock.set_paused(False)
+            wall.sleep = sleep
+            clock.sleep = sleep
+
+    sim, clock, wall, steps = _drive_with_controls(controls)
+    assert held["resumed_t"] == held["at"]                               # no step while paused
+    np.testing.assert_array_equal(held["resumed_y"], held["y"])          # attitude, position: held
+    np.testing.assert_array_equal(sim.y, ref.y[-1])                      # and the flight is unchanged
+    # 8 s of flight at 1× plus a 30 s pause; resuming does not race to catch the pause up
+    assert wall.now == pytest.approx(8.0 + 30.0, abs=0.3)
+    assert clock.status(sim.t)["paused"] is False
+
+
+def test_speed_buttons_run_at_their_exact_rate():
+    ref = _scn().run()
+    marks = []
+
+    def controls(clock, sim, wall):
+        for t_at, rate in ((2.0, 2.0), (5.0, 3.0)):
+            if sim.t >= t_at and rate not in [m[1] for m in marks]:
+                clock.set_speed(rate)
+                marks.append((sim.t, rate, wall.now))
+
+    sim, clock, wall, _ = _drive_with_controls(controls)
+    np.testing.assert_array_equal(sim.y, ref.y[-1])                      # physics untouched by the rate
+    (t2, _, w2), (t3, _, w3) = marks
+    assert w2 == pytest.approx(t2 / 1.0, abs=0.12)                        # 1× until the 2× press
+    assert w3 - w2 == pytest.approx((t3 - t2) / 2.0, abs=0.12)            # 2× until the 3× press
+    assert wall.now - w3 == pytest.approx((sim.t - t3) / 3.0, abs=0.12)   # then 3×
+    assert clock.status(sim.t)["speed"] == 3.0
+
+
+def test_clock_control_validates_and_queues_before_the_clock_exists():
+    from physics.clock import ClockControl
+
+    class R(ClockControl):
+        pass
+
+    r = R()
+    with pytest.raises(ValueError):
+        r.control_clock({})
+    with pytest.raises(ValueError):
+        r.control_clock({"paused": "yes"})
+    assert r.control_clock({"paused": True})["pending"]
+    assert r.control_clock({"speed": 2})["pending"]
+    c = r._start_clock(SimClock(1.0))
+    assert c.paused and c.speed == 2.0
+    assert r.control_clock({"paused": False, "speed": 3})["speed"] == 3.0 and not c.paused

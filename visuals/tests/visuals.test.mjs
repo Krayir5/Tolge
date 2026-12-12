@@ -7,7 +7,7 @@ import { bakeTexture } from '../src/textures/procedural.js';
 import { createScene, updateScene, orbitPosition, sortByParent } from '../src/scene/scene.js';
 import { SimBridge } from '../src/bridge/simBridge.js';
 import { bodies } from '../src/config/bodies.js';
-import { cameraViews } from '../src/config/scene.js';
+import { cameraViews, sceneConfig } from '../src/config/scene.js';
 
 const close = (a, b, eps = 1e-5) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < eps, `${a} vs ${b}`));
 
@@ -750,4 +750,20 @@ test('one clock: the scene turns the Earth exactly as the physics does, at any t
   const back = [q[0] * Math.cos(a) + q[2] * Math.sin(a), q[1], -q[0] * Math.sin(a) + q[2] * Math.cos(a)];
   assert.ok(Math.hypot(back[0] - p[0], back[1] - p[1], back[2] - p[2]) < 1e-9);
   assert.equal(turnWithEarth([p], 0)[0].join(), p.join());
+});
+
+import { sunlit } from '../src/render/renderer.js';
+
+test('night visibility: the eclipse test finds the Earth shadow, a floor keeps the night lit', () => {
+  const scene = { nodes: [{ cfg: { radius: 1, realRadiusKm: 6371 }, position: [0, 0, 0] },
+    { cfg: { kind: 'star', radius: 5 }, position: [1000, 0, 0] }] };
+  const sunPos = [1000, 0, 0];
+  assert.equal(sunlit([1.1, 0, 0], sunPos, scene), 1);          // day side
+  assert.equal(sunlit([-1.1, 0, 0], sunPos, scene), 0);         // straight behind: umbra
+  assert.equal(sunlit([-3, 1.5, 0], sunPos, scene), 1);         // behind but beside the shadow
+  const edge = sunlit([-2, 1.0, 0], sunPos, scene);
+  assert.ok(edge > 0 && edge < 1, `soft edge ${edge}`);
+  // the night floor and the vehicle's eclipse fill / outline are well above black
+  assert.ok(sceneConfig.nightFloor.every((v) => v >= 0.08));
+  assert.ok(sceneConfig.vehicleNight.fill.every((v) => v >= 0.15) && sceneConfig.vehicleNight.rimNight > sceneConfig.vehicleNight.rimDay);
 });

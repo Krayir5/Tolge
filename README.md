@@ -947,7 +947,16 @@ göndereceğini belirler.
   olmayan yönelim kuaterniyonu bildirilir (her türden ilk üçü olay olarak, hepsi sayılır). Sonlu
   olmayan (NaN/Inf) bir durum koşuyu `RunGuard` ile temiz biçimde durdurur.
 
-Her kare `clock` alanını taşır: `t_sim`, hız, kare aralığı, Dünya açısı (`earth_deg`) ve sınırlama
+**Duraklat ve 1× / 2× / 3× (Sims tarzı).** `POST /api/runs/<id>/clock {paused?, speed?}` koşunun
+saatini canlı değiştirir; roket ve istasyon koşularında aynıdır. Duraklatıldığında `drive` hiç
+adım atmaz: konum, yönelim, Dünya açısı ve hava aynı `t_sim`'de bekler. Devam edince ya da hız
+değişince tempo o anki `t_sim`'den yeniden kurulur; kaçırılan zaman telafi edilmez, sıçrama olmaz.
+Hız düğmeleri tam çarpandır (1× gerçek zaman). Fizik adımı her hızda aynıdır; duraklatıp devam
+etmek ya da hız değiştirmek, aynı uçuşu bit bit aynı sonuca götürür (`tests/test_clock.py`).
+Saat oluşmadan (nominal uçuş hesaplanırken) gelen istek bekletilir ve başlangıçta uygulanır.
+Duraklatma süresi 30 s duvar saati korumasına sayılmaz.
+
+Her kare `clock` alanını taşır: `t_sim`, hız, duraklatma durumu, kare aralığı, Dünya açısı (`earth_deg`) ve sınırlama
 nedeni. `done` iletisi ulaşılan hızı ve anomalileri özetler. Roket ve istasyon koşuları aynı
 `drive` döngüsünü kullanır.
 

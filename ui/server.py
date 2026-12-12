@@ -18,6 +18,7 @@
     POST /api/runs/<id>/trigger     launch: {type: bird|debris|detach, part}
                                     station: {type: mmod|debris|detach|dock|undock|reboost, ...}
     POST /api/runs/<id>/stop
+    POST /api/runs/<id>/clock       {paused?: bool, speed?: simulated s per wall s} -> clock status
 """
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ import numpy as np
 
 from diagnostics import diagnose
 from physics.backend import select_backend
-from physics.clock import SimClock, drive
+from physics.clock import ClockControl, SimClock, drive
 from physics.guard import RunGuard, SimulationAborted
 from urllib.parse import parse_qs
 
@@ -143,7 +144,7 @@ def event_summary(e: dict) -> dict:
     return out
 
 
-class Run:
+class Run(ClockControl):
     def __init__(self, scn: Scenario, speed: float, parametric: bool, low_power: bool):
         self.id = uuid.uuid4().hex[:10]
         self.scn, self.speed, self.parametric = scn, speed, parametric
@@ -196,7 +197,7 @@ class Run:
         sim = self.sim = scn.simulation(guard=guard)
         # one clock (physics/clock.py): t_sim drives the vehicle, its attitude, the Earth's angle and
         # the weather; the speed only paces the loop (fixed physics steps at any time acceleration)
-        clock = self.clock = SimClock(self.speed, frame_dt=self.frame_dt, low_power=self.low_power)
+        clock = self._start_clock(SimClock(self.speed, frame_dt=self.frame_dt, low_power=self.low_power))
         st = {"roll": 0.0, "p_prev": 0.0, "t_prev": 0.0, "n_log": 0}
 
         def on_step(applied):
@@ -486,6 +487,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": True})
                 if parts[4] == "trigger" and run.sim is not None:
                     return self._json(run.trigger(body))
+                if parts[4] == "clock":           # pause / resume / 1×, 2×, 3× (physics/clock.py)
+                    return self._json(run.control_clock(body))
             return self._json({"error": "not found"}, 404)
         except DesignError as exc:
             return self._json({"error": str(exc), "problems": exc.problems}, 400)

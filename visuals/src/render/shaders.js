@@ -94,6 +94,7 @@ uniform vec3 uLightPos;
 uniform vec3 uLightColor;
 uniform vec3 uAmbient;
 uniform vec3 uCamPos;
+uniform vec4 uRim;        // outline: rgb, strength (0 = off); vehicles, strongest in eclipse
 varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying vec3 vTangent;
@@ -137,6 +138,7 @@ void main() {
   }
   vec3 albedo = tex.rgb * uTint * detail;
   vec3 col = albedo * (uAmbient + uLightColor * diff) + uLightColor * spec + albedo * uEmissive;
+  if (uRim.a > 0.0) col += uRim.rgb * (uRim.a * pow(1.0 - max(dot(n, V), 0.0), 2.5));
   float alpha = uAlphaMode > 0.0 ? tex.a * clamp(diff * 1.5 + 0.1, 0.0, 1.0) * uAlphaMode : 1.0;
   gl_FragColor = vec4(col, alpha);
   writeDepth();

@@ -2,7 +2,8 @@
 //   GET /api/config[?design=], GET /api/designs?kind=rocket, GET /api/weather?kind=weather,
 //   POST /api/runs {design, params, events, t_end, speed, weather, low_power},
 //   GET /api/runs/<id>/stream (SSE: nominal | frame | event | done | report | error | end),
-//   POST /api/runs/<id>/trigger {type: bird|debris|detach, part}, POST /api/runs/<id>/stop.
+//   POST /api/runs/<id>/trigger {type: bird|debris|detach, part}, POST /api/runs/<id>/stop,
+//   POST /api/runs/<id>/clock {paused?, speed?} (pause / resume / 1×–3×: physics/clock.py).
 // Frames carry `enu` (m from the pad, East/North/altitude), `enu3` (straight-line Earth-fixed
 // offset, for drawing) and `axes_enu` ([nose, starboard] unit vectors in the same frame). Served without the API (serve.mjs, static hosting) config() is null.
 //
@@ -69,6 +70,11 @@ export function createFlightLink(handlers) {
     },
     stop() {
       return runId ? post(`/api/runs/${runId}/stop`) : null;
+    },
+    // The run's one clock: { paused: true } holds physics, attitude, Earth and weather at t_sim;
+    // { speed: 2 } runs them all at 2× real time from now on.
+    setClock(body) {
+      return runId && es ? post(`/api/runs/${runId}/clock`, body) : null;
     },
     // params: the event's own fields (physics/scenario.py), e.g. { mass, speed, angle_deg }.
     trigger(type, part, params = {}) {

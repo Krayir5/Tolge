@@ -49,6 +49,8 @@ const scene = createScene(bodies);
 const bridge = new SimBridge(bodies);
 const state = {
   paused: false,
+  simRate: 'auto',  // flight speed: 1, 2, 3 (× real time) or 'auto' (fast, ~90 s on screen); hud rate buttons
+  fxS: 0,           // visual animation clock [s]: stops with a pause, so nothing moves while paused
   timeScale: sceneConfig.timeScaleDaysPerSecond,
   showLabels: sceneConfig.showLabels,
   showOrbits: sceneConfig.showOrbits,
@@ -934,7 +936,38 @@ const hud = createHud(hudRoot, {
   onMission: () => start.open(),
   onDesign: () => panel.toggle(),
   place: { onToggle: setPlaceOpen },
+  // Sims-style time control. During a flight: the physics clock (pause holds physics, attitude,
+  // Earth spin, weather and every visual motion at t_sim; 1×/2×/3× run them all at that rate).
+  // Without a flight: pause holds the scene clock; the chosen rate is used for the next flight.
+  onPause: () => {
+    if (flightLive()) setFlightClock({ paused: !flight.paused });
+    else state.paused = !state.paused;
+  },
+  onRate: (r) => {
+    state.simRate = r;
+    if (flightLive()) setFlightClock({ speed: r === 'auto' ? flight.autoSpeed : r, paused: false });
+    else state.paused = false;
+  },
+  isPaused: () => (flightLive() ? flight.paused : state.paused),
 });
+
+// A flight whose physics is still running (the server's clock can be paused or re-paced).
+function flightLive() {
+  return Boolean(flight.placementId && flightLink.running && !flight.finished);
+}
+async function setFlightClock(body) {
+  if ('paused' in body) flight.paused = body.paused;
+  if ('speed' in body) flight.speed = body.speed;
+  hud.refreshTime();
+  refreshTelemetry();
+  try {
+    const st = await flightLink.setClock(body);
+    if (st && st.speed != null) flight.speed = st.speed;     // what the server actually runs (clamps)
+  } catch (err) {
+    flight.status = `Hata: saat ayarlanamadı (${err.message})`;
+  }
+  refreshTelemetry();
+}
 
 const placePanel = createPlacePanel(hud.placeRoot, {
   addOptions: [
@@ -1029,6 +1062,9 @@ const flightLink = createFlightLink({
     refreshTelemetry();
   },
   done(d) {
+    flight.finished = true;
+    flight.paused = false;
+    hud.refreshTime();
     flight.status = `${flight.landed || (d.stopped ? 'Durduruldu' : 'Uçuş bitti')}, teşhis hesaplanıyor…`;
     refreshTelemetry();
   },
@@ -1107,6 +1143,12 @@ const REGIME_TR = { continuum: 'sürekli', slip: 'kaygan', transitional: 'geçi�
 function telemetryHtml() {
   const f = flight.last;
   const lines = flight.status ? [esc(flight.status)] : [];
+  if (f && flightLive()) {
+    const rate = flight.speed > 0 ? `${trn(flight.speed, flight.speed < 10 ? 1 : 0)}×` : 'en hızlı';
+    lines.push(flight.paused
+      ? `<strong>❚❚ Duraklatıldı</strong> · fizik, yönelim, Dünya ve hava t = ${trn(f.t, 1)} s'de bekliyor`
+      : `zaman ${rate}${f.clock && f.clock.clamped === 'cpu' ? ' (işlemci sınırında)' : ''}`);
+  }
   if (f) {
     const down = f.enu ? Math.hypot(f.enu[0], f.enu[1]) / 1000 : 0;
     lines.push(`t ${trn(f.t, 1)} s · irtifa ${trn(f.alt / 1000, 2)} km · menzil ${trn(down, 1)} km · hız ${trn(f.speed, 0)} m/s` +
@@ -1247,7 +1289,8 @@ function resetFlight() {
   if (flightLink.running) flightLink.stop();
   for (const n of scene.nodes) delete n.cfg.fx;
   Object.assign(flight, { placementId: null, pose: null, last: null, events: [], status: '', report: '', landed: '',
-    hidden: new Set(), hiddenNames: new Set(), report2: null, orbit: null, visual: null, paths: null, nominal: null, clock: null });
+    hidden: new Set(), hiddenNames: new Set(), report2: null, orbit: null, visual: null, paths: null, nominal: null, clock: null,
+    paused: false, finished: false, speed: 0, autoSpeed: 0 });
   updateActiveVehicle();
 }
 
@@ -1525,10 +1568,15 @@ async function onFlight(id, cmd, value) {
     const maxT = (cfg && cfg.max_t_end) || 900;
     // physics/ground.py ends the flight at touchdown, so a long horizon costs nothing on short hops
     const tEnd = Math.min(ms ? ms.t_end : Math.max((cfg && cfg.t_end) || 120, 300), maxT);
+    flight.autoSpeed = Math.max(2, Math.min(tEnd, 600) / ON_SCREEN_S);    // ⏩: the whole flight in ~90 s
+    flight.speed = state.simRate === 'auto' ? flight.autoSpeed : state.simRate;  // 1×, 2×, 3×: real time × rate
+    flight.paused = false;
+    flight.finished = false;
+    hud.refreshTime();
     const heading = p.headingDeg || 0;
     await flightLink.start({
       design: name, params: { launch_lat_deg: lat, launch_azimuth_deg: heading || 90, ...(ms ? ms.params : {}) },
-      t_end: tEnd, speed: Math.max(2, Math.min(tEnd, 600) / ON_SCREEN_S), weather, low_power: qualityName === 'low',
+      t_end: tEnd, speed: flight.speed, weather, low_power: qualityName === 'low',
       elevation_m: elevationFor(p),
     });
   } catch (err) {
@@ -1604,6 +1652,9 @@ function frame(now) {
   last = now;
   // During a flight the physics clock drives the scene day (flightLink.frame): no second clock here.
   if (!state.paused && !flight.clock) state.tDays += dt * state.timeScale;
+  // Visual motion (plumes, wind streaks, effects) runs on its own clock that a pause stops, at the
+  // flight's rate up to 3× (a fast-forwarded flight keeps natural-looking flicker).
+  state.fxS += dt * (flightLive() ? (flight.paused ? 0 : Math.min(Math.max(flight.speed, 1), 3)) : state.paused ? 0 : 1);
   updateScene(scene, state.tDays, bridge.resolve(scene));
   const cam = activeCamera();
   if (cam === fly) {

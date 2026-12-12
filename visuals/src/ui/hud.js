@@ -4,7 +4,10 @@
 // place: { onToggle(open) } — "Yerleştir": the placement panel (ui/placePanel.js fills
 // hud.placeRoot) for vehicles and components on the ground. onDesign(): open/close the design
 // panel (its state shows as body.design-open). hud.flightRoot: for ui/flightPanel.js.
-export function createHud(root, { views, state, onView, onToggleMode, onMission, onDesign, place }) {
+// Sims-style time control: ❚❚/▶ and 1× 2× 3× ⏩. onPause() / onRate(rate) (rate 1, 2, 3 or 'auto')
+// and isPaused() come from main.js: during a flight they drive the physics clock (pause holds
+// everything at t_sim), otherwise the scene clock. The log slider sets the scene's day speed.
+export function createHud(root, { views, state, onView, onToggleMode, onMission, onDesign, place, onPause, onRate, isPaused }) {
   root.innerHTML = `
     <div class="stack">
     <div class="bar top" role="toolbar" aria-label="Sahne">
@@ -18,6 +21,12 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
     </div>
     <div class="bar time" role="toolbar" aria-label="Zaman">
       <button type="button" data-act="pause" class="icon" aria-pressed="false"></button>
+      <span class="rates" role="group" aria-label="Benzetim hızı">
+        <button type="button" data-rate="1" title="Gerçek zaman (1×)">1×</button>
+        <button type="button" data-rate="2" title="İki kat (2×)">2×</button>
+        <button type="button" data-rate="3" title="Üç kat (3×)">3×</button>
+        <button type="button" data-rate="auto" title="Hızlı: uçuşu ~90 saniyede oynatır">⏩</button>
+      </span>
       <input type="range" min="-3" max="3" step="0.1" value="0" data-act="speed" aria-label="Zaman hızı (log)">
       <output data-out="speed"></output>
       <details class="layers"><summary>Katmanlar</summary>
@@ -60,18 +69,41 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
     state.timeScale = baseSpeed * 10 ** Number(speed.value);
     speedOut.textContent = `${state.timeScale.toPrecision(2)} gün/s`;
   };
+  const paused = () => (isPaused ? isPaused() : state.paused);
   const syncPause = () => {
-    pause.textContent = state.paused ? '▶' : '❚❚';
-    pause.setAttribute('aria-label', state.paused ? 'Devam (boşluk)' : 'Duraklat (boşluk)');
+    const p = paused();
+    pause.textContent = p ? '▶' : '❚❚';
+    pause.setAttribute('aria-label', p ? 'Devam (boşluk)' : 'Duraklat (boşluk)');
     pause.title = pause.getAttribute('aria-label');
-    pause.setAttribute('aria-pressed', String(state.paused));
+    pause.setAttribute('aria-pressed', String(p));
+    pause.classList.toggle('active', p);
   };
+  const togglePause = () => {
+    if (onPause) onPause();
+    else state.paused = !state.paused;
+    syncPause();
+  };
+  const rateBtns = [...root.querySelectorAll('[data-rate]')];
+  const syncRate = () => {
+    for (const b of rateBtns) {
+      const on = String(state.simRate) === b.dataset.rate;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
+  };
+  for (const b of rateBtns) {
+    b.addEventListener('click', () => {
+      const r = b.dataset.rate === 'auto' ? 'auto' : Number(b.dataset.rate);
+      if (onRate) onRate(r);
+      else state.simRate = r;
+      syncRate();
+      syncPause();
+    });
+  }
   syncSpeed();
   syncPause();
-  pause.addEventListener('click', () => {
-    state.paused = !state.paused;
-    syncPause();
-  });
+  syncRate();
+  pause.addEventListener('click', togglePause);
   speed.addEventListener('input', syncSpeed);
   labelsBox.addEventListener('change', () => (state.showLabels = labelsBox.checked));
   orbitsBox.addEventListener('change', () => (state.showOrbits = orbitsBox.checked));
@@ -83,8 +115,7 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
     if (n >= 1 && n <= views.length) onView(views[n - 1].id);
     else if (e.key === ' ') {
       e.preventDefault();
-      state.paused = !state.paused;
-      syncPause();
+      togglePause();
     } else if (e.key === 'l' || e.key === 'L') labelsBox.click();
     else if (e.key === 'o' || e.key === 'O') orbitsBox.click();
     else if (e.code === 'KeyK') atmoBox.click();
@@ -109,6 +140,10 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
     setPaused(paused) {
       state.paused = paused;
       syncPause();
+    },
+    refreshTime() {          // the flight's clock changed (pause, speed, launch, end)
+      syncPause();
+      syncRate();
     },
     setInfo(html) {
       info.innerHTML = html;

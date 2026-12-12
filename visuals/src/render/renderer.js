@@ -54,6 +54,22 @@ async function loadImage(url) {
 // Physics part names are slugs of the designer's component names (config/visual_design.py _slug).
 const slug = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_').replace(/^_+|_+$/g, '') || 'part';
 
+// How much of the Sun a point sees past the planets and moons (1 lit, 0 in the umbra; a soft
+// edge over ±2 % of the body radius). Cylindrical shadow: enough to light the scene.
+export function sunlit(p, sunPos, scene) {
+  let lit = 1;
+  for (const n of scene.nodes) {
+    const c = n.cfg;
+    if (c.kind || !c.radius || !c.realRadiusKm) continue;           // planets and moons only
+    const s = normalize(sub(sunPos, n.position)), d = sub(p, n.position);
+    const along = dot(d, s);
+    if (along >= 0) continue;                                         // on the day side of it
+    const perp = length(sub(d, scale(s, along)));
+    lit = Math.min(lit, smoothstep(c.radius * 0.98, c.radius * 1.02, perp));
+  }
+  return lit;
+}
+
 export class Renderer {
   constructor(gl, sceneConfig, quality) {
     this.gl = gl;
@@ -226,7 +242,8 @@ export class Renderer {
       const s = cfg.atmosphere && cfg.atmosphere.scattering;
       const exposure = 1 + ((s && s.groundExposure ? 1.8 : 1) - 1) * (1 - smoothstep(10000, 60000, altM));
       t.set('uLightColor', scale(lightColor, exposure));
-      t.set('uAmbient', add(this.config.ambient, scale([0.1, 0.12, 0.14], day))); // skylight
+      // skylight by day; a moonlit floor at night (never a black screen on the ground)
+      t.set('uAmbient', add(this.config.nightFloor || this.config.ambient, scale([0.1, 0.12, 0.14], day)));
       t.set('uFogColor', scale([0.6, 0.68, 0.78], 0.06 + 0.74 * day));
       t.set('uFogDist', 120000 * upm * Math.exp(Math.max(altM, 0) / 8000)); // thinner air, clearer view
       t.set('uFogAmount', 1 - smoothstep(30000, 120000, altM));
@@ -676,6 +693,7 @@ export class Renderer {
       b.set('uSpecPower', mat.specPower || 24);
       b.set('uSeaLevel', mat.seaLevel === undefined ? -1 : mat.seaLevel);
       b.set('uEmissive', mat.emissive || 0);
+      b.set('uRim', mat.rim || [0, 0, 0, 0]);
       b.set('uAlphaMode', alphaMode);
       // material.detail: { scale: tiles per v-span, strength, bump, fade (in body radii) }
       const d = mat.detail;
@@ -701,11 +719,15 @@ export class Renderer {
         continue;
       }
       b.set('uLightColor', lightColor);
-      b.set('uAmbient', this.config.ambient);
+      b.set('uAmbient', this.config.nightFloor || this.config.ambient);   // night sides: dim, never black
       if (cfg.kind === 'vehicle' || cfg.kind === 'pad') {
         const parts = this.vehicleMeshes.get(cfg.meshKey || 'current');
         if (!parts) continue;
-        b.set('uAmbient', [0.06, 0.07, 0.09]); // earthshine fill: keeps the design readable on the night side
+        // Night / eclipse: a stronger fill and a rim outline as the Sun is hidden (visual only).
+        const vn = this.config.vehicleNight || { fill: [0.06, 0.07, 0.09], rim: [0, 0, 0], rimDay: 0, rimNight: 0 };
+        const dark = 1 - (sun ? sunlit(node.position, sun.position, scene) : 1);
+        b.set('uAmbient', vn.fill.map((v, i) => [0.06, 0.07, 0.09][i] + (v - [0.06, 0.07, 0.09][i]) * dark));
+        const rim = [...vn.rim, vn.rimDay + (vn.rimNight - vn.rimDay) * dark];
         // In flight (cfg.fx, see main.js): the pose is the physics CM, which moves in the body as tanks
         // drain and stages drop; shift the mesh so the geometry stays put. Jettisoned stages are hidden.
         const fx = cfg.fx;
@@ -715,7 +737,7 @@ export class Renderer {
           if (fx && fx.hideStages && fx.hideStages.has(part.stage)) continue;
           if (fx && fx.hideNames && fx.hideNames.size && fx.hideNames.has(slug(part.name))) continue;
           if (part.doubleSided) gl.disable(gl.CULL_FACE);
-          drawBody(model, part.gpu, this.white, [0, 0], { tint: part.color, spec: part.spec, specPower: 40, wrap: 0.05 }, 0);
+          drawBody(model, part.gpu, this.white, [0, 0], { tint: part.color, spec: part.spec, specPower: 40, wrap: 0.05, rim }, 0);
           if (part.doubleSided) gl.enable(gl.CULL_FACE);
         }
         continue;
@@ -768,9 +790,11 @@ export class Renderer {
     this.prog.line.set('uLogDepth', LOG_DEPTH);
     this.prog.line.set('uViewProj', vp);
     this.prog.line.set('uModel', mat4Compose([0, 0, 0], [0, 0, 0, 1], 1));
-    this._drawPlaced(scene, eye, rel, performance.now() / 1000);
-    this._drawFlightFx(scene, rel, performance.now() / 1000, options);
-    this._drawFx(scene, rel, performance.now() / 1000);          // scene/flightFx.js (form2): idle until fed
+    // Animation time: the app's visual clock (stops while paused), else the wall clock.
+    const animS = options && Number.isFinite(options.fxS) ? options.fxS : performance.now() / 1000;
+    this._drawPlaced(scene, eye, rel, animS);
+    this._drawFlightFx(scene, rel, animS, options);
+    this._drawFx(scene, rel, animS);          // scene/flightFx.js (form2): idle until fed
     if (options.showAtmoLayers) this._drawAtmoLayers(scene, rel, camera);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
@@ -778,7 +802,7 @@ export class Renderer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     b.use();
     b.set('uLightColor', lightColor);
-    b.set('uAmbient', this.config.ambient);
+    b.set('uAmbient', scale(this.config.nightFloor || this.config.ambient, 0.6));   // night clouds: faint, not black
     for (const node of scene.nodes) {
       const item = this.items.get(node.cfg.id);
       if (!item || !item.clouds) continue;

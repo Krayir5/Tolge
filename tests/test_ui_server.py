@@ -234,3 +234,28 @@ def test_weather_editor_api_upload_and_inline_run(base_url):
                                                  "space_weather": {"extends": "quiet", "ap": 200}})["id"]
     rep = next(d for ev, d in _events(base_url, rid) if ev == "report")
     assert rep["space_weather"]["changed"]["density_scale"][1] > 2.0           # Ap 200 → denser thermosphere
+
+
+def test_flight_pause_resume_and_rate_over_http(base_url):
+    import time
+    rid = _post(base_url + "/api/runs", {"t_end": 60.0, "speed": 1.0, "parametric": False, "low_power": True})["id"]
+    url = f"{base_url}/api/runs/{rid}/clock"
+    st = _post(url, {"paused": True})
+    for _ in range(100):                                   # until the run's clock exists and holds
+        if not st.get("pending") and st["paused"]:
+            break
+        time.sleep(0.05)
+        st = _post(url, {"paused": True})
+    t_held = st["t_sim"]
+    time.sleep(0.4)
+    st2 = _post(url, {"paused": True})
+    assert st2["paused"] and st2["t_sim"] == t_held        # nothing advances while paused
+    st3 = _post(url, {"paused": False, "speed": 3})
+    assert st3["speed"] == 3.0 and not st3["paused"]
+    time.sleep(0.5)
+    st4 = _post(url, {"speed": 3})
+    assert st4["t_sim"] > t_held + 0.5                     # running again, ~3 simulated s per wall s
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _post(url, {"paused": "maybe"})
+    assert e.value.code == 400
+    _post(f"{base_url}/api/runs/{rid}/stop", {})

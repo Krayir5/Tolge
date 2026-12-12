@@ -22,12 +22,18 @@ a frame.
 - ``check`` watches every step for anomalies (time not advancing, a step longer than the fixed
   step, a non-unit attitude quaternion); a non-finite state is stopped by ``RunGuard``.
 
+Pause and speed change during a run (the UI's pause / 1× / 2× / 3× buttons): ``set_paused`` and
+``set_speed`` may be called from another thread. While paused ``drive`` takes no step at all, so
+the vehicle, its attitude, the Earth's angle and the weather all hold at the same t_sim; on resume
+(or a new speed) the pace is re-based at the current t_sim, so nothing jumps to catch up.
+
 ``SimClock.status(t)`` is what each frame carries (``frame["clock"]``): the browser drives its
 scene clock (Earth spin, Sun) from the same ``t_sim``.
 """
 from __future__ import annotations
 
 import math
+import threading
 import time
 
 import numpy as np
@@ -41,6 +47,7 @@ MAX_BACKLOG_S = 0.5           # wall seconds behind the pace before it is re-bas
 MAX_BUSY_S = 0.05             # wall seconds of computing before a short pause (yield)
 MAX_FRAME_GAP_S = 0.25        # a frame at least this often in wall time (0.5 s low power), whatever the speed
 YIELD_S = 0.002
+PAUSE_POLL_S = 0.05           # how often a paused run looks for resume / stop
 
 
 def earth_angle_deg(t: float) -> float:
@@ -52,27 +59,15 @@ class SimClock:
     def __init__(self, speed, *, frame_dt: float = 0.1, low_power: bool = False, max_speed: float = MAX_SPEED,
                  max_backlog_s: float = MAX_BACKLOG_S, max_busy_s: float = MAX_BUSY_S,
                  wall=time.perf_counter, sleep=None):
-        self.requested = speed
-        self.clamp_reason = None
         self.events: list[dict] = []          # clock reports for the run's event stream (taken by drain())
         self.anomalies: list[dict] = []
-        try:
-            s = float(speed)
-        except (TypeError, ValueError):
-            s = float("nan")
-        if not math.isfinite(s) or s < 0:
-            self._report("speed", f"speed {speed!r} is not a number ≥ 0: running unpaced (as fast as possible)")
-            self.clamp_reason = "speed"
-            s = 0.0
-        elif s > max_speed:
-            self._report("max_speed", f"speed {s:g}× above the {max_speed:g}× cap: clamped to {max_speed:g}×",
-                         requested_speed=s, speed=max_speed)
-            self.clamp_reason = "max_speed"
-            s = max_speed
-        self.speed = s                         # 0: unpaced
-        rate = self.rate = LOW_POWER_FRAME_RATE if low_power else FRAME_RATE
+        self.max_speed = max_speed
+        self.rate = LOW_POWER_FRAME_RATE if low_power else FRAME_RATE
         self.base_frame_dt = frame_dt
-        self.frame_dt = max(frame_dt, s / rate) if s > 0 else frame_dt
+        self.paused = False
+        self._lock = threading.Lock()
+        self._t_now = 0.0
+        self._apply_speed(speed)
         self.max_frame_gap_s = MAX_FRAME_GAP_S * (2.0 if low_power else 1.0)
         self._last_frame_wall = None
         self.max_backlog_s, self.max_busy_s = max_backlog_s, max_busy_s
@@ -84,6 +79,49 @@ class SimClock:
         self._t0 = 0.0
         self._next_frame = 0.0
         self._last_t = None
+
+    def _apply_speed(self, speed):
+        self.requested = speed
+        self.clamp_reason = None
+        try:
+            s = float(speed)
+        except (TypeError, ValueError):
+            s = float("nan")
+        if not math.isfinite(s) or s < 0:
+            self._report("speed", f"speed {speed!r} is not a number ≥ 0: running unpaced (as fast as possible)")
+            self.clamp_reason = "speed"
+            s = 0.0
+        elif s > self.max_speed:
+            self._report("max_speed", f"speed {s:g}× above the {self.max_speed:g}× cap: clamped to {self.max_speed:g}×",
+                         requested_speed=s, speed=self.max_speed)
+            self.clamp_reason = "max_speed"
+            s = self.max_speed
+        self.speed = s                         # 0: unpaced
+        self.frame_dt = max(self.base_frame_dt, s / self.rate) if s > 0 else self.base_frame_dt
+
+    def _rebase(self):
+        """Pace from now on counted from the current t_sim (no catch-up, no jump)."""
+        self._wall0 = self._busy0 = self._last_frame_wall = self.wall()
+        self._t0 = self._t_now
+
+    # --- live control (another thread: the HTTP handler) -------------------------------------
+    def set_speed(self, speed) -> dict:
+        """A new time acceleration from the current t_sim on (the physics step is unchanged)."""
+        with self._lock:
+            self._apply_speed(speed)
+            self.cpu_clamped = False
+            if self._wall0 is not None:
+                self._rebase()
+                self._next_frame = self._t_now
+        return self.status(self._t_now)
+
+    def set_paused(self, paused: bool) -> dict:
+        """Pause: no physics step, so everything driven by t_sim holds. Resume re-bases the pace."""
+        with self._lock:
+            if self.paused and not paused and self._wall0 is not None:
+                self._rebase()
+            self.paused = bool(paused)
+        return self.status(self._t_now)
 
     # --- reporting -------------------------------------------------------------------------
     def _report(self, reason, text, **kw):
@@ -98,7 +136,7 @@ class SimClock:
     # --- pacing ----------------------------------------------------------------------------
     def start(self, t: float = 0.0):
         self._wall0 = self._busy0 = self._last_frame_wall = self.wall()
-        self._t0 = self._next_frame = t
+        self._t0 = self._next_frame = self._t_now = t
         self._last_t = t
         return self
 
@@ -118,6 +156,10 @@ class SimClock:
         Re-bases the pace when the CPU has fallen more than max_backlog_s behind."""
         if self.speed <= 0:
             return 0.0
+        with self._lock:
+            return self._wait_s(t)
+
+    def _wait_s(self, t):
         now = self.wall()
         ahead = (t - self._t0) / self.speed - (now - self._wall0)
         if ahead < -self.max_backlog_s:
@@ -161,7 +203,7 @@ class SimClock:
             elif h > h_max + 1e-8:
                 found.append({"what": "step", "t": t,
                               "text": f"a {h:.4g} s step is longer than the fixed {h_max:.4g} s step"})
-        self._last_t = t
+        self._last_t = self._t_now = t
         if q is not None:
             n = float(np.linalg.norm(q))
             if not abs(n - 1.0) < 1e-6:
@@ -177,9 +219,45 @@ class SimClock:
 
     def status(self, t: float) -> dict:
         """The clock as each frame carries it: the browser slaves its scene clock to t_sim."""
-        return {"t_sim": t, "speed": self.speed, "frame_dt": self.frame_dt, "earth_deg": earth_angle_deg(t),
+        return {"t_sim": t, "speed": self.speed, "paused": self.paused, "frame_dt": self.frame_dt,
+                "earth_deg": earth_angle_deg(t),
                 "clamped": "cpu" if self.cpu_clamped else self.clamp_reason,
                 "anomalies": len(self.anomalies)}
+
+
+class ClockControl:
+    """Mixin for a live run with a ``clock`` (SimClock, created when the run starts): pause /
+    resume / speed requests that arrive before the clock exists are kept and applied at start."""
+    clock = None
+    _pending_clock = None
+
+    def control_clock(self, body: dict) -> dict:
+        if not isinstance(body, dict) or not ({"paused", "speed"} & set(body)):
+            raise ValueError("clock: give 'paused' (true/false) and/or 'speed' (simulated s per wall s)")
+        if "paused" in body and not isinstance(body["paused"], bool):
+            raise ValueError("clock: 'paused' must be true or false")
+        c = self.clock
+        if c is None:                              # still computing the nominal flight
+            self._pending_clock = {**(self._pending_clock or {}), **body}
+            return {"pending": True, **self._pending_clock}
+        st = c.status(c._t_now)
+        if "speed" in body:
+            st = c.set_speed(body["speed"])
+            if hasattr(self, "speed"):
+                self.speed = c.speed
+        if "paused" in body:
+            st = c.set_paused(body["paused"])
+        return st
+
+    def _start_clock(self, clock: "SimClock") -> "SimClock":
+        self.clock = clock
+        p, self._pending_clock = self._pending_clock, None
+        if p:
+            if "speed" in p:
+                clock.set_speed(p["speed"])
+            if "paused" in p:
+                clock.set_paused(p["paused"])
+        return clock
 
 
 def drive(sim, t_end: float, clock: SimClock, *, on_step=None, on_frame=None, stop=None, wait=None,
@@ -191,6 +269,9 @@ def drive(sim, t_end: float, clock: SimClock, *, on_step=None, on_frame=None, st
     clock.start(sim.t)
     h_max = max(getattr(sim, "dt", 0.0) or 0.0, getattr(sim, "space_dt", 0.0) or 0.0)
     while sim.t < t_end - 1e-12 and not (stop and stop()) and not getattr(sim, "stopped", False):
+        if clock.paused:                       # hold: no step, no frame; the HTTP thread resumes it
+            (wait or clock.sleep or time.sleep)(PAUSE_POLL_S)
+            continue
         if not np.all(np.isfinite(sim.y)):     # corrupted between steps (an event, a trigger): stop cleanly
             sim.guard.check(sim.t, sim.y)
         applied = step() if step else sim.step(t_end)

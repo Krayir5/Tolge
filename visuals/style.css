@@ -13,6 +13,8 @@ html, body { margin: 0; height: 100%; background: #000; color: #e6e8ee; font: 13
 #hud option { background: #12151d; }
 #hud .time { bottom: 12px; left: 12px; gap: 8px; padding: 4px 6px; }
 #hud .time input[type=range] { width: 120px; }
+#hud .time .rates { display: inline-flex; gap: 2px; }
+#hud .time .rates button { min-width: 2.4em; padding: 4px 6px; font-variant-numeric: tabular-nums; }
 #hud .icon { width: 30px; text-align: center; }
 #hud .layers { position: relative; }
 #hud .layers summary { cursor: pointer; list-style: none; padding: 4px 8px; border-radius: 6px; color: #b9c2d6; }

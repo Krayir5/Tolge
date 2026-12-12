@@ -3,11 +3,16 @@
 export const sceneConfig = {
   timeScaleDaysPerSecond: 0.05, // simulated days per real second for the ambient motion
   startDay: 0,
-  ambient: [0.006, 0.006, 0.009], // minimal fill: night sides stay near black, terminators crisp
+  ambient: [0.006, 0.006, 0.009], // minimal fill (stars, glows)
+  // Night / eclipse visibility floor (visual only: the physics' solar power and heating still see
+  // the true eclipse). Night sides and night ground get a dim moonlit fill instead of black; a
+  // vehicle in the Earth's shadow gets a stronger fill and a bright rim outline.
+  nightFloor: [0.11, 0.12, 0.16],
+  vehicleNight: { fill: [0.2, 0.22, 0.27], rim: [0.55, 0.78, 1.0], rimDay: 0.15, rimNight: 0.75 },
   stars: { count: 7000, seed: 5, galacticTiltDeg: 62, brightness: 1.0 }, // skybox at infinity
   nearStars: { count: 1800, seed: 9, galacticTiltDeg: 62, brightness: 0.7, shell: [6000, 30000] }, // parallax shell
   dust: { count: 900, seed: 13, cell: 3, brightness: 0.22 }, // specks wrapped around the eye (fly mode)
-  orbitColor: [0.55, 0.7, 1.0, 0.22],
+  orbitColor: [0.55, 0.7, 1.0, 0.32],
   fovDeg: 45,
   initialView: 'vehicle', // camera follows the designed vehicle by default
   showLabels: true,

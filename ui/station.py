@@ -23,7 +23,7 @@ import numpy as np
 from diagnostics.station import diagnose_station
 from physics.constants import OMEGA_EARTH, R_EARTH
 from physics.frames import quat_to_dcm
-from physics.clock import SimClock, drive
+from physics.clock import ClockControl, SimClock, drive
 from physics.guard import RunGuard, SimulationAborted
 from physics.satellite.environment import orbital_period
 from physics.station import Detach, Dock, Impact, Reboost, StationDesign, StationModel, StationSim, Undock
@@ -177,7 +177,7 @@ def event_summary(lg: dict) -> dict:
     return out
 
 
-class StationRun:
+class StationRun(ClockControl):
     """Same interface as ui.server.Run (push/messages/cond/finished/stop_flag)."""
 
     def __init__(self, design: StationDesign, events: list, t_end: float, speed: float,
@@ -241,7 +241,7 @@ class StationRun:
                                     record_every=RECORD_EVERY)
         self._nom = nom
         self._cm0 = StationModel.nominal(nom_design).props(nom.y[0, M]).cm
-        clock = self.clock = SimClock(self.speed, frame_dt=self.frame_dt, low_power=self.frame_dt > 20.0)
+        clock = self._start_clock(SimClock(self.speed, frame_dt=self.frame_dt, low_power=self.frame_dt > 20.0))
         st = {"n_logs": 0}
         self.push("frame", self._frame(sim))
 
