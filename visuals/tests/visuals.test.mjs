@@ -500,3 +500,21 @@ test('windToWeather: placed winds over the pad become a physics weather mapping'
   const north = windToWeather([{ ...w, fromDeg: 0 }], pad, R);
   assert.ok(north.wind_from_deg < 1e-6 || north.wind_from_deg > 359.999);
 });
+
+test('viewport draws only the active physics vehicle and physics-driven craft', async () => {
+  const { drawnInViewport } = await import('../src/render/visibility.js');
+  const scene = createScene(bodies);
+  const kinds = new Map(scene.nodes.map((n) => [n.cfg.id, n]));
+  assert.equal(drawnInViewport(kinds.get('earth')), true);
+  assert.equal(drawnInViewport(kinds.get('earth-sat')), false);          // decorative craft: hidden
+  const bridge = new SimBridge(bodies);
+  updateScene(scene, 1);
+  assert.equal(drawnInViewport(kinds.get('lunar-orbiter')), false);
+  bridge.setState('lunar-orbiter', { positionM: [1737400 * 2, 0, 0], relativeTo: 'moon' });
+  updateScene(scene, 1, bridge.resolve(scene));
+  assert.equal(drawnInViewport(kinds.get('lunar-orbiter')), true);         // driven by physics: drawn
+  const v = kinds.get('vehicle');
+  assert.equal(drawnInViewport(v), false);                                 // not the active vehicle yet
+  v.cfg.active = true;
+  assert.equal(drawnInViewport(v), true);
+});

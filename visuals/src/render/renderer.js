@@ -11,7 +11,7 @@ import { createProgram, uploadMesh, uploadTexture, drawMesh, bindAttrib } from '
 import * as S from './shaders.js';
 import { createSphere, createBoxes, createCircle } from '../core/geometry.js';
 import {
-  DEG, add, sub, scale, dot, normalize, mat4Multiply, mat4Perspective, mat4LookAt, mat4Compose, mat3Normal,
+  DEG, add, sub, scale, dot, cross, normalize, mat4Multiply, mat4Perspective, mat4LookAt, mat4Compose, mat3Normal,
   transformPoint, quatMultiply, quatFromAxisAngle, quatRotate, quatConjugate, length,
 } from '../core/math.js';
 import { bakeTexture, bakeDetailTile } from '../textures/procedural.js';
@@ -27,6 +27,7 @@ const smoothstep = (a, b, x) => {
 import { createStarfield, createDust } from '../scene/starfield.js';
 import { orbitFrame } from '../scene/scene.js';
 import { models } from '../config/models.js';
+import { drawnInViewport } from './visibility.js';
 
 const DETAIL = { high: 1, normal: 0.6, low: 0.35 };
 // Far plane for the logarithmic depth buffer (visual units). The projection's own near/far only
@@ -47,6 +48,9 @@ async function loadImage(url) {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c;
 }
+
+// Physics part names are slugs of the designer's component names (config/visual_design.py _slug).
+const slug = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_').replace(/^_+|_+$/g, '') || 'part';
 
 export class Renderer {
   constructor(gl, sceneConfig, quality) {
@@ -172,7 +176,7 @@ export class Renderer {
       }
       // Trees and rocks within ~1.4 km, only when low enough to see them.
       let sc = this.scatters.get(id);
-      const scatterOn = aglM < 2500;
+      const scatterOn = this.config.scatterProps === true && aglM < 2500;   // background props: off
       // Vehicles standing on this body get a clearing (no trees through a rocket).
       const clear = scene.nodes.filter((n) => n.cfg.kind === 'vehicle' && n.cfg.ground && n.cfg.ground.body === id)
         .map((n) => ({ dir: n.cfg.ground.dir, radiusM: Math.max(14, (n.cfg.radius / upm) * 2.5) }));
@@ -258,6 +262,99 @@ export class Renderer {
     gl.drawArrays(gl.LINES, 0, verts.length / 3);
   }
 
+  _tris(verts, color) {
+    if (!verts.length) return;
+    const gl = this.gl, l = this.prog.line;
+    l.set('uColor', color);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
+    bindAttrib(gl, 0, this.lineBuf, 3);
+    bindAttrib(gl, 1, null);
+    bindAttrib(gl, 2, null);
+    gl.drawArrays(gl.TRIANGLES, 0, verts.length / 3);
+  }
+
+  // Physics flight effects of a vehicle node (cfg.fx, filled from the telemetry by main.js): the
+  // trajectory trail, the exhaust plume (length ∝ plume_intensity, width ∝ plume_expansion_ratio,
+  // colour by exhaust regime, flicker when sputtering), a venting puff for a leak and a parachute.
+  // A few flat additive cones and lines: no particles, no extra shaders. Expects the line program.
+  _drawFlightFx(scene, rel, nowS) {
+    const gl = this.gl;
+    for (const node of scene.nodes) {
+      const fx = node.cfg.fx;
+      if (!fx || !drawnInViewport(node)) continue;
+      const s = node.cfg.meshScale || 1;
+      const off = fx.cmB || [0, 0, 0];
+      // body-frame metres (mesh coordinates) -> camera-relative world
+      const W = (p) => rel(add(node.position, quatRotate(node.rotation, scale(sub(p, off), s))));
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      const earth = fx.trailBody && scene.byId.get(fx.trailBody);
+      if (earth && fx.trail && fx.trail.length > 1) {
+        const v = [];
+        const at = (p) => rel(add(earth.position, quatRotate(earth.rotation, p)));
+        for (let k = 1; k < fx.trail.length; k++) v.push(...at(fx.trail[k - 1]), ...at(fx.trail[k]));
+        this._lines(v, [0.45, 0.85, 1, 0.85]);
+      }
+      if (earth && fx.pieces && fx.pieces.length) {     // separated pieces: small crosses sized by distance
+        const v = [];
+        for (const p of fx.pieces) {
+          const c = rel(add(earth.position, quatRotate(earth.rotation, p)));
+          const k = Math.max(length(c) * 0.006, 2 * s);
+          v.push(c[0] - k, c[1], c[2], c[0] + k, c[1], c[2], c[0], c[1] - k, c[2], c[0], c[1] + k, c[2],
+            c[0], c[1], c[2] - k, c[0], c[1], c[2] + k);
+        }
+        this._lines(v, [1, 0.75, 0.35, 0.95]);
+      }
+      if (fx.chute > 0) {
+        const R = fx.radius * (1.5 + 2.5 * Math.min(fx.chute / 20, 1)), top = fx.noseX + 4 * fx.radius + 2 * R, v = [];
+        for (let k = 0; k < 24; k++) {
+          const a0 = (k / 24) * 2 * Math.PI, a1 = ((k + 1) / 24) * 2 * Math.PI;
+          v.push(...W([top - R * 0.4, R * Math.cos(a0), R * Math.sin(a0)]), ...W([top - R * 0.4, R * Math.cos(a1), R * Math.sin(a1)]));
+          if (k % 3 === 0) {
+            v.push(...W([fx.noseX, 0, 0]), ...W([top - R * 0.4, R * Math.cos(a0), R * Math.sin(a0)]));
+            v.push(...W([top - R * 0.4, R * Math.cos(a0), R * Math.sin(a0)]), ...W([top, 0.5 * R * Math.cos(a0), 0.5 * R * Math.sin(a0)]));
+            v.push(...W([top, 0.5 * R * Math.cos(a0), 0.5 * R * Math.sin(a0)]), ...W([top + 0.15 * R, 0, 0]));
+          }
+        }
+        this._lines(v, [1, 0.45, 0.25, 0.95]);
+      }
+      gl.disable(gl.CULL_FACE);
+      gl.blendFunc(gl.ONE, gl.ONE); // additive glow
+      const cone = (x0, r0, len, rTip, dir = [-1, 0, 0], side = [0, 1, 0]) => {
+        const up = cross(dir, side), v = [], n = 14;
+        const P = (x, r, a) => add(add(scale(dir, x), scale(side, r * Math.cos(a))), scale(up, r * Math.sin(a)));
+        for (let k = 0; k < n; k++) {
+          const a0 = (k / n) * 2 * Math.PI, a1 = ((k + 1) / n) * 2 * Math.PI;
+          const b0 = add(x0, P(0, r0, a0)), b1 = add(x0, P(0, r0, a1));
+          const t0 = add(x0, P(len, rTip, a0)), t1 = add(x0, P(len, rTip, a1));
+          v.push(...W(b0), ...W(b1), ...W(t1), ...W(b0), ...W(t1), ...W(t0));
+        }
+        return v;
+      };
+      const pl = fx.plume;
+      if (pl && pl.intensity > 0) {
+        const sput = pl.regime === 'sputtering_flameout';
+        const flick = sput ? 0.3 + 0.7 * Math.abs(Math.sin(nowS * 22)) : 0.92 + 0.08 * Math.sin(nowS * 31);
+        const vac = pl.regime === 'underexpanded_vacuum';
+        const len = fx.length * (0.25 + 0.9 * pl.intensity) * (vac ? 1.6 : 1) * flick;
+        const rn = fx.nozzleR, spread = Math.min(Math.max(pl.expansion, 0.4), 6);
+        const tail = [fx.nozzleX, 0, 0];
+        const outer = vac ? [0.35, 0.25, 0.45] : sput ? [0.9, 0.35, 0.08] : [0.95, 0.5, 0.12];
+        this._tris(cone(tail, rn, len, rn * (vac ? 2.5 * spread : 0.35 + 0.3 * spread)), [...outer.map((c) => c * 0.55 * flick), 1]);
+        this._tris(cone(tail, rn * 0.6, len * 0.45, rn * 0.15), [1 * flick, 0.85 * flick, 0.5 * flick, 1]);
+        if (pl.regime === 'overexpanded' || pl.regime === 'nominal') { // shock diamonds in dense air
+          for (let k = 1; k <= 3; k++) this._tris(cone([fx.nozzleX - len * 0.12 * k, 0, 0], rn * 0.35, len * 0.05, 0), [0.6, 0.6, 0.55, 1]);
+        }
+      }
+      if (fx.leak) {
+        const puff = 0.6 + 0.4 * Math.sin(nowS * 6);
+        this._tris(cone([fx.leakX, 0, fx.radius], fx.radius * 0.1, fx.radius * 4 * puff, fx.radius * 1.2, [0, 0, 1], [1, 0, 0]),
+          [0.25, 0.27, 0.3, 1]);
+      }
+      gl.enable(gl.CULL_FACE);
+    }
+  }
+
   // Wind components (cfg.kind 'wind', cfg.wind = placement): streaks drifting downwind inside the
   // component's cylinder, a mast with a pennant and an arrow on the ground. Plus a ring on the
   // ground around the selected placed node. Expects the line program in use.
@@ -266,7 +363,7 @@ export class Renderer {
     this._lastWindS = nowS;
     for (const node of scene.nodes) {
       const cfg = node.cfg, g = cfg.ground;
-      if (!g || !node.cameraFrame) continue;
+      if (!g || !node.cameraFrame || !drawnInViewport(node)) continue;
       const body = scene.byId.get(g.body), upm = body.cfg.radius / (body.cfg.realRadiusKm * 1000);
       const f = node.cameraFrame; // +x north, +y up, +z east (heading 0 for winds)
       const N = quatRotate(f, [1, 0, 0]), U = quatRotate(f, [0, 1, 0]), E = quatRotate(f, [0, 0, 1]);
@@ -463,6 +560,7 @@ export class Renderer {
       const { cfg } = node;
       const item = this.items.get(cfg.id);
       if (!item && cfg.kind !== 'vehicle') continue;
+      if (!drawnInViewport(node)) continue;
       const t = rel(node.position);
       if (cfg.kind === 'star') {
         b.set('uLightColor', [0, 0, 0]);
@@ -477,8 +575,14 @@ export class Renderer {
         const parts = this.vehicleMeshes.get(cfg.meshKey || 'current');
         if (!parts) continue;
         b.set('uAmbient', [0.06, 0.07, 0.09]); // earthshine fill: keeps the design readable on the night side
-        const model = mat4Compose(t, node.rotation, cfg.meshScale || 1);
+        // In flight (cfg.fx, see main.js): the pose is the physics CM, which moves in the body as tanks
+        // drain and stages drop; shift the mesh so the geometry stays put. Jettisoned stages are hidden.
+        const fx = cfg.fx;
+        const tt = fx && fx.cmB ? add(t, quatRotate(node.rotation, scale(fx.cmB, -(cfg.meshScale || 1)))) : t;
+        const model = mat4Compose(tt, node.rotation, cfg.meshScale || 1);
         for (const part of parts) {
+          if (fx && fx.hideStages && fx.hideStages.has(part.stage)) continue;
+          if (fx && fx.hideNames && fx.hideNames.size && fx.hideNames.has(slug(part.name))) continue;
           if (part.doubleSided) gl.disable(gl.CULL_FACE);
           drawBody(model, part.gpu, this.white, [0, 0], { tint: part.color, spec: part.spec, specPower: 40, wrap: 0.05 }, 0);
           if (part.doubleSided) gl.enable(gl.CULL_FACE);
@@ -518,7 +622,7 @@ export class Renderer {
       l.set('uColor', this.config.orbitColor);
       for (const node of scene.nodes) {
         const { cfg } = node;
-        if (!cfg.orbit || !cfg.parent || node.external) continue;
+        if (!cfg.orbit || !cfg.parent || node.external || cfg.ground || !drawnInViewport(node)) continue;
         // Huge orbits passing through a close-up view only draw stray lines across the screen.
         if (cfg.orbit.radius > camera.scaleHint * 40) continue;
         const parent = scene.byId.get(cfg.parent);
@@ -534,6 +638,8 @@ export class Renderer {
     this.prog.line.set('uViewProj', vp);
     this.prog.line.set('uModel', mat4Compose([0, 0, 0], [0, 0, 0, 1], 1));
     this._drawPlaced(scene, eye, rel, performance.now() / 1000);
+    this._drawFlightFx(scene, rel, performance.now() / 1000);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
     // Clouds (alpha blended) use the body program again.
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);

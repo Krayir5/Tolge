@@ -16,7 +16,8 @@ const num = (path, label, unit, attrs = '') =>
   `<label class="field"><span>${label}${unit ? ` <small>${unit}</small>` : ''}</span>
     <input type="number" inputmode="decimal" step="any" data-path="${path}" ${attrs}></label>`;
 
-export function createStartScreen(root, { getMission, getAnalysis, getDesign, onChange, onLaunch, onEditDesign }) {
+export function createStartScreen(root, { getMission, getAnalysis, getDesign, onChange, onLaunch, onClose = onLaunch, onEditDesign,
+  getFindings = () => [] }) {
   root.innerHTML = `
     <div class="start-inner" role="dialog" aria-modal="true" aria-labelledby="start-title">
       <header>
@@ -179,7 +180,7 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
   root.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') onLaunch();
+    if (e.key === 'Escape') onClose(); // just close: launching is the button's job
   });
 
   function drawMap(site, az) {
@@ -236,6 +237,12 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
   function update() {
     const m = getMission(), site = siteOf(m), a = getAnalysis();
     const r = assessMission(m, site, a);
+    // design faults (diagnostics/design_check.py via main.js): critical ones block the launch
+    const design = (a.ok ? getFindings() : []).filter((f) => f.source === 'design');
+    r.checks = [...design.map((f) => ({ status: f.severity === 'critical' ? 'nogo' : 'warn', label: f.title,
+      detail: f.fix || f.message })), ...r.checks];
+    if (design.some((f) => f.severity === 'critical')) r.status = 'nogo';
+    else if (design.length && r.status === 'go') r.status = 'warn';
     last = r;
     drawMap(site, r.azimuth);
 

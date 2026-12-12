@@ -95,7 +95,7 @@ def preset_names() -> list[str]:
 # ---------------------------------------------------------------- merging (extends)
 
 _MERGE_SECTIONS = ("params", "ui_ranges", "engine", "aero", "geometry", "control", "mission", "ports", "thruster",
-                   "crew", "recovery", "environment")
+                   "crew", "recovery", "environment", "propulsion")
 
 
 def merge(base: dict, child: dict) -> dict:

@@ -65,6 +65,10 @@ class SimResult:
     dynamics_history: list = field(default_factory=list)   # [(t_from, Dynamics)]
     crew: dict | None = None        # CrewMonitor.summary() when a crew/hazard/recovery monitor ran
     environment: dict | None = None  # EnvironmentMonitor.summary() when the weather was not calm
+    propulsion: dict | None = None   # PropulsionMonitor.summary() for designs with a propulsion section
+    ground: dict | None = None       # touchdown {t, speed, vertical_speed, outcome, impact_energy_kJ} if it hit
+    orbit: dict | None = None        # orbit insertion (physics.guidance) {perigee_km, apogee_km, …} if reached
+    separation: dict | None = None   # physics.separation summary: separation records, tracked pieces, satellite handoff
 
     def dynamics_at(self, t: float) -> Dynamics:
         dyn = self.dynamics_history[0][1]
@@ -83,7 +87,12 @@ def apply_detachment(dyn: Dynamics, y, part_name: str):
     new_vehicle, part, delta = dyn.vehicle.detach(part_name, mp)
     C = quat_to_dcm(y[Q])
     w = y[W]
-    before = dyn.vehicle.assembly.properties(mp)
+    before = dyn.vehicle.mass_props(y)
+    if dyn.vehicle.propulsion is not None:          # tanks are not uniformly filled: Δ from the real fills
+        y_after = y.copy()
+        y_after[M] = y[M] - part.mass
+        after = new_vehicle.mass_props(y_after)
+        delta = type(delta)(after.mass - before.mass, after.cm - before.cm, after.inertia - before.inertia)
     v_old = y[V].copy()
     y = y.copy()
     y[R] = y[R] + C @ delta.dcm
@@ -96,8 +105,7 @@ def apply_detachment(dyn: Dynamics, y, part_name: str):
 
 
 def apply_impact(dyn: Dynamics, y, ev: ImpactEvent):
-    mp = dyn.propellant(y)
-    props = dyn.vehicle.assembly.properties(mp)
+    props = dyn.vehicle.mass_props(y)
     C = quat_to_dcm(y[Q])
     rho = np.asarray(ev.point_B, float) - props.cm
     v_point_I = y[V] + C @ np.cross(y[W], rho)
@@ -150,6 +158,11 @@ class Simulation:
         with self._lock:
             self._inbox.append(event)
 
+    def schedule(self, event):
+        """Queue an event at its own time ``event.t`` (e.g. a stage separation after burnout)."""
+        with self._lock:
+            self.pending.append(event)
+
     def _apply_due_events(self):
         with self._lock:
             for ev in self._inbox:
@@ -161,6 +174,8 @@ class Simulation:
             ev = self.pending.pop(0)
             if isinstance(ev, ImpactEvent):
                 dyn, self.y, entries = apply_impact(self.dyn, self.y, ev)
+            elif hasattr(ev, "apply"):          # generic event: apply(dyn, y) -> (dyn, y, [log entries])
+                dyn, self.y, entries = ev.apply(self.dyn, self.y)
             else:
                 try:
                     dyn, self.y, entry = apply_detachment(self.dyn, self.y, ev.part)
@@ -220,9 +235,20 @@ class Simulation:
         return self.result()
 
     def result(self) -> SimResult:
-        c, e = self.crew, self.monitor("environment")
+        c, e, p = self.crew, self.monitor("environment"), self.monitor("propulsion")
+        g = c.landing if c is not None else (self.monitor("ground").summary() if self.monitor("ground") else None)
         return SimResult(np.asarray(self.ts), np.asarray(self.ys), list(self.log), self.dyn, list(self.history),
-                         c.summary() if c is not None else None, e.summary() if e is not None else None)
+                         c.summary() if c is not None else None, e.summary() if e is not None else None,
+                         p.summary() if p is not None else None, g,
+                         self.monitor("guidance").summary() if self.monitor("guidance") else None,
+                         self._separation())
+
+    def _separation(self):
+        s = self.monitor("separation")
+        if s is None:
+            return None
+        s.finish(self.t)                         # pieces still flying → impact point / orbit
+        return s.summary()
 
 
 def simulate(dyn: Dynamics, y0, t0: float, t_end: float, dt: float, *, events=(),

@@ -34,8 +34,14 @@ export function createDesignPanel(root, { getDesign, setDesign, onChange, preset
   root.innerHTML = `
     <header>
       <button type="button" class="collapse" aria-expanded="true" title="Paneli aç/kapat (T)">Araç tasarımı</button>
+      <span class="fault-wrap">
+        <button type="button" class="fault-badge" hidden aria-haspopup="dialog" aria-expanded="false"
+          aria-controls="fault-pop" aria-describedby="fault-tip"></button>
+        <span class="fault-tip" id="fault-tip" role="tooltip" hidden></span>
+      </span>
       <div class="summary" aria-live="polite"></div>
     </header>
+    <div class="fault-pop" id="fault-pop" role="dialog" aria-label="Tasarım hataları" hidden></div>
     <div class="body">
       <div class="row">
         <label>Ad <input type="text" data-k="name" maxlength="40"></label>
@@ -258,6 +264,57 @@ export function createDesignPanel(root, { getDesign, setDesign, onChange, preset
     renderComponentStats(a);
   }
 
+  // --- design fault badge: hover = short summary, click = full findings (diagnostics/design_check.py) ---
+  const badge = $('.fault-badge'), tip = $('.fault-tip'), pop = $('.fault-pop');
+  let findings = [];
+  const SEV = { critical: 'Kritik', warning: 'Uyarı' };
+  const SRC = { design: 'Tasarım kontrolü', flight: 'Uçuş', input: 'Girdi' };
+  const setPopOpen = (open) => {
+    pop.hidden = !open || !findings.length;
+    badge.setAttribute('aria-expanded', String(!pop.hidden));
+    if (!pop.hidden) tip.hidden = true;
+  };
+  const showTip = (on) => { tip.hidden = !on || !findings.length || !pop.hidden; };
+  badge.addEventListener('click', (e) => { e.stopPropagation(); setPopOpen(pop.hidden); });
+  badge.addEventListener('mouseenter', () => showTip(true));
+  badge.addEventListener('mouseleave', () => showTip(false));
+  badge.addEventListener('focus', () => showTip(true));
+  badge.addEventListener('blur', () => showTip(false));
+  pop.addEventListener('click', (e) => {
+    if (e.target.closest('[data-act=close-pop]')) setPopOpen(false);
+    e.stopPropagation();
+  });
+  document.addEventListener('click', () => setPopOpen(false));
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !pop.hidden) { setPopOpen(false); badge.focus(); }
+  });
+  const paramText = (p) => Object.entries(p || {}).filter(([, v]) => v !== null && v !== undefined)
+    .map(([k, v]) => `<code>${esc(k)}</code> ${esc(typeof v === 'number' ? fmt(v, Math.abs(v) < 10 ? 2 : 0) : v)}`).join(' · ');
+
+  // findings: [{code, severity, title, message, components, params, fix, source}]
+  function setFindings(list) {
+    findings = (list || []).slice().sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'critical' ? -1 : 1));
+    const crit = findings.filter((f) => f.severity === 'critical').length;
+    badge.hidden = !findings.length;
+    badge.className = `fault-badge ${crit ? 'critical' : 'warning'}`;
+    badge.textContent = `${crit ? '⛔' : '⚠'} ${findings.length}`;
+    badge.setAttribute('aria-label', `${findings.length} tasarım bulgusu${crit ? `, ${crit} kritik` : ''}: ayrıntı için tıklayın`);
+    tip.innerHTML = findings.slice(0, 3).map((f) => `<div class="${f.severity}">${esc(f.title)}</div>`).join('') +
+      (findings.length > 3 ? `<div class="more">+${findings.length - 3} bulgu daha</div>` : '') +
+      '<div class="hint">Ayrıntı ve çözüm için tıklayın</div>';
+    pop.innerHTML = `<header><strong>${crit ? `${crit} kritik hata` : 'Uyarılar'}${crit ? ': fırlatma engellendi' : ''}</strong>
+        <button type="button" data-act="close-pop" aria-label="Kapat">✕</button></header>
+      <ol>${findings.map((f) => `<li class="${f.severity}">
+        <div class="ft"><span class="sev">${SEV[f.severity] || f.severity}</span>${esc(f.title)}
+          <small>${SRC[f.source] || ''}</small></div>
+        <p>${esc(f.message)}</p>
+        ${f.components && f.components.filter(Boolean).length ? `<p class="comps">Etkilenen: ${f.components.filter(Boolean).map((c) => `<b>${esc(c)}</b>`).join(', ')}</p>` : ''}
+        ${Object.keys(f.params || {}).length ? `<p class="params">${paramText(f.params)}</p>` : ''}
+        ${f.fix ? `<p class="fix">Çözüm: ${esc(f.fix)}</p>` : ''}</li>`).join('')}</ol>`;
+    if (!findings.length) setPopOpen(false);
+    else if (!pop.hidden) setPopOpen(true);
+  }
+
   window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyT' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement)) {
       setCollapsed(!root.classList.contains('collapsed'));
@@ -265,5 +322,5 @@ export function createDesignPanel(root, { getDesign, setDesign, onChange, preset
   });
 
   renderComponents();
-  return { renderAnalysis, renderComponents, setCollapsed };
+  return { renderAnalysis, renderComponents, setCollapsed, setFindings, get findings() { return findings; } };
 }

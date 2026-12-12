@@ -1,7 +1,7 @@
 // Builds the 3D rocket from a design + its analysis. Geometry is in metres in the body frame
 // (+x toward the nose), shifted so the origin is the centre of mass: the scene can then place
 // and rotate the vehicle about its CM, which is what the physics state will describe later.
-// Returns one mesh per component: [{ name, mesh, color, spec, doubleSided }].
+// Returns one mesh per component: [{ name, stage, mesh, color, spec, doubleSided }].
 
 import { materials as defaultMaterials } from './materials.js';
 
@@ -132,7 +132,7 @@ export function buildRocketMesh(design, analysis, lib = {}) {
         }
       }
     }
-    out.push({ name: c.name, mesh: b.done(), color, spec, doubleSided });
+    out.push({ name: c.name, stage: c.stage, mesh: b.done(), color, spec, doubleSided });
   });
   return out;
 }

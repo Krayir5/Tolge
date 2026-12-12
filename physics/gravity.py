@@ -59,6 +59,46 @@ def orbit_rhs(j2: bool = True, ballistic=None, earth_rotation: bool = True):
 
 # --- orbital helpers ---------------------------------------------------------
 
+LIFETIME_REENTRY_KM = 120.0
+LIFETIME_CAP_DAYS = 36525.0          # 100 years
+
+
+def orbit_lifetime_days(perigee_km: float, apogee_km: float, ballistic: float,
+                        t_inf: float = atmosphere.T_INF_REF, mu: float = MU_EARTH) -> float:
+    """Drag lifetime of an orbit [days] in the five-layer atmosphere with solar activity ``t_inf``.
+
+    Orbit-averaged decay da/dt = −β √(μ a) ⟨ρ⟩ (⟨ρ⟩: time average over 24 mean-anomaly samples,
+    r = a(1 − e cos E)); drag at perigee lowers the apogee first, so the perigee radius is held until the
+    orbit is circular, then the circle decays. Ends at LIFETIME_REENTRY_KM; capped at 100 years.
+    β = C_D A / m [m²/kg]."""
+    if ballistic <= 0:
+        return LIFETIME_CAP_DAYS
+    rp = R_EARTH + perigee_km * 1e3
+    a = R_EARTH + 0.5 * (perigee_km + apogee_km) * 1e3
+    if rp - R_EARTH < LIFETIME_REENTRY_KM * 1e3:
+        return 0.0
+    M = (np.arange(24) + 0.5) * (2 * np.pi / 24)
+    t = 0.0
+    while t < LIFETIME_CAP_DAYS * 86400.0:
+        rp = min(rp, a)
+        e = 1.0 - rp / a
+        E = M.copy()
+        for _ in range(6):                                   # Kepler, Newton
+            E -= (E - e * np.sin(E) - M) / (1.0 - e * np.cos(E))
+        h = a * (1.0 - e * np.cos(E)) - R_EARTH
+        rho = float(np.mean([atmosphere.properties(float(x), t_inf=t_inf)[2] for x in h]))
+        if a - R_EARTH < LIFETIME_REENTRY_KM * 1e3 or rho <= 0:
+            break
+        rate = ballistic * np.sqrt(mu * a) * rho                # m/s
+        hs = max(atmosphere.scale_height(atmosphere.properties(rp - R_EARTH, t_inf=t_inf)[0], rp - R_EARTH), 5e3)
+        da = min(0.02 * hs, 0.05 * (a - rp) + 0.02 * hs)        # resolve the decay on the scale height
+        t += da / rate
+        a -= da
+        if a < rp:
+            rp = a
+    return float(min(t / 86400.0, LIFETIME_CAP_DAYS))
+
+
 def specific_energy(r, v, mu: float = MU_EARTH):
     return 0.5 * np.sum(v * v, axis=-1) - mu / np.linalg.norm(r, axis=-1)
 

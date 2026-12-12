@@ -101,3 +101,4 @@ canvas { display: block; width: 100%; }
 .wx-row input[type=range] { width: 80px; }
 .wx-row.changed .wx-l { color: var(--accent); }
 .wx-u { font-size: 10px; }
+.ev:has(.rate) { grid-template-columns: 1fr 50px 64px 44px 20px; }

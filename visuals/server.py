@@ -45,10 +45,30 @@ def enu_axes(t, q, r_pad0):
     return [A[:, 0], A[:, 1]]
 
 
+def enu_offset(t, r_I, r_pad0):
+    """Straight-line Earth-fixed offset of the CM from the pad, in the pad's East/North/Up axes
+    (telemetry's ``enu`` uses the altitude as its third value, which bends with the Earth: fine for
+    plots, wrong for drawing a vehicle thousands of km downrange)."""
+    r_ecef = rotz(-OMEGA_EARTH * t) @ r_I
+    up = r_pad0 / np.linalg.norm(r_pad0)
+    east = np.cross([0, 0, 1.0], up)
+    east /= np.linalg.norm(east)
+    north = np.cross(up, east)
+    d = r_ecef - r_pad0
+    return [float(d @ east), float(d @ north), float(d @ up)]
+
+
 class FlightRun(base.Run):
     def _frame(self, sim, nom, r_pad0, roll_deg):
         f = super()._frame(sim, nom, r_pad0, roll_deg)
         f["axes_enu"] = enu_axes(sim.t, sim.y[Q], r_pad0)
+        f["enu3"] = enu_offset(sim.t, sim.y[0:3], r_pad0)
+        sep = sim.monitor("separation")
+        if sep is not None and len(sep.entities):      # separated pieces (physics.separation), a few floats each
+            ents = sep.entities
+            f["pieces"] = [{"name": m["name"], "kind": m["kind"],
+                            "enu3": enu_offset(float(ents.t[i]), ents.r[i], r_pad0)}
+                           for i, m in enumerate(ents.meta) if m["status"] == "flying"]
         return f
 
 

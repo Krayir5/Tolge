@@ -76,11 +76,12 @@ COMPONENT_TYPES = {
 }
 COMPONENT_KEYS = {"name", "type", "mass", "position", "inertia", "joint_strength", "fin", "drag_area",
                   "drag_centroid", "sun_area", "sun_centroid", "reflectivity", "draw", "note"}
-KIND_COMPONENT_KEYS = {"rocket": {"fin"}, "station": {"drag_area", "drag_centroid"},
+KIND_COMPONENT_KEYS = {"rocket": {"fin", "stage"}, "station": {"drag_area", "drag_centroid"},
                        "satellite": {"sun_area", "sun_centroid", "reflectivity"}}
 COMMON_TOP = {"schema", "kind", "name", "label", "description", "extends", "params", "ui_ranges", "components",
               "environment"}
-KIND_TOP = {"rocket": {"engine", "aero", "geometry", "control", "mission", "crew", "recovery"},
+KIND_TOP = {"rocket": {"engine", "aero", "geometry", "control", "mission", "crew", "recovery", "propulsion",
+                       "separation"},
             "satellite": set(), "station": {"ports", "thruster"}}
 
 # design-parameter sign rules (everything else with a positive default must be > 0)
@@ -373,6 +374,11 @@ class Validator:
                         self.err(path + ".fin.cant_sign", f"must be +1 or -1 (got {f.get('cant_sign')!r})")
             elif t == "fin":
                 self.err(path + ".fin", "is required for a fin (normal, chord, span, cn_alpha, cant_sign)")
+            if "stage" in c:
+                if not (isinstance(c["stage"], int) and not isinstance(c["stage"], bool) and c["stage"] >= 1):
+                    self.err(path + ".stage", f"must be a whole number ≥ 1 (got {c['stage']!r})")
+                elif t == "core":
+                    self.err(path + ".stage", "the core stays with the vehicle (stage parts are jettisoned)")
             if "drag_area" in c:
                 self.number(path + ".drag_area", c["drag_area"], ge=0, ref_ok=True)
             if "sun_area" in c:
@@ -408,8 +414,16 @@ class Validator:
             self.number("geometry.length", g.get("length"), gt=0)
             if "rail_m" in g:
                 self.number("geometry.rail_m", g["rail_m"], gt=0)
-        if self.mapping("control", d.get("control"), {"rate_damper_gain"}, required=False):
-            self.number("control.rate_damper_gain", d["control"].get("rate_damper_gain"), ge=0)
+        ctl = d.get("control")
+        if self.mapping("control", ctl, {"rate_damper_gain", "mode", "natural_frequency", "damping", "steer_after_mps"},
+                        required=False):
+            if "rate_damper_gain" in ctl:
+                self.number("control.rate_damper_gain", ctl["rate_damper_gain"], ge=0)
+            if ctl.get("mode", "rate_damper") not in ("rate_damper", "gravity_turn"):
+                self.err("control.mode", f"must be rate_damper or gravity_turn (got {ctl.get('mode')!r})")
+            for k in ("natural_frequency", "damping", "steer_after_mps"):
+                if k in ctl:
+                    self.number(f"control.{k}", ctl[k], gt=0)
         m = d.get("mission")
         if self.mapping("mission", m, {"t_end", "dt", "hazards"}, required=False):
             if "t_end" in m:
@@ -419,6 +433,8 @@ class Validator:
             self._hazards("mission.hazards", m.get("hazards", []))
         self._crew()
         self._recovery()
+        self._propulsion()
+        self._separation()
         if self._count("core") != 1:
             self.err("components", f"a rocket needs exactly one component of type 'core' (found {self._count('core')})")
         if self._count("propellant") < 1:
@@ -444,6 +460,187 @@ class Validator:
                 self.number(p + ".near_miss_m", h["near_miss_m"], ge=0)
             if "velocity_enu" in h:
                 self.vec3(p + ".velocity_enu", h["velocity_enu"])
+
+    def _propulsion(self):
+        """propulsion: detailed propellant / engine model (physics.propulsion); optional."""
+        sp = self.doc.get("propulsion")
+        keys = {"propellant", "tanks", "isp_sl", "isp_vac", "exit_pressure_kpa", "efficiency", "mixture_ratio",
+                "throttle", "grain", "residual_fraction", "sputter_fraction", "slosh", "slosh_damping", "rcs",
+                "stages", "stage_delay_s"}
+        if not self.mapping("propulsion", sp, keys, required=False):
+            return
+        from physics.propulsion import GRAIN_SHAPES, PROPELLANT_KEYS, PROPELLANTS, TYPES
+        pr = sp.get("propellant", "apcp")
+        ptype = None
+        if isinstance(pr, str):
+            if pr not in PROPELLANTS:
+                self.err("propulsion.propellant", f"unknown propellant {pr!r}{hint(pr, PROPELLANTS)}")
+            else:
+                ptype = PROPELLANTS[pr]["type"]
+        elif self.mapping("propulsion.propellant", pr, PROPELLANT_KEYS):
+            base = pr.get("base")
+            if base is not None and base not in PROPELLANTS:
+                self.err("propulsion.propellant.base", f"unknown propellant {base!r}{hint(str(base), PROPELLANTS)}")
+            ptype = pr.get("type", PROPELLANTS.get(base, {}).get("type"))
+            if ptype not in TYPES:
+                self.err("propulsion.propellant.type", f"must be one of {', '.join(TYPES)} (got {ptype!r})")
+                ptype = None
+            for k in ("density", "density_ox", "density_fuel", "mixture_ratio", "isp_sl", "isp_vac"):
+                if k in pr:
+                    self.number(f"propulsion.propellant.{k}", pr[k], gt=0)
+            for k in ("k_mr", "boiloff", "boiloff_ox", "boiloff_fuel"):
+                if k in pr:
+                    self.number(f"propulsion.propellant.{k}", pr[k], ge=0)
+            if base is None and ptype is not None:
+                for k in ("isp_sl", "isp_vac"):
+                    if k not in pr:
+                        self.err(f"propulsion.propellant.{k}", "is required for a propellant without a base")
+        for k in ("isp_sl", "isp_vac", "exit_pressure_kpa", "mixture_ratio"):
+            if k in sp:
+                self.number(f"propulsion.{k}", sp[k], gt=0)
+        if all(is_number(sp.get(k)) for k in ("isp_sl", "isp_vac")) and sp["isp_vac"] < sp["isp_sl"]:
+            self.err("propulsion.isp_vac", f"must not be below isp_sl ({sp['isp_sl']:g})")
+        if "efficiency" in sp:
+            self.number("propulsion.efficiency", sp["efficiency"], gt=0, le=1)
+        for k in ("residual_fraction", "sputter_fraction"):
+            if k in sp:
+                self.number(f"propulsion.{k}", sp[k], ge=0, le=0.2)
+        if "slosh" in sp and not isinstance(sp["slosh"], bool):
+            self.err("propulsion.slosh", f"must be true or false (got {sp['slosh']!r})")
+        if "slosh_damping" in sp:
+            self.number("propulsion.slosh_damping", sp["slosh_damping"], ge=0, le=1)
+        th = sp.get("throttle")
+        if self.mapping("propulsion.throttle", th, {"min", "max_q_kpa", "max_g"}, required=False):
+            if "min" in th:
+                self.number("propulsion.throttle.min", th["min"], gt=0, le=1)
+            for k in ("max_q_kpa", "max_g"):
+                if k in th:
+                    self.number(f"propulsion.throttle.{k}", th[k], gt=0)
+            if ptype == "solid":
+                self.err("propulsion.throttle", "a solid motor cannot throttle (use grain.shape)")
+        gr = sp.get("grain")
+        if self.mapping("propulsion.grain", gr, {"shape", "bore_fraction"}, required=False):
+            if ptype not in (None, "solid"):
+                self.err("propulsion.grain", "only solid motors have a grain")
+            shape = gr.get("shape", "neutral")
+            if isinstance(shape, str):
+                if shape not in GRAIN_SHAPES:
+                    self.err("propulsion.grain.shape", f"unknown shape {shape!r}{hint(shape, GRAIN_SHAPES)}")
+            elif not (isinstance(shape, list) and len(shape) >= 2 and all(
+                    isinstance(p_, list) and len(p_) == 2 and all(is_number(x) for x in p_) for p_ in shape)):
+                self.err("propulsion.grain.shape", "must be a shape name or a list of [burned_fraction, thrust_fraction]")
+            elif shape[0][0] != 0 or shape[-1][0] != 1 or any(b[0] <= a[0] for a, b in zip(shape, shape[1:])) \
+                    or any(p_[1] < 0 for p_ in shape):
+                self.err("propulsion.grain.shape", "burned fractions must rise from 0 to 1; thrust fractions ≥ 0")
+            if "bore_fraction" in gr:
+                self.number("propulsion.grain.bore_fraction", gr["bore_fraction"], ge=0, le=0.95)
+        rcs = sp.get("rcs")
+        if self.mapping("propulsion.rcs", rcs, {"propellant", "isp", "arm_m"}, required=False):
+            for k in ("isp", "arm_m"):
+                if k in rcs:
+                    self.number(f"propulsion.rcs.{k}", rcs[k], gt=0)
+            if "propellant" in rcs and (rcs["propellant"] not in PROPELLANTS
+                                        or PROPELLANTS[rcs["propellant"]]["type"] != "monoprop"):
+                self.err("propulsion.rcs.propellant", "must be a monopropellant (hydrazine, htp)")
+        tanks = sp.get("tanks")
+        if not isinstance(tanks, list) or not tanks:
+            self.err("propulsion.tanks", "must be a non-empty list of {component, role, load_fraction, slosh, damping}")
+            return
+        comps = {c.get("name"): c for c in self.doc.get("components") or [] if isinstance(c, dict)}
+        roles, used = [], set()
+        for i, t in enumerate(tanks):
+            path = f"propulsion.tanks[{i}]"
+            if not self.mapping(path, t, {"component", "role", "load_fraction", "slosh", "damping", "density"}):
+                continue
+            name = t.get("component")
+            c = comps.get(name)
+            if c is None:
+                self.err(path + ".component", f"no component named {name!r}{hint(str(name), [k for k in comps if k])}")
+            else:
+                if c.get("type") != "propellant":
+                    self.err(path + ".component", f"{name!r} must be a component of type 'propellant'")
+                inert = c.get("inertia")
+                if not (isinstance(inert, dict) and inert.get("shape") == "cylinder"):
+                    self.err(path + ".component", f"tank {name!r} needs a cylinder inertia (radius, length along x)")
+                if name in used:
+                    self.err(path + ".component", f"{name!r} is listed twice")
+                used.add(name)
+            role = t.get("role", "propellant")
+            roles.append(role)
+            if role not in ("fuel", "oxidizer", "propellant", "rcs"):
+                self.err(path + ".role", f"must be fuel, oxidizer, propellant or rcs (got {role!r})")
+            if "load_fraction" in t:
+                self.number(path + ".load_fraction", t["load_fraction"], gt=0, le=1)
+            if "damping" in t:
+                self.number(path + ".damping", t["damping"], ge=0, le=1)
+            if "density" in t:
+                self.number(path + ".density", t["density"], gt=0)
+            if "slosh" in t and not isinstance(t["slosh"], bool):
+                self.err(path + ".slosh", f"must be true or false (got {t['slosh']!r})")
+        engine_roles = {r for r in roles if r != "rcs"}
+        self._stages(sp, comps, tanks)
+        if ptype in ("liquid_biprop", "cryogenic") and engine_roles != {"fuel", "oxidizer"}:
+            self.err("propulsion.tanks", f"a {ptype} engine needs fuel and oxidizer tanks (roles: {sorted(engine_roles)})")
+        if ptype in ("solid", "monoprop") and engine_roles != {"propellant"}:
+            self.err("propulsion.tanks", f"a {ptype} engine draws from tanks of role 'propellant' (roles: {sorted(engine_roles)})")
+        if roles.count("rcs") > 1:
+            self.err("propulsion.tanks", "at most one rcs tank")
+        unassigned = sorted(n for n, c in comps.items() if c.get("type") == "propellant" and n not in used)
+        if unassigned:
+            self.err("propulsion.tanks", f"propellant component(s) {', '.join(unassigned)} are not in any tank")
+
+    def _stages(self, sp, comps, tanks):
+        """propulsion.stages: upper-stage engines. A component's ``stage`` k says it is jettisoned when
+        stage k separates; stage-k tanks feed stage k's engine (stage 1: the top-level engine)."""
+        if "stage_delay_s" in sp:
+            self.number("propulsion.stage_delay_s", sp["stage_delay_s"], ge=0, le=60)
+        stages = sp.get("stages", [])
+        if not isinstance(stages, list):
+            self.err("propulsion.stages", "must be a list of {stage, thrust, isp_sl, isp_vac, nozzle, ...}")
+            return
+        seen = {1}
+        for i, s in enumerate(stages):
+            path = f"propulsion.stages[{i}]"
+            if not self.mapping(path, s, {"stage", "thrust", "isp_sl", "isp_vac", "exit_pressure_kpa", "nozzle",
+                                          "direction", "throttle"}):
+                continue
+            k = s.get("stage")
+            if not (isinstance(k, int) and not isinstance(k, bool) and k >= 2):
+                self.err(path + ".stage", f"must be a whole number ≥ 2 (got {k!r})")
+            elif k in seen:
+                self.err(path + ".stage", f"stage {k} is defined twice")
+            else:
+                seen.add(k)
+            self.number(path + ".thrust", s.get("thrust"), gt=0)
+            self.number(path + ".isp_vac", s.get("isp_vac"), gt=0)
+            if "isp_sl" in s:
+                self.number(path + ".isp_sl", s["isp_sl"], gt=0)
+                if is_number(s.get("isp_vac")) and is_number(s["isp_sl"]) and s["isp_sl"] > s["isp_vac"]:
+                    self.err(path + ".isp_sl", "must not exceed isp_vac")
+            if "exit_pressure_kpa" in s:
+                self.number(path + ".exit_pressure_kpa", s["exit_pressure_kpa"], gt=0)
+            self.vec3(path + ".nozzle", s.get("nozzle"))
+            if "direction" in s:
+                self.vec3(path + ".direction", s["direction"], nonzero=True)
+            if "throttle" in s and self.mapping(path + ".throttle", s["throttle"], {"min", "max_q_kpa", "max_g"}):
+                for kk, v in s["throttle"].items():
+                    self.number(f"{path}.throttle.{kk}", v, gt=0)
+        tank_stage = {}
+        for t in tanks:
+            if isinstance(t, dict) and t.get("component") in comps:
+                c = comps[t["component"]]
+                tank_stage[t["component"]] = (c.get("stage", 1) if isinstance(c.get("stage", 1), int) else 1,
+                                              t.get("role", "propellant"))
+        top = max(seen)
+        for k in range(1, top + 1):
+            if k not in seen:
+                self.err("propulsion.stages", f"stage {k} has no engine (stages must be 1, 2, …)")
+            if not any(st == k and role != "rcs" for st, role in tank_stage.values()):
+                self.err("propulsion.stages", f"stage {k} has no propellant tank (give a tank component \"stage\": {k})")
+        for name, c in comps.items():
+            st = c.get("stage")
+            if isinstance(st, int) and st > top:
+                self.err("propulsion.stages", f"component {name!r} is in stage {st}, but the last stage is {top}")
 
     def _crew(self):
         c = self.doc.get("crew")
@@ -494,6 +691,70 @@ class Validator:
                 self.number(path + ".g_pulse_max", p["g_pulse_max"], gt=1)
             if "inertia" in p:
                 self._inertia(path + ".inertia", p["inertia"])
+
+    SEP_LIMITS = {"min_stage_dv_mps", "min_clearance_m", "max_tipoff_dps", "max_lateral_cg_m", "max_sep_delay_s",
+                  "max_premature_prop_frac", "fairing_max_q_kpa", "fairing_min_alt_km", "fairing_late_alt_km",
+                  "payload_min_dv_mps", "payload_max_tipoff_dps", "insertion_tol_km", "min_perigee_km"}
+
+    def _separation(self):
+        """Fairing jettison, stage-separation springs / ignition delay and payload deployment."""
+        s = self.doc.get("separation")
+        if not self.mapping("separation", s, {"stage_dv_mps", "ignition_delay_s", "fairing", "payload",
+                                              "entity_dt_s", "limits"}, required=False):
+            return
+        for k in ("stage_dv_mps", "ignition_delay_s"):
+            if k in s:
+                self.number(f"separation.{k}", s[k], ge=0)
+        if "entity_dt_s" in s:
+            self.number("separation.entity_dt_s", s["entity_dt_s"], gt=0, le=30)
+        comps = self.doc.get("components") or []
+        by_name = {c.get("name"): c for c in comps if isinstance(c, dict)}
+        tanks = {t.get("component") for t in ((self.doc.get("propulsion") or {}).get("tanks") or [])
+                 if isinstance(t, dict)}
+
+        def parts(path, v):
+            if not isinstance(v, list) or not v or not all(isinstance(x, str) for x in v):
+                self.err(path, "must be a non-empty list of component names")
+                return []
+            for x in v:
+                if x not in by_name:
+                    self.err(path, f"unknown component {x!r}{hint(x, list(by_name))}")
+            return v
+
+        f = s.get("fairing")
+        if self.mapping("separation.fairing", f, {"parts", "alt_km", "q_max_kpa", "dv_mps", "pieces"}, required=False):
+            for x in parts("separation.fairing.parts", f.get("parts")):
+                c = by_name.get(x) or {}
+                if c.get("type") == "core":
+                    self.err("separation.fairing.parts", f"{x!r} is the core: it cannot be jettisoned")
+                if c.get("type") == "propellant" or x in tanks:
+                    self.err("separation.fairing.parts", f"{x!r} holds propellant: not a fairing")
+            self.number("separation.fairing.alt_km", f.get("alt_km", 110), gt=0)
+            self.number("separation.fairing.q_max_kpa", f.get("q_max_kpa", 0.1), gt=0)
+            self.number("separation.fairing.dv_mps", f.get("dv_mps", 2.0), ge=0)
+            pc = f.get("pieces", 2)
+            if not isinstance(pc, int) or isinstance(pc, bool) or not 1 <= pc <= 8:
+                self.err("separation.fairing.pieces", f"must be an integer 1–8 (got {pc!r})")
+        p = s.get("payload")
+        if self.mapping("separation.payload", p, {"parts", "delay_s", "dv_mps", "observe_s"}, required=False):
+            ps = parts("separation.payload.parts", p.get("parts"))
+            if ps and not any((by_name.get(x) or {}).get("type") == "core" for x in ps):
+                self.err("separation.payload.parts", "must include the core (the 6-DOF state continues as the satellite)")
+            for x in ps:
+                if (by_name.get(x) or {}).get("type") == "propellant" or x in tanks:
+                    self.err("separation.payload.parts", f"{x!r} holds launcher propellant")
+                if "stage" in (by_name.get(x) or {}):
+                    self.err("separation.payload.parts", f"{x!r} belongs to a lower stage")
+            if f and isinstance(f.get("parts"), list) and isinstance(ps, list) and set(f["parts"]) & set(ps):
+                self.err("separation.payload.parts", "a part cannot be both fairing and payload")
+            for k, lo in (("delay_s", 0), ("dv_mps", 0), ("observe_s", 0)):
+                if k in p:
+                    self.number(f"separation.payload.{k}", p[k], ge=lo)
+        lim = s.get("limits")
+        if self.mapping("separation.limits", lim, self.SEP_LIMITS, required=False):
+            for k, v in lim.items():
+                if k in self.SEP_LIMITS:
+                    self.number(f"separation.limits.{k}", v, ge=0)
 
     def _recovery(self):
         r = self.doc.get("recovery")

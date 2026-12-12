@@ -10,9 +10,10 @@ Dünya yörüngesinde takip eder (bkz. [Araç tasarımı](#araç-tasarımı)). `
 ince yüzey ayrıntısı), Dünya (okyanus parlaması, bulut katmanı, fiziksel atmosfer saçılması), Venüs, Mars, Phobos, Deimos,
 iki uydu modeli, yıldız alanı (Samanyolu bandı) ve Güneş ışığı/halesi.
 
-**Fizik koduna dokunmaz.** `physics/`, `diagnostics/` ve `ui/` değiştirilmez. Fizik motoru
-`server.py` üzerinden kullanılır: yerdeki bir aracı fizik motoru uçurur, sahne onu çizer
-(bkz. [Fizik motoruyla uçuş](#fizik-motoruyla-uçuş)). Geri kalan hareketler süs amaçlıdır
+**Fizik hesabı yapmaz.** Fizik motoru `server.py` üzerinden kullanılır: yerdeki bir aracı
+ya da "Görevi başlat" ile tasarlanan roketi fizik motoru uçurur, sahne onu çizer
+(bkz. [Fizik motoruyla uçuş](#fizik-motoruyla-uçuş)). Tasarlanan roket sunucuda
+`config/visual_design.py` ile fizik tasarımına çevrilir. Geri kalan hareketler süs amaçlıdır
 (dairesel yörünge, sabit dönüş). Dışarıdan konum vermek için `src/bridge/simBridge.js` de durur.
 
 ## Çalıştırma

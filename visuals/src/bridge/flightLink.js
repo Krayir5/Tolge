@@ -3,8 +3,8 @@
 //   POST /api/runs {design, params, events, t_end, speed, weather, low_power},
 //   GET /api/runs/<id>/stream (SSE: nominal | frame | event | done | report | error | end),
 //   POST /api/runs/<id>/trigger {type: bird|debris|detach, part}, POST /api/runs/<id>/stop.
-// Frames carry `enu` (m from the pad, East/North/Up) and `axes_enu` ([nose, starboard] unit
-// vectors in the same frame). Served without the API (serve.mjs, static hosting) config() is null.
+// Frames carry `enu` (m from the pad, East/North/altitude), `enu3` (straight-line Earth-fixed
+// offset, for drawing) and `axes_enu` ([nose, starboard] unit vectors in the same frame). Served without the API (serve.mjs, static hosting) config() is null.
 //
 // handlers: { frame, event, done, report, error } each (data) => void; end() when the stream closes.
 
@@ -29,6 +29,20 @@ export function createFlightLink(handlers) {
   return {
     config: (design) => get(`/api/config${design ? `?design=${encodeURIComponent(design)}` : ''}`),
     designs: async () => ((await get('/api/designs?kind=rocket')) || { designs: [] }).designs.filter((d) => !d.error && d.kind === 'rocket'),
+    // The 3D designer's rocket -> physics design (config/visual_design.py); returns { design, doc }.
+    async registerVisual(design) {
+      const r = await post('/api/designs/visual', { design });
+      if (!r.ok) throw new Error(r.error || 'tasarım fizik motoruna çevrilemedi');
+      return r;
+    },
+    // Pre-launch checks of the designer's rocket (diagnostics/design_check.py): { findings, blocked }.
+    async checkVisual(design) {
+      try {
+        return await post('/api/designs/visual/check', { design });
+      } catch {
+        return null;            // no physics server (static hosting): only the in-browser analysis
+      }
+    },
     weathers: async () => ((await get('/api/weather?kind=weather')) || { weather: [] }).weather.filter((w) => !w.error && w.name[0] !== '_'),
     async start(body) {
       close();

@@ -10,6 +10,8 @@
                                     runs take "weather" / "space_weather" as a name or an inline mapping
                                     ({"extends": "storm_gusts", "surface_wind_mps": 20, ...})
     POST /api/designs               {doc} or {text, filename} upload a custom design (validated, kept in memory)
+    POST /api/designs/visual        {design} 3D designer rocket -> physics design {design, doc}
+    POST /api/designs/visual/check  {design} -> {findings, blocked}: pre-launch checks (diagnostics.design_check)
     POST /api/runs                  {params, events, t_end, speed, parametric, low_power} -> {id}
     POST /api/station/runs          {params, events, orbits, speed, parametric, low_power} -> {id}
     GET  /api/runs/<id>/stream      SSE: nominal | frame | event | done | report | error
@@ -37,7 +39,8 @@ from physics.guard import RunGuard, SimulationAborted
 from urllib.parse import parse_qs
 
 from config import DesignError, list_designs, parse_text, register_design
-from physics.scenario import (CREW_PARAMS, PARAM_SPECS, RECOVERY_PARAMS, DesignParams, Scenario, event_from_dict,
+from config.visual_design import to_visual_design
+from physics.scenario import (CREW_PARAMS, PARAM_SPECS, PROPULSION_PARAMS, RECOVERY_PARAMS, SEPARATION_PARAMS, DesignParams, Scenario, event_from_dict,
                               pad_frame)
 from physics.telemetry import deviation_lvlh, enu_from_pad, sample_states
 from physics.vehicle import M, Q, R, V, W
@@ -82,6 +85,34 @@ def nominal_for(scn: Scenario):
     return res
 
 
+def propulsion_frame(dyn, d):
+    """Compact effect / telemetry state for the UI (None for lumped-propellant designs)."""
+    info = d.get("propulsion")
+    if info is None:
+        return None
+    pr = dyn.vehicle.propulsion
+    return {"regime": info["exhaust_regime"], "intensity": info["plume_intensity"],
+            "expansion": info["plume_expansion_ratio"], "throttle": info["throttle"], "isp": info["isp"],
+            "throttle_limit": info["throttle_limit"], "leak": info["leak_rate"], "slosh": info["slosh_amp"],
+            "stage": pr.stage, "stages": pr.n_stages,
+            "tanks": {t.name: {"role": t.role, "fill": info["tanks"][t.name] / t.capacity} for t in pr.tanks}}
+
+
+def atmosphere_frame(dyn, d) -> dict:
+    """The air around the vehicle: layer, T, p, ρ, Knudsen number, flow regime, heat flux."""
+    from physics import atmosphere
+    T, p, rho, _ = dyn.air(d["alt"]) if dyn.atmosphere_on else (0.0, 0.0, 0.0, 0.0)
+    kn = d.get("kn", float("inf"))
+    return {"layer": atmosphere.layer(d["alt"], dyn.atm_t_inf), "T": T, "p": p, "rho": rho,
+            "kn": kn if math.isfinite(kn) else None, "regime": atmosphere.flow_regime(kn),
+            "heat_kw_m2": d.get("heat_flux", 0.0) / 1e3, "t_inf": dyn.atm_t_inf}
+
+
+VISUAL_SOURCES: dict = {}     # physics design name -> the 3D designer's document it came from (thermal limits)
+
+HEAVY_EVENT_KEYS = {"entities", "handoff", "inertia_before_B", "inertia_after_B", "cm_before_B", "cm_after_B"}
+
+
 def event_summary(e: dict) -> dict:
     out = {"kind": e["kind"], "t": e["t"], "part": e.get("part")}
     if e["kind"] == "impact":
@@ -91,8 +122,15 @@ def event_summary(e: dict) -> dict:
                    fractured=bool(f and f.fractured), margin=f.margin if f else None)
     elif e["kind"] == "detach":
         out.update(dm=e["dm"], dcm_mm=np.asarray(e["dcm_B"]) * 1e3)
-    elif e["kind"] in ("crew", "proximity", "recovery", "icing", "aero_overload", "rail_exit"):
-        out.update({k: v for k, v in e.items() if k not in out})
+    elif e["kind"] in ("crew", "proximity", "recovery", "icing", "aero_overload", "rail_exit",
+                       "leak", "cutoff", "flameout", "throttle", "exhaust", "noop", "staging", "orbit",
+                       "separation", "deploy", "ignition"):
+        out.update({k: v for k, v in e.items() if k not in out and k not in HEAVY_EVENT_KEYS})
+        if e.get("entities"):
+            out["entities"] = [{"name": x["name"], "kind": x["kind"], "mass": x["mass"]} for x in e["entities"]]
+        if e.get("handoff"):
+            h = e["handoff"]
+            out["handoff"] = {k: h[k] for k in ("mass", "perigee_km", "apogee_km", "inclination_deg", "tipoff_dps")}
     return out
 
 
@@ -149,8 +187,10 @@ class Run:
                 self.push("event", event_summary(e))
             if len(sim.log) > n_log:          # crew / proximity / recovery entries logged during the step
                 for e in sim.log[n_log:]:
-                    if e["kind"] in ("crew", "proximity", "recovery", "icing", "aero_overload", "rail_exit") \
-                            or (e["kind"] == "detach" and e.get("cause") == "aero_overload"):
+                    if e["kind"] in ("crew", "proximity", "recovery", "icing", "aero_overload", "rail_exit", "flameout", "throttle",
+                                     "exhaust", "orbit", "ignition") \
+                            or (e["kind"] == "detach" and e.get("cause") == "aero_overload") \
+                            or (e["kind"] == "cutoff" and e.get("label") == "orbit insertion"):
                         self.push("event", event_summary(e))
                 n_log = len(sim.log)
             p = sim.y[W][0]
@@ -169,7 +209,14 @@ class Run:
         if result.t[-1] > 1.0:
             rep = diagnose(nom, result, scn, parametric=self.parametric, sample_dt=0.2,
                            param_dt=0.05, budget_s=20.0)
-            self.push("report", rep.to_dict())
+            out = rep.to_dict()
+            from diagnostics.design_check import flight_findings
+            try:                     # advisory: a failure here must not cost the diagnosis report
+                out["findings"] = flight_findings(rep, result, scn.params.design, VISUAL_SOURCES.get(scn.params.preset))
+            except Exception as exc:  # noqa: BLE001
+                out["findings"] = []
+                out["findings_error"] = f"{type(exc).__name__}: {exc}"
+            self.push("report", out)
 
     def trigger(self, body):
         if self.sim is None:
@@ -190,7 +237,7 @@ class Run:
         Cn = quat_to_dcm(yn[Q])
         att = math.degrees(math.atan2(np.linalg.norm(np.cross(C[:, 0], Cn[:, 0])), C[:, 0] @ Cn[:, 0]))
         return {
-            "t": t, "alt": d["alt"], "speed": d["airspeed"], "q_kpa": d["q_dyn"] / 1e3, "mass": y[M],
+            "t": t, "alt": d["alt"], "speed": d["airspeed"], "q_kpa": d["q_dyn"] / 1e3, "mass": y[M], "mach": d["mach"],
             "thrust_kn": d["thrust"] / 1e3, "rates": y[W], "roll_deg": roll_deg,
             "aoa_deg": math.degrees(math.atan2(math.hypot(vb[1], vb[2]), vb[0])) if d["airspeed"] > 1 else 0.0,
             "elev_deg": math.degrees(math.asin(max(-1.0, min(1.0, C[:, 0] @ up)))),
@@ -200,6 +247,9 @@ class Run:
             "cm_mm": d["cm"] * 1e3, "parts": [s.part for s in dyn.vehicle.surfaces],
             "crew": self._crew_frame(sim),
             "wind": float(np.linalg.norm(dyn.weather.wind_enu(d["alt"]))) if dyn.weather is not None else None,
+            "propulsion": propulsion_frame(dyn, d),
+            "chute": dyn.chute_area(t),
+            "atm": atmosphere_frame(dyn, d),
         }
 
     @staticmethod
@@ -224,6 +274,26 @@ def _replace_run(run):
     return run
 
 
+def propulsion_config(p):
+    """Tanks and engine of a design with a propulsion section (None otherwise)."""
+    from physics.propulsion import PropulsionSystem
+    d = p.design
+    pr = PropulsionSystem.from_design(d, p, d.section("engine"))
+    if pr is None:
+        return None
+    return {"propellant": pr.propellant.get("label", pr.propellant.get("name")), "type": pr.kind,
+            "isp_sl": pr.isp_sl, "isp_vac": pr.isp_vac, "throttleable": not pr.solid,
+            "tanks": [{"name": t.name, "role": t.role, "capacity": t.capacity, "load": t.load} for t in pr.tanks]}
+
+
+def _visual_of(p, d):
+    """Scene model of a physics rocket design, with its real lift-off mass."""
+    if d.kind != "rocket":
+        return None
+    from physics.scenario import build_vehicle, launch_state
+    return to_visual_design(d, float(launch_state(p, build_vehicle(p))[13]))
+
+
 def config(design: str | None = None):
     b = select_backend()
     p = DesignParams.from_preset(design) if design else DesignParams()
@@ -231,8 +301,10 @@ def config(design: str | None = None):
     ranges = d.section("ui_ranges")
     params = {}
     for k, v in PARAM_SPECS.items():
-        if (k in CREW_PARAMS and not d.crewed) or (k in RECOVERY_PARAMS and not d.section("recovery")):
-            continue                               # sliders only for designs that have a crew / parachutes
+        if (k in CREW_PARAMS and not d.crewed) or (k in RECOVERY_PARAMS and not d.section("recovery")) \
+                or (k in PROPULSION_PARAMS and not d.section("propulsion")) \
+                or (k in SEPARATION_PARAMS and not d.section("separation")):
+            continue                               # sliders only for designs that have a crew / parachutes / tanks
         lo, hi, step = ranges.get(k, (v[1], v[2], v[3]))
         default = getattr(p, k)
         params[k] = {"label": v[0], "min": min(lo, default), "max": max(hi, default), "step": step, "unit": v[4],
@@ -248,6 +320,8 @@ def config(design: str | None = None):
             "crew": [{"name": x["name"], "mass_kg": x["mass_kg"], "pos_m": x["pos_m"], "g_tol_max": x["g_tol_max"],
                       "g_dose_limit": x["g_dose_limit"]} for x in d.passengers()],
             "hazards": d.section("mission").get("hazards", []),
+            "propulsion": propulsion_config(p),
+            "visual": _visual_of(p, d),       # the scene draws the flown vehicle (config/visual_design.py)
             "weather": d.section("environment").get("weather") if isinstance(d.section("environment").get("weather"), str)
             else ("custom" if d.section("environment").get("weather") else "calm"),
             "backend": {"name": b.name, "detail": b.detail, "cpus": os.cpu_count()}}
@@ -321,6 +395,31 @@ class Handler(BaseHTTPRequestHandler):
                 run = _replace_run(Run(scn, float(body.get("speed", 4.0)), bool(body.get("parametric", True)),
                                        bool(body.get("low_power", False))))
                 return self._json({"id": run.id})
+            if path == "/api/designs/visual/check":
+                # pre-launch checks of the 3D designer's rocket (diagnostics.design_check): a few ms
+                from diagnostics.design_check import prelaunch_findings
+                vd = body.get("design") or {}
+                findings, summary = prelaunch_findings(vd)
+                if summary:
+                    VISUAL_SOURCES[summary["name"]] = vd
+                return self._json({"ok": True, "findings": findings, "design": summary,
+                                   "blocked": any(f["severity"] == "critical" for f in findings)})
+            if path == "/api/designs/visual":
+                # the 3D scene's designer rocket → physics design; the name carries a content hash so
+                # an edited design never reuses a cached nominal flight of the old one
+                import hashlib
+                import json as _json
+                from config.visual_design import _slug, to_physics_design
+                vd = body.get("design") or {}
+                h = hashlib.sha1(_json.dumps(vd, sort_keys=True).encode()).hexdigest()[:8]
+                name = f"visual_{_slug(str(vd.get('name', 'design')))}_{h}"
+                try:
+                    doc = to_physics_design(vd, name, label=f"{vd.get('name', 'Tasarım')} (3B tasarım)")
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                d = register_design(doc, source="<3D designer>")
+                VISUAL_SOURCES[d.ref] = vd
+                return self._json({"ok": True, "design": d.summary(), "doc": doc})
             if path == "/api/designs":
                 name = str(body.get("filename") or "<uploaded>")
                 doc = body.get("doc")
