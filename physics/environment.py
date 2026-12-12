@@ -26,9 +26,9 @@ below ``rain_top_m``; Marshall–Palmer rain water W = 0.072 R^0.88 g/m³):
   shifting CM / inertia) and lowering fin lift slope (see ``EnvironmentMonitor``).
 
 Space weather (``SpaceWeather``): exospheric temperature
-T∞ = 379 + 3.24 F10.7 + 1.3 Ap K (Jacchia-type); above 120 km the thermospheric
-scale height H ∝ T∞, so relative to the reference T∞,ref (F10.7 = 150, Ap = 15)
-ρ/ρ_ref = exp((h − 120 km)(1/H_ref − 1/H)). Solar flux = 1361 W/m² × TSI scale / d²
+T∞ = 379 + 3.24 F10.7 + 1.3 Ap K (Jacchia-type); the thermosphere density relative to the
+reference (F10.7 = 150, Ap = 15) comes from physics.atmosphere (its temperature profile with
+T∞ shifted by the same Jacchia sensitivities). Weather winds fade out above the stratopause. Solar flux = 1361 W/m² × TSI scale / d²
 (d in AU), plus Earth albedo / long-wave IR and a solar-array degradation fraction
 (proton event). ``apply_satellite`` / ``apply_station`` map these onto the
 environment fields of the satellite and station designs.
@@ -58,6 +58,7 @@ SOLAR_FLUX = 1361.0
 _OMEGA_E = np.array([0.0, 0.0, OMEGA_EARTH])
 T_FREEZE, T_HOMOGENEOUS = 273.15, 233.15
 RHO_ICE = 917.0
+WIND_FADE_M = (50e3, 86e3)  # weather winds fade from the stratopause to the mesopause
 SHEAR_FLOOR_M = 150.0      # shear is judged above the surface layer (the power-law profile is not "shear")
 _TURB_SCALES = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0)        # λ / L
 
@@ -152,7 +153,15 @@ class Weather:
         return g
 
     def wind_enu(self, h: float) -> np.ndarray:
-        return self.mean_wind(h) + self.gust(h)
+        """Weather wind: tropospheric/stratospheric weather, faded out (C¹) between the stratopause
+        and the mesopause (WIND_FADE_M) — the mesospheric/thermospheric neutral winds act on air too
+        thin to matter and are not modelled."""
+        w = self.mean_wind(h) + self.gust(h)
+        lo, hi = WIND_FADE_M
+        if h > lo:
+            s = min((h - lo) / (hi - lo), 1.0)
+            w = w * (1.0 - s * s * (3.0 - 2.0 * s))
+        return w
 
     def wind_inertial(self, r_I) -> np.ndarray:
         """Wind relative to the rotating Earth at inertial position r_I, in inertial axes."""
@@ -167,10 +176,11 @@ class Weather:
         north = cross(up, east)
         return w[0] * east + w[1] * north + w[2] * up
 
-    def properties(self, h: float, delta_T: float = 0.0, density_scale: float = 1.0):
+    def properties(self, h: float, delta_T: float = 0.0, density_scale: float = 1.0,
+                   t_inf: float = atmosphere.T_INF_REF):
         """(T, p, ρ, a) with the weather's off-nominal atmosphere on top of the given dispersions."""
         T, p, rho, a = atmosphere.properties(h, self.delta_T + delta_T,
-                                             self.density_scale * self.pressure_scale * density_scale)
+                                             self.density_scale * self.pressure_scale * density_scale, t_inf)
         return T, p * self.pressure_scale, rho, a
 
     def rain_water(self, h: float) -> float:
@@ -210,8 +220,6 @@ def exospheric_temperature(f107: float, ap: float) -> float:
     return 379.0 + 3.24 * f107 + 1.3 * ap
 
 
-_T_REF = exospheric_temperature(150.0, 15.0)
-_H_PER_K = 59.7e3 / 1000.0           # m/K: atomic-oxygen scale height ≈ 60 km at T∞ = 1000 K
 
 
 @dataclass(frozen=True)
@@ -234,11 +242,14 @@ class SpaceWeather:
     def exospheric_T(self) -> float:
         return exospheric_temperature(self.f107, self.ap)
 
+    @property
+    def t_inf(self) -> float:
+        """Exospheric temperature of physics.atmosphere's thermosphere (US76-calibrated)."""
+        return atmosphere.exospheric_t_inf(self.f107, self.ap)
+
     def density_scale(self, alt: float) -> float:
-        if alt <= 120e3:
-            return 1.0
-        h_ref, h = _H_PER_K * _T_REF, _H_PER_K * self.exospheric_T
-        return math.exp((alt - 120e3) * (1.0 / h_ref - 1.0 / h))
+        """ρ / ρ_reference at ``alt`` (1 up to 120 km), from the hotter or cooler thermosphere."""
+        return atmosphere.solar_density_ratio(alt, self.t_inf)
 
     @property
     def flux_scale(self) -> float:
@@ -714,7 +725,7 @@ class EnvironmentMonitor:
         veh = dyn.vehicle
         asm = veh.assembly
         mp = dyn.propellant(y)
-        before = asm.properties(mp)
+        before = asm.properties(mp) if veh.propulsion is None else veh.mass_props(y)
         nose_x = self.design.section("geometry")["nose_x"] if self.design is not None else max(
             p.cm[0] for p in asm.parts)
         if self.base_cn is None:
@@ -749,7 +760,12 @@ class EnvironmentMonitor:
             thick = m_ice / (RHO_ICE * s.span * self.FIN_STRIP) if m_ice else 0.0
             f = max(self.ICED_LIFT_MIN, 1.0 - (1.0 - self.ICED_LIFT_MIN) * thick / self.ICE_LIFT_THICKNESS)
             surfaces.append(replace(s, cn_alpha=self.base_cn[s.part] * f))
-        after = new_asm.properties(mp)
+        if veh.propulsion is None:
+            after = new_asm.properties(mp)
+        else:
+            y_after = y.copy()
+            y_after[13] += dm_total
+            after = replace(veh, assembly=new_asm).mass_props(y_after)
         C = quat_to_dcm(y[6:10])
         m0 = float(y[13])
         v_drop = cross(_OMEGA_E, y[0:3]) + wind_I
@@ -783,7 +799,7 @@ class EnvironmentMonitor:
             return
         dyn, y = sim.dyn, sim.y
         veh = dyn.vehicle
-        cm = veh.assembly.properties(dyn.propellant(y)).cm
+        cm = dyn.mass_props(y).cm
         w = y[10:13]
         for s in veh.surfaces:
             f, _ = surface_force(s, v_air_B + cross(w, s.cp - cm), rho)

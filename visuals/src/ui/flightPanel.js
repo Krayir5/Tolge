@@ -25,6 +25,7 @@ const tr = (v, d = 0) => (Number.isFinite(v) ? v.toLocaleString('tr-TR', { maxim
 export const DESIGN_NAMES = {
   sounding_rocket: 'Sonda roketi (2,9 t)', crewed_hop: 'İnsanlı roket (2 yolcu)', high_school_rocket: 'Lise roketi (3,2 kg)',
   university_rocket: 'Üniversite roketi (25 kg)', sounding_rocket_heavy_payload: 'Sonda roketi + ağır yük',
+  liquid_sounding_rocket: 'Sıvı yakıtlı sonda roketi (LOX/RP-1)', university_rocket_apcp: 'Üniversite roketi, APCP yakıt modeli',
 };
 const WEATHER_NAMES = {
   calm: 'Sakin, açık', cold_dense_day: 'Soğuk, yoğun hava', crosswind: 'Kuvvetli yan rüzgâr', hot_day: 'Sıcak, ince hava',
@@ -129,7 +130,8 @@ export function createFlightPanel(root, deps) {
     const cfg = await link.config(st.design);
     st.partAngles = Object.fromEntries(((cfg && cfg.fins) || []).map((f) => [f.name, Math.atan2(f.z, f.y)]));
     st.id = t.id;
-    st.fx = createFlightFx(vehicleGeom(t.design, t.analysis), st.partAngles, windFrom(weather));
+    const v = (cfg && cfg.visual && deps.onVisual(t.id, cfg.visual)) || t;
+    st.fx = createFlightFx(vehicleGeom(v.design, v.analysis), st.partAngles, windFrom(weather));
     st.status = 'Fizik motoru hesaplıyor…';
     st.evPart = null;
     deps.onStart(t.id);
@@ -232,7 +234,7 @@ export function createFlightPanel(root, deps) {
   }
 
   function head(t) {
-    return `<header><span class="dot${live() ? ' on' : ''}"></span><strong>Fizik uçuşu</strong><span class="who">${esc(t.name)}</span>
+    return `<header><span class="dot${live() ? ' on' : ''}"></span><strong>Fizik uçuşu</strong><span class="who">${esc(st.fx && st.id === t.id ? DESIGN_NAMES[st.design] || st.design : t.name)}</span>
       <button type="button" class="close" data-act="hide" aria-label="Paneli kapat">×</button></header>`;
   }
 

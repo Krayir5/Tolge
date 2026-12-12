@@ -15,9 +15,11 @@
     <span class="chip">alt <b id="c-alt">0.00</b> km</span>
     <span class="chip">V <b id="c-v">0</b> m/s</span>
     <span class="chip">q <b id="c-q">0.0</b> kPa</span>
+    <span class="chip" title="atmospheric layer · air temperature · density · flow regime · stagnation heat flux">air <b id="c-atm">–</b></span>
     <span class="chip">m <b id="c-m">0</b> kg</span>
     <span class="chip">roll <b id="c-roll">0</b>°</span>
     <span class="chip">dev <b id="c-dev">0.0</b> m</span>
+    <span class="chip hidden" id="prop-chip">engine <b id="c-regime">off</b><span id="c-thr"></span> · <span id="c-tanks"></span></span>
     <span class="chip hidden" id="wind-chip" title="wind at the vehicle's altitude">wind <b id="c-wind">0</b> m/s</span>
     <span class="chip hidden" id="crew-chip" title="highest felt load on any passenger · cumulative G-dose">crew <b id="c-g">0.0</b> g · <b id="c-dose">0</b> g·s</span>
   </div>
@@ -57,6 +59,8 @@
         <button data-add="bird">+ Bird strike</button>
         <button data-add="debris">+ Debris graze</button>
         <button data-add="detach">+ Detach</button>
+        <button data-add="leak" class="prop-only hidden">+ Fuel leak</button>
+        <button data-add="cutoff" class="prop-only hidden">+ Engine cutoff</button>
       </div>
     </section>
 
@@ -67,6 +71,8 @@
         <button data-live="bird" disabled>Bird now</button>
         <button data-live="debris" disabled>Debris now</button>
         <button data-live="detach" disabled>Detach now</button>
+        <button data-live="leak" class="prop-only hidden" disabled>Leak now</button>
+        <button data-live="cutoff" class="prop-only hidden" disabled>Cutoff now</button>
       </div>
     </section>
 

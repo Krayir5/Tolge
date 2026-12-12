@@ -23,6 +23,8 @@ const VEHICLES = [
   { name: 'sounding_rocket', text: 'Bilimsel sonda roketi: atmosferin üstüne çıkıp düşer.' },
   { name: 'sounding_rocket_heavy_payload', text: 'Aynı sonda roketi, ağır faydalı yükle: daha alçak, daha yavaş.' },
   { name: 'crewed_hop', text: 'İki yolculu kısa uçuş: kabin G yükü, paraşütle iniş.' },
+  { name: 'liquid_sounding_rocket', text: 'Sıvı yakıtlı (LOX/RP-1) sonda roketi: ayrı tanklar, gaz kısma, yakıt çalkantısı.' },
+  { name: 'university_rocket_apcp', text: 'Üniversite roketi, motoru yanan APCP yakıt çubuğu olarak modellenmiş.' },
 ];
 const storedVehicle = () => {
   try {

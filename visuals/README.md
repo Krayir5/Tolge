@@ -398,8 +398,12 @@ Sayfa `server.py` ile açıldıysa, yerdeki bir aracı seçmek (`B` → listeden
 **Fizik uçuşu** panelini açar (`src/ui/flightPanel.js`).
 
 1. **Araç**: motorun roket tasarımları (`designs/presets`, `designs/custom`), Türkçe adlarla:
-   sonda roketi, lise roketi, üniversite roketi, 2 yolculu insanlı roket, ağır yüklü sonda roketi.
+   sonda roketi, lise roketi, üniversite roketi (katı yakıt; APCP yakıt çubuğu modeliyle de),
+   sıvı yakıtlı (LOX/RP-1) sonda roketi, 2 yolculu insanlı roket, ağır yüklü sonda roketi.
    Varsayılan, başlangıç ekranında seçilen araç cinsidir (`localStorage` → `mergen.flightDesign`).
+   Uçarken sahne seçilen aracın kendi modelini çizer: model sunucunun `/api/config` cevabındaki
+   `visual` alanından (`config/visual_design.py`) kurulur, yerleşimin modeli "Rampaya al" ile döner.
+   Konum çizimi `enu3` (rampadan düz çizgi uzaklığı) ile yapılır: uzak menzilde de doğru.
 2. **Hava**:
    - **Konuma göre** (varsayılan): rampanın bulunduğu yerin iklimi (`scene/climate.js`, bkz.
      [Kıtalar ve iklim](#kıtalar-ve-iklim)). Panel yeri, kıtayı ve koşulları yazar. Rampanın

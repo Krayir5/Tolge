@@ -211,7 +211,7 @@ class CrewMonitor:
             if e.get("kind") != "impact" or not e["result"].occurred:
                 continue
             res = e["result"]
-            props = sim.dyn.vehicle.assembly.properties(sim.dyn.propellant(y_before))
+            props = sim.dyn.mass_props(y_before)
             tau = max(float(res.contact_time), 1e-4)
             for p in self.spec.passengers:
                 rho = self._seats[p.name] - props.cm
@@ -236,17 +236,24 @@ class CrewMonitor:
         alt0 = float(np.linalg.norm(y0[R]) - R_EARTH)
         alt1 = float(np.linalg.norm(y1[R]) - R_EARTH)
         self.max_alt = max(self.max_alt, alt1)
-        if alt1 > AIRBORNE_M:
+        from .ground import Hull                  # contact on the whole hull (physics/ground.py)
+        veh = sim.dyn.vehicle
+        if getattr(self, "_hull", None) is None:
+            self._hull = Hull(veh, getattr(self, "hull_length", None))
+        h0 = self._hull.lowest(y0, veh)
+        h1 = self._hull.lowest(y1, veh)
+        if h1 > AIRBORNE_M:
             self.airborne = True
         vr1 = float(y1[V] @ y1[R]) / np.linalg.norm(y1[R])
-        burning = sim.dyn.vehicle.engine is not None and sim.dyn.propellant(y1) > 0
+        burning = sim.dyn.engine_on(t1, y1)
         if self.airborne and self.apogee_t is None and vr1 < 0 and not burning:   # avionics: apogee after burnout
             self.apogee_t = float(t1)
         self._recovery(sim, t1, y1, alt1)
         if self.spec.hazards:
             self._hazards(sim, t0, y0, t1, y1)
-        if self.airborne and alt1 <= 0.0 < alt0 and not self.terminated:
-            self._touchdown(sim, t0, y0, t1, y1, alt0 / (alt0 - alt1))
+        from .ground import SINK_M
+        if not self.terminated and ((self.airborne and h1 <= 0.0 < h0) or (not self.airborne and h1 < -SINK_M)):
+            self._touchdown(sim, t0, y0, t1, y1, h0 / (h0 - h1), h0, h1)
 
     def _g_loads(self, sim, t0, y0, t1, y1, dt):
         g0 = self._g_cache[1] if self._g_cache is not None and self._g_cache[0] == t0 else accel_gravity(y0[R], j2=True)
@@ -258,7 +265,7 @@ class CrewMonitor:
         f_B = C.T @ f_I
         w = 0.5 * (y0[W] + y1[W])
         wdot = (y1[W] - y0[W]) / dt
-        cm = sim.dyn.vehicle.assembly.properties(sim.dyn.propellant(y1)).cm    # cached CM/inertia per mass
+        cm = sim.dyn.mass_props(y1).cm
         tm = 0.5 * (t0 + t1)
         for p in self.spec.passengers:
             rho = self._seats[p.name] - cm
@@ -319,7 +326,7 @@ class CrewMonitor:
             elif speed > sp.impact_injury_mps:
                 self._escalate(sim, p, "injury", cause, t, speed, sp.impact_injury_mps, unit="m/s", **extra)
 
-    def _touchdown(self, sim, t0, y0, t1, y1, s):
+    def _touchdown(self, sim, t0, y0, t1, y1, s, h0=None, h1=None):
         t = t0 + s * (t1 - t0)
         speed = (1 - s) * self._speed_rel(y0) + s * self._speed_rel(y1)
         up = y1[R] / np.linalg.norm(y1[R])
@@ -331,6 +338,8 @@ class CrewMonitor:
         self._log(sim, {"kind": "proximity", "t": t, "hazard": "surface", "event": "touchdown", "distance": 0.0,
                         "speed": speed, "outcome": outcome})
         self._crew_impact(sim, t, speed, "ground_impact")
+        from .ground import touchdown_state       # the surface is solid: end the flight on it
+        _, sim.t, sim.y, _, _ = touchdown_state(t0, y0, t1, y1, h0, h1)
         self.terminated = True
 
     def _hazards(self, sim, t0, y0, t1, y1):

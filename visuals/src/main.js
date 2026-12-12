@@ -363,6 +363,13 @@ let flightPanel = null; // ui/flightPanel.js, created with the HUD below
 // Mesh of a flying vehicle that lost fins (its preset's mesh stays whole for the others).
 const lostMeshKey = (p) => (isCurrent(p) ? 'current@lost' : `${p.vehicle}@${p.id}`);
 const placedIds = new Set(); // scene nodes created for placements
+// Placement id -> the flown engine design's own model ({ design, analysis, key }; ui/server.py
+// config "visual", config/visual_design.py): a liquid sounding rocket flight draws that rocket.
+const flown = new Map();
+const sizeTo = (c, an) => {
+  const half = Math.max(an.totals.length, an.totals.finSpan) / 2;
+  Object.assign(c, { meshScale: unitsPerMetre, radius: half * unitsPerMetre, realRadiusKm: half / 1000 });
+};
 const presetAnalyses = new Map();
 const presetAnalysis = (key) => {
   if (!presetAnalyses.has(key)) presetAnalyses.set(key, analyzeDesign(presets[key]));
@@ -406,10 +413,10 @@ function syncPlacements() {
     const c = node.cfg;
     c.name = describe(p).name;
     if (p.type === 'vehicle') {
-      const an = presetAnalysis(p.vehicle);
+      const fl = flown.get(p.id), an = fl ? fl.analysis : presetAnalysis(p.vehicle);
       const size = an.ok ? Math.max(an.totals.length, an.totals.finSpan) / 2 : 5;
       const lost = flightPanel && flightPanel.lostFins(p.id);
-      Object.assign(c, { meshKey: lost ? lostMeshKey(p) : p.vehicle, analysis: an, meshScale: unitsPerMetre, radius: size * unitsPerMetre, realRadiusKm: size / 1000 });
+      Object.assign(c, { meshKey: lost ? lostMeshKey(p) : fl ? fl.key : p.vehicle, analysis: an, meshScale: unitsPerMetre, radius: size * unitsPerMetre, realRadiusKm: size / 1000 });
       c.ground = groundOf(p, liftOf(an));
       if (renderer && an.ok && !renderer.hasVehicle(p.vehicle)) renderer.setVehicle(buildRocketMesh(presets[p.vehicle], an), p.vehicle);
     } else {
@@ -423,8 +430,10 @@ function syncPlacements() {
     removeNode(scene, id);
     placedIds.delete(id);
   }
-  vehicleNode.cfg.meshKey = current && flightPanel && flightPanel.lostFins(current.id) ? lostMeshKey(current) : undefined;
-  if (current) vehicleNode.cfg.ground = groundOf(current, liftOf(analysis.ok ? analysis : null) || (vehicleNode.cfg.ground ? vehicleNode.cfg.ground.liftM : 0));
+  const fc = current && flown.get(current.id);
+  vehicleNode.cfg.meshKey = current && flightPanel && flightPanel.lostFins(current.id) ? lostMeshKey(current) : fc ? fc.key : undefined;
+  if (fc || analysis.ok) sizeTo(vehicleNode.cfg, fc ? fc.analysis : analysis);
+  if (current) vehicleNode.cfg.ground = groundOf(current, liftOf(fc ? fc.analysis : analysis.ok ? analysis : null) || (vehicleNode.cfg.ground ? vehicleNode.cfg.ground.liftM : 0));
   else delete vehicleNode.cfg.ground;
   const sel = placements.find((p) => p.id === place.selectedId);
   if (renderer) renderer.selectedId = place.open && sel ? nodeIdOf(sel) : null;
@@ -826,7 +835,7 @@ placePanel.render();
 // (visuals/server.py), launched from its latitude in the winds placed over the pad or an engine
 // weather. Each frame sets the node's pose relative to its pad (scene.js groundPose, ground.flight)
 // and the effects drawn around it (scene/flightFx.js).
-const vehicleOf = (p) => (isCurrent(p) ? { design, analysis } : { design: presets[p.vehicle], analysis: presetAnalysis(p.vehicle) });
+const vehicleOf = (p) => flown.get(p.id) || (isCurrent(p) ? { design, analysis } : { design: presets[p.vehicle], analysis: presetAnalysis(p.vehicle) });
 flightPanel = createFlightPanel(hud.flightRoot, {
   target() {
     const sel = placements.find((q) => q.id === place.selectedId && q.type === 'vehicle');
@@ -850,7 +859,20 @@ flightPanel = createFlightPanel(hud.flightRoot, {
     focusPlacement(id);
     orbit.targetDistance *= 3; // wide enough for the path, the arrows and the compass on the pad
   },
-  onReset: () => commit(),
+  onReset(id) {
+    flown.delete(id);
+    commit();
+  },
+  // The engine design about to fly has its own model: draw it in place of the placement's.
+  onVisual(id, vis) {
+    const an = vis && analyzeDesign(vis);
+    if (!an || !an.ok || !renderer) return null;
+    const v = { design: vis, analysis: an, key: `fly@${id}` };
+    renderer.setVehicle(buildRocketMesh(vis, an), v.key);
+    flown.set(id, v);
+    syncPlacements();
+    return v;
+  },
   setLostFins(id, lost) {
     const p = placements.find((q) => q.id === id);
     if (!p || !renderer) return;

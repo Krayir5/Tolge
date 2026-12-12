@@ -265,14 +265,20 @@ def debris_strike(t, part="solar_array_p", mass=0.002, speed=8000.0, angle_deg=1
 
 
 def orbital_event(design: SatDesign = SatDesign(), events=(), t_end: float = 60.0, dt: float = 0.5,
-                  joint_strength: float = 2e3) -> SimResult:
+                  joint_strength: float = 2e3, initial: dict | None = None) -> SimResult:
     """Free-flying satellite with in-orbit impact/detachment events (reuses the
-    flight simulator: exact Δm, Δr_cm, ΔI and momentum bookkeeping)."""
+    flight simulator: exact Δm, Δr_cm, ΔI and momentum bookkeeping).
+    ``initial``: a deployment handoff (physics.separation) — start from its r, v, attitude and
+    tip-off rates instead of the design's circular orbit."""
     veh = satellite_vehicle(design, joint_strength)
     dyn = Dynamics(veh, gravity="j2", atmosphere_on=False, earth_rotation=False)
     y0 = np.zeros(STATE_SIZE)
     y0[0:6] = env.orbit_initial_state(design.altitude, design.inclination_deg)[0]
     y0[6:10] = quat_from_axis_angle([0, 0, 1.0], 0.0)
+    if initial is not None:
+        y0[0:3], y0[3:6] = np.asarray(initial["r"], float), np.asarray(initial["v"], float)
+        y0[6:10] = np.asarray(initial["q"], float)
+        y0[10:13] = np.asarray(initial["omega_B"], float)
     y0[13] = veh.assembly.properties().mass
     return simulate(dyn, y0, 0.0, t_end, dt, events=events)
 

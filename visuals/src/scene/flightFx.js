@@ -105,10 +105,11 @@ export function createFlightFx(geom, partAngles = {}, windFromDeg = null) {
 
 // A telemetry frame arrived (wallS: performance.now() / 1000).
 export function fxFrame(fx, f, wallS) {
-  const pose = { enuM: f.enu, nose: f.axes_enu[0], side: f.axes_enu[1] };
+  const enu = f.enu3 || f.enu; // enu3: straight-line offset (visuals/server.py), right far downrange
+  const pose = { enuM: enu, nose: f.axes_enu[0], side: f.axes_enu[1] };
   const prev = fx.frames[fx.frames.length - 1];
   if (prev && f.t > prev.t) {
-    const v = mul(sub(f.enu, prev.pose.enuM), 1 / (f.t - prev.t));
+    const v = mul(sub(enu, prev.pose.enuM), 1 / (f.t - prev.t));
     fx.vel = prev.t > 0 ? lerp(fx.vel, v, 0.5) : v;
     fx.speed = len(fx.vel);
   }
@@ -118,7 +119,7 @@ export function fxFrame(fx, f, wallS) {
   fx.chute = (f.crew && f.crew.chute) || 0;
   fx.wind = f.wind || 0;
   const last = fx.trail[fx.trail.length - 1], step = Math.max(fx.geom.length * 0.25, 0.5);
-  if (!last || len(sub(f.enu, last.p)) >= step) fx.trail.push({ p: f.enu, powered: fx.thrust > 0.02 });
+  if (!last || len(sub(enu, last.p)) >= step) fx.trail.push({ p: enu, powered: fx.thrust > 0.02 });
   if (fx.trail.length > MAX_TRAIL) fx.trail.splice(0, fx.trail.length - MAX_TRAIL);
   if (f.enu_nom) {
     const ln = fx.nominal[fx.nominal.length - 1];

@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .atmosphere import assess as assess_atmosphere
+from .atmosphere import solar_counterfactual
 from .attribution import event_attribution, parameter_attribution, term_attribution
 from .residuals import CHANNELS, ROTATIONAL, compute_residuals
 
@@ -58,6 +60,9 @@ class DiagnosisReport:
     recommendations: list = field(default_factory=list)
     crew: object = None             # diagnostics.crew.CrewReport for crewed / hazard / recovery designs
     weather: object = None          # diagnostics.weather.WeatherReport when the weather was not calm
+    propulsion: object = None       # diagnostics.propulsion.PropulsionReport for designs with a propulsion section
+    separation: object = None       # diagnostics.separation.SeparationReport for designs with a separation section
+    atmosphere: object = None       # diagnostics.atmosphere.AtmosphereReport: layers flown, onset layer, solar effect
 
     def to_dict(self):
         t = {k: v for k, v in self.terms.items() if k != "series"}
@@ -66,18 +71,24 @@ class DiagnosisReport:
                 "events": self.events, "terms": t, "params": self.params, "phase_share": self.phase_share,
                 "root_cause": self.root_cause, "recommendations": self.recommendations, "text": self.text(),
                 "crew": self.crew.to_dict() if self.crew is not None else None,
-                "weather": self.weather.to_dict() if self.weather is not None else None}
+                "weather": self.weather.to_dict() if self.weather is not None else None,
+                "propulsion": self.propulsion.to_dict() if self.propulsion is not None else None,
+                "separation": self.separation.to_dict() if self.separation is not None else None,
+                "atmosphere": self.atmosphere.to_dict() if self.atmosphere is not None else None}
 
     def text(self):
-        parts = [x.text() for x in (self.crew, self.weather) if x is not None]
-        return "\n\n".join(parts + [self._text()])
+        parts = [x.text() for x in (self.crew, self.separation, self.propulsion, self.weather) if x is not None]
+        tail = [self.atmosphere.text()] if self.atmosphere is not None else []
+        return "\n\n".join(parts + [self._text()] + tail)
 
     def _text(self):
         if not self.anomaly:
             return "NO ANOMALY: all residual channels stayed below detection thresholds."
         f = self.final
         L = [f"ROOT CAUSE: {self.root_cause['summary']}",
-             f"Onset t={self.onset_t:.2f}s in phase '{self.onset_phase}' (first channel: {self.onset_channel}).",
+             f"Onset t={self.onset_t:.2f}s in phase '{self.onset_phase}'"
+             + (f", {self.root_cause['layer']}" if self.root_cause.get("layer") else "")
+             + f" (first channel: {self.onset_channel}).",
              f"Final deviation: radial {f['pos_radial']:+.1f} m, along {f['pos_along']:+.1f} m, cross {f['pos_cross']:+.1f} m; "
              f"attitude {f['att_err']:.2f}°, roll {f['roll_angle']:+.1f}°, roll rate {f['roll_rate']:+.3f} rad/s."]
         tr, ro = self.terms["dominant_translational"], self.terms["dominant_rotational"]
@@ -118,9 +129,19 @@ def diagnose(nominal, actual, scenario=None, *, parametric: bool = True, sample_
         from .weather import diagnose_weather
         calm = scenario.calm().run()
         rep.weather = diagnose_weather(scenario, actual, calm)
+    if scenario is not None and actual.propulsion is not None:
+        from .propulsion import _nominal_params, diagnose_propulsion
+        same = scenario.params == _nominal_params(scenario.params)
+        rep.propulsion = diagnose_propulsion(scenario, actual, nominal if same and nominal.propulsion else None,
+                                             budget_s=budget_s)
+    if scenario is not None and actual.separation is not None:
+        from .separation import diagnose_separation
+        rep.separation = diagnose_separation(scenario, actual, budget_s=budget_s)
     if crew and scenario is not None and actual.crew is not None:
         from .crew import diagnose_crew
         rep.crew = diagnose_crew(scenario, actual, budget_s=budget_s, calm=calm)
+    if scenario is not None and rep.atmosphere is not None:
+        solar_counterfactual(scenario, actual, rep.atmosphere, budget_s=budget_s)
     return rep
 
 
@@ -131,10 +152,15 @@ def _diagnose(nominal, actual, scenario=None, *, parametric: bool = True, sample
     labels = phase_labels(res.nominal_tel)
     final = {c: float(res.values[c][-1]) for c in CHANNELS}
     events = event_attribution(actual)
+    dyn0 = actual.dynamics_at(0.0)
+    t_inf = dyn0.atm_t_inf
+    wx_on = dyn0.weather is not None and dyn0.weather.active
     if onset_t is None:
-        return DiagnosisReport(False, None, None, None, final, res.summary(), events, {
+        rep = DiagnosisReport(False, None, None, None, final, res.summary(), events, {
             "dominant_translational": None, "dominant_rotational": None}, None, {},
             {"kind": "none", "summary": "no anomaly"})
+        rep.atmosphere = assess_atmosphere(res, None, None, t_inf, wx_on)
+        return rep
 
     onset_phase = labels[int(np.searchsorted(res.times, onset_t))]
     terms = term_attribution(nominal, actual, res.times)
@@ -205,5 +231,10 @@ def _diagnose(nominal, actual, scenario=None, *, parametric: bool = True, sample
 
     if abs(final["roll_rate"]) > 0.1 and actual.dynamics.control_torque is not None:
         recs.append("Residual roll rate > 0.1 rad/s: RCS roll authority is saturated; increase control torque.")
-    return DiagnosisReport(True, onset_t, onset_ch, onset_phase, final, res.summary(), events, terms, params,
-                           phase_growth(res, labels), cause, recs)
+    atm = assess_atmosphere(res, onset_t, terms, t_inf, wx_on)
+    cause["layer"] = atm.onset_layer
+    cause["layer_mechanism"] = atm.mechanism
+    rep = DiagnosisReport(True, onset_t, onset_ch, onset_phase, final, res.summary(), events, terms, params,
+                          phase_growth(res, labels), cause, recs)
+    rep.atmosphere = atm
+    return rep
