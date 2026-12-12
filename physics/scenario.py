@@ -25,6 +25,23 @@ from .vehicle import STATE_SIZE, Dynamics, Engine, Vehicle
 DEFAULT_PRESET = "sounding_rocket"
 
 
+# physical domain of each parameter: (lower, upper, lower bound strict). Not the UI slider ranges.
+_PARAM_DOMAIN = {
+    **{k: (0.0, np.inf, False) for k in (
+        "thrust_scale", "body_cd_scale", "fin_cn_alpha_scale", "control_torque_max", "geomag_ap",
+        "target_perigee_km", "target_apogee_km", "chute_area_scale", "propellant_load_scale",
+        "slosh_damping_scale", "sep_impulse_scale", "stage_sep_extra_delay_s", "stage_sep_timer_s",
+        "fairing_alt_km", "nozzle_exit_pressure_scale", "atm_density_scale")},   # 0 air = vacuum test
+    **{k: (0.0, np.inf, True) for k in (
+        "isp_scale", "fin_strength", "chute_inflation_scale", "mixture_ratio_scale",
+        "solar_f107")},
+    "launch_lat_deg": (-90.0, 90.0, False),
+    "pitch_kick_deg": (0.0, 90.0, False),
+    "fairing_asymmetry": (0.0, 1.0, False),
+    "atm_delta_T": (-150.0, 150.0, False),
+}
+
+
 @dataclass(frozen=True)
 class DesignParams:
     thrust_scale: float = 1.0          # × 60 kN
@@ -63,6 +80,28 @@ class DesignParams:
     stage_sep_timer_s: float = 0.0      # > 0: a timer separates stage 1 this long after lift-off ignition
     fairing_alt_km: float = 0.0         # > 0: fairing jettison altitude instead of the design's
     preset: str = DEFAULT_PRESET       # design file (airframe) these parameters apply to
+
+    def __post_init__(self):
+        """Every parameter must be a finite number inside its physical domain: a NaN or a negative
+        scale would otherwise surface later as a NaN state or an obscure index error."""
+        probs = []
+        for f in fields(self):
+            if f.name == "preset":
+                continue
+            v = getattr(self, f.name)
+            if isinstance(v, bool) or not isinstance(v, (int, float, np.floating, np.integer)):
+                probs.append(f"{f.name}: must be a number (got {v!r})")
+                continue
+            if not np.isfinite(v):
+                probs.append(f"{f.name}: must be finite (got {v!r})")
+                continue
+            lo, hi, strict = _PARAM_DOMAIN.get(f.name, (-np.inf, np.inf, False))
+            if (v <= lo if strict else v < lo) or v > hi:
+                rng = f"{'>' if strict else '≥'} {lo:g}" + (f" and ≤ {hi:g}" if np.isfinite(hi) else "")
+                probs.append(f"{f.name}: must be {rng} (got {v:g})")
+        if probs:
+            from config import DesignError
+            raise DesignError(f"parameters for '{self.preset}'", probs, what="parameters")
 
     def with_(self, **kw) -> "DesignParams":
         return replace(self, **kw)
@@ -199,7 +238,10 @@ def gravity_turn(max_torque: float, wn: float = 0.8, zeta: float = 0.8, steer_af
     air-relative speed passes ``steer_after_mps`` the nose is driven onto the air-relative velocity,
     M = I·(ωn² e − 2ζωn ω), e = body-frame rotation from the nose to the target direction,
     |M| ≤ max_torque per axis. Below that speed only the rates are damped, so the pitch kick sets the
-    turn and gravity bends the trajectory over (gravity turn). Above the atmosphere (blend over
+    turn and gravity bends the trajectory over (gravity turn). Until then the launch attitude
+    (the pitch-kicked nose, held fixed to the Earth) is held: without it a crosswind at lift-off
+    swings a statically unstable rocket off its kick while it is too slow to steer, and the gravity
+    turn then amplifies that tilt into a trajectory flat enough to break the vehicle at max-q. Above the atmosphere (blend over
     VACUUM_STEER_KM) the target becomes the local horizon in the plane of motion, which builds orbital
     speed; physics.guidance cuts the engine at the target orbit. With a target orbit, physics.guidance
     also writes ``cmd["sin_pitch"]`` each step (held over the step): the vacuum target is then pitched
@@ -208,13 +250,23 @@ def gravity_turn(max_torque: float, wn: float = 0.8, zeta: float = 0.8, steer_af
     if max_torque <= 0:
         return None
     w_e = np.array([0.0, 0.0, OMEGA_EARTH])
+    hold = {}                                    # launch nose direction, Earth-fixed
 
     def ctrl(t, y, props):
         C = quat_to_dcm(y[6:10])
         v_rel = y[3:6] - np.cross(w_e, y[0:3])
         sp = float(np.linalg.norm(v_rel))
         e = np.zeros(3)
-        if sp > steer_after_mps:
+        if "n" not in hold:
+            c, s_ = np.cos(OMEGA_EARTH * t), np.sin(OMEGA_EARTH * t)
+            n = C[:, 0]
+            hold["n"] = np.array([c * n[0] + s_ * n[1], -s_ * n[0] + c * n[1], n[2]])
+        if sp <= steer_after_mps:
+            c, s_ = np.cos(OMEGA_EARTH * t), np.sin(OMEGA_EARTH * t)
+            n = hold["n"]
+            target = np.array([c * n[0] - s_ * n[1], s_ * n[0] + c * n[1], n[2]])
+            e = C.T @ np.cross(C[:, 0], target)
+        else:
             target = v_rel / sp
             alt_km = (float(np.linalg.norm(y[0:3])) - R_EARTH) / 1e3
             lo, hi = VACUUM_STEER_KM
@@ -409,6 +461,9 @@ class Obstacle:
                       (self.v_east, self.v_north, self.v_up))
 
 
+SPACE_DT_FACTOR = 2.0    # step multiplier above 100 km (physics.simulator.SPACE_ALT_M); 1 = off
+
+
 @dataclass(frozen=True)
 class Scenario:
     params: DesignParams = DesignParams()
@@ -420,6 +475,7 @@ class Scenario:
     weather: object = None          # None: the design's environment.weather (else calm); or a preset name,
                                     # file path, dict or physics.environment.Weather
     launch_rail: bool | None = None  # None: on when the weather is not calm (calm keeps the legacy free launch)
+    terrain: object = None          # None: flat ground at pad height; or physics.terrain.Terrain / its dict
 
     @classmethod
     def for_design(cls, params: DesignParams, events=(), **kw) -> "Scenario":
@@ -439,6 +495,11 @@ class Scenario:
     def rail_on(self) -> bool:
         return self.resolved_weather().active if self.launch_rail is None else bool(self.launch_rail)
 
+    def resolved_terrain(self):
+        """physics.terrain.Terrain for the ground contact, or None (flat ground at pad height)."""
+        from .terrain import Terrain
+        return Terrain.from_dict(self.terrain)
+
     def resolved_weather(self):
         from .environment import load
         return design_weather(self.params.design) if self.weather is None else load(self.weather, "weather")
@@ -457,6 +518,7 @@ class Scenario:
             dyn = dyn.with_vehicle(replace(dyn.vehicle, propulsion=pr.with_(omega_max=min(60.0, 1.2 / self.dt))))
         y0 = launch_state(self.params, dyn.vehicle)
         design = self.params.design
+        terrain = self.resolved_terrain()
         monitors = []
         if wx.active:
             from .environment import EnvironmentMonitor
@@ -473,11 +535,15 @@ class Scenario:
                 r0, up, _, _ = pad_frame(self.params.launch_lat_deg)
                 cm = CrewMonitor(spec, r0, up)
                 cm.hull_length = design.section("geometry").get("length")
+                cm.terrain = terrain
                 monitors.append(cm)
                 crew = True
         if not crew:                             # the crew monitor ends crewed flights at touchdown itself
             from .ground import GroundMonitor
-            monitors.append(GroundMonitor(length=design.section("geometry").get("length")))
+            monitors.append(GroundMonitor(length=design.section("geometry").get("length"), terrain=terrain))
+        if design.kind == "rocket":                # fins torn off in calm air too; nose breakup (physics/structure.py)
+            from .structure import StructureMonitor
+            monitors.append(StructureMonitor(design.section("geometry"), fins=not wx.active))
         if self.params.target_apogee_km > 0 and design.section("control").get("mode") == "gravity_turn":
             from .guidance import OrbitCutoff
             monitors.append(OrbitCutoff(self.params.target_perigee_km, self.params.target_apogee_km,
@@ -487,7 +553,8 @@ class Scenario:
             tgt = (self.params.target_perigee_km, self.params.target_apogee_km) if self.params.target_apogee_km > 0 else None
             monitors.append(SeparationMonitor(SeparationConfig.from_design(design, self.params), tgt))
         return Simulation(dyn, y0, 0.0, self.dt, events=[e.to_sim(design) for e in self.events],
-                          guard=guard, record_every=record_every, monitors=monitors)
+                          guard=guard, record_every=record_every, monitors=monitors,
+                          space_dt=self.dt * SPACE_DT_FACTOR)
 
     def run(self, guard: RunGuard | None = None, record_every: int = 1) -> SimResult:
         return self.simulation(guard, record_every).run_until(self.t_end)

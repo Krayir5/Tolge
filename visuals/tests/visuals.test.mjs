@@ -315,7 +315,7 @@ import { cross as vcross, sub as vsub, dot as vdot } from '../src/core/math.js';
 import { sphereDirections } from '../src/textures/procedural.js';
 
 test('terrain matches the baked texture: same land/sea at texel centres, finite heights', () => {
-  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const tex = bakeTexture({ type: 'earth', seed: 7 }, 64);
   const T = createEarthTerrain({ seed: 7, detailOctaves: 4 }, tex.meta.thresholds);
   const dirs = sphereDirections(tex.width, tex.height);
   let agree = 0, n = 0, land = 0, area = 0; // land share weighted by cos(lat): the grid oversamples the poles
@@ -334,7 +334,7 @@ test('terrain matches the baked texture: same land/sea at texel centres, finite 
 });
 
 test('surface patch: centred under the camera, outward winding, reaches past the horizon, rebuilds on move', () => {
-  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const tex = bakeTexture({ type: 'earth', seed: 7 }, 64);
   const T = createEarthTerrain({ seed: 7, detailOctaves: 4 }, tex.meta.thresholds);
   const R = 6371000, c = [0.3, 0.5, 0.81];
   const p = buildPatch(T, c, 2000, R, 16, 24);
@@ -352,7 +352,7 @@ test('surface patch: centred under the camera, outward winding, reaches past the
 });
 
 test('surface patch near the ground on a hill: fine rings, mesh stays below an eye 5 m up', () => {
-  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const tex = bakeTexture({ type: 'earth', seed: 7 }, 64);
   const T = createEarthTerrain({ seed: 7 }, tex.meta.thresholds);
   const R = 6371000;
   // A hill: first land point above 300 m on a coarse lat/lon scan.
@@ -386,7 +386,7 @@ import { createEarthTerrain as makeTerrain } from '../src/terrain/earthTerrain.j
 
 const earthTerrain = (() => {
   let t = null;
-  return () => (t ||= makeTerrain({ seed: 7 }, bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64).meta.thresholds));
+  return () => (t ||= makeTerrain({ seed: 7 }, bakeTexture({ type: 'earth', seed: 7 }, 64).meta.thresholds));
 })();
 const latLon = (la, lo) => {
   const D = Math.PI / 180;
@@ -436,7 +436,7 @@ test('groundPose: heading and tilt lean the nose from the base, camera frame sta
 
 test('tree scatter: fixed to the ground, nothing in clearings, chunks fit Uint16', () => {
   const T = earthTerrain(), R = 6371000;
-  const c = latLon(-2, -81); // forest in this seed
+  const c = latLon(-3.5, -62); // Amazon rainforest
   const a = buildScatter(T, c, R, { radiusM: 400 });
   assert.ok(a && a.trees > 50, 'forest grows trees');
   for (const ch of a.chunks) assert.ok(ch.positions.length / 3 < 65536 && ch.indices.every((i) => i < ch.positions.length / 3));
@@ -517,4 +517,201 @@ test('viewport draws only the active physics vehicle and physics-driven craft', 
   assert.equal(drawnInViewport(v), false);                                 // not the active vehicle yet
   v.cfg.active = true;
   assert.equal(drawnInViewport(v), true);
+});
+
+// --- Physics flight effects (scene/flightFx.js) ---
+import { vehicleGeom, finNear, partPoint, bodyToEnu, heading, createFlightFx, fxFrame, fxEvent, fxPrimitives } from '../src/scene/flightFx.js';
+
+const flyGeom = () => {
+  const d = presets['sonda-roketi'];
+  return { d, an: analyzeDesign(d), geom: vehicleGeom(d, analyzeDesign(d)) };
+};
+const ANGLES = { fin_py: 0, fin_pz: Math.PI / 2, fin_my: Math.PI, fin_mz: -Math.PI / 2 };
+const upFrame = (t, enu, extra = {}) => ({ t, enu, axes_enu: [[0, 0, 1], [1, 0, 0]], thrust_kn: 10, ...extra });
+
+test('flight fx: physics fins map to the drawn fins by angle, nose otherwise', () => {
+  const { geom } = flyGeom();
+  assert.ok(geom.fins.length >= 3 && geom.length > 0);
+  const f = finNear(geom, Math.PI / 2);
+  assert.ok(Math.abs(Math.atan2(Math.sin(f.angle - Math.PI / 2), Math.cos(f.angle - Math.PI / 2))) <= Math.PI / geom.fins.length + 1e-9);
+  const p = partPoint(geom, 'fin_py', ANGLES);
+  assert.ok(p.fin && p.point[1] > 0 && Math.abs(p.point[2]) < 1e-9); // +y fin: starboard
+  assert.deepEqual(partPoint(geom, 'core', ANGLES).point, [geom.length, 0, 0]);
+});
+
+test('flight fx: body frame to pad ENU and compass headings', () => {
+  const pose = { enuM: [1, 2, 3], nose: [0, 0, 1], side: [1, 0, 0] }; // standing, starboard east
+  close(bodyToEnu(pose, [5, 0, 0]), [1, 2, 8]);
+  close(bodyToEnu(pose, [0, 1, 0]), [2, 2, 3]);
+  close(bodyToEnu(pose, [0, 0, 1]), [1, 3, 3]); // +z = nose × starboard = north here
+  assert.deepEqual([heading([1, 0, 0]).deg, heading([1, 0, 0]).point], [90, 'D']);
+  assert.equal(heading([0, -1, 0]).point, 'G');
+  assert.equal(heading([-1, 1, 0]).point, 'KB');
+});
+
+test('flight fx: detach hides the fin once and throws it off; primitives stay finite', () => {
+  const { geom } = flyGeom();
+  const fx = createFlightFx(geom, ANGLES, 270);
+  fxFrame(fx, upFrame(0, [0, 0, 0]), 0);
+  fxFrame(fx, upFrame(1, [0, 0, 50], { wind: 8, crew: { chute: 30 } }), 1);
+  close(fx.vel, [0, 0, 50]);
+  const lost = fxEvent(fx, { kind: 'detach', t: 1, part: 'fin_pz' }, 1);
+  assert.equal(lost, finNear(geom, Math.PI / 2).index);
+  assert.equal(fxEvent(fx, { kind: 'detach', t: 1.1, part: 'fin_pz' }, 1.1), null);
+  assert.equal(fx.pieces.length, 1);
+  assert.equal(fxEvent(fx, { kind: 'impact', t: 1, part: 'fin_py', label: 'bird strike' }, 1), null);
+  const prims = fxPrimitives(fx, 1.05);
+  assert.ok(prims.some((p) => p.mode === 'tris' && p.additive)); // flame
+  assert.ok(prims.filter((p) => p.mode === 'tris' && !p.additive).length >= 3); // chute gores + fin piece
+  for (const p of prims) {
+    assert.equal(p.verts.length % (p.mode === 'tris' ? 9 : 6), 0);
+    assert.ok(p.verts.every(Number.isFinite));
+  }
+  const mesh = buildRocketMesh(presets['sonda-roketi'], analyzeDesign(presets['sonda-roketi']), { skipFins: fx.lostFins });
+  const whole = buildRocketMesh(presets['sonda-roketi'], analyzeDesign(presets['sonda-roketi']));
+  const finTris = (m) => m.filter((c) => c.name && whole.find((w) => w.name === c.name)).map((c) => c.mesh.indices.length);
+  assert.ok(finTris(mesh).reduce((a, b) => a + b) < finTris(whole).reduce((a, b) => a + b));
+});
+
+// --- Real geography, launch-site climate, wind drawn with the mouse ---
+import { geoAt, continentAt, featuresAt, latLonToDir, dirToLatLon } from '../src/terrain/continents.js';
+import { climateAt, siteWeather } from '../src/scene/climate.js';
+import { windFromDrag } from '../src/scene/placements.js';
+
+test('continents: known places on the right continent, seas open, ~29 % land', () => {
+  const on = (lat, lon) => geoAt(...latLonToDir(lat, lon));
+  const cases = [[23, 12, 'africa'], [48.85, 2.35, 'europe'], [39.9, 32.8, 'asia'], [39.7, -105, 'north_america'],
+    [-3.1, -60, 'south_america'], [-23.7, 133.9, 'oceania'], [-85, 0, 'antarctica'], [72, -40, 'north_america']];
+  for (const [la, lo, id] of cases) {
+    assert.equal(continentAt(la, lo).id, id, `${la},${lo}`);
+    assert.ok(on(la, lo).shore > 0.5, `${id} is land`);
+  }
+  for (const [la, lo] of [[30, -40], [0, -150], [-40, 80], [43, 34], [42, 50.5]]) assert.ok(on(la, lo).shore < 0.5, `${la},${lo} is water`);
+  assert.equal(continentAt(0, -150), null);
+  assert.ok(on(28, 86.9).mount > 0.8 && on(23, 12).dry > 0.9 && on(-3, -60).wet > 0.9 && on(-89, 0).ice > 0.9);
+  assert.equal(featuresAt(28, 86.9)[0].name, 'Himalayalar');
+  const [lon, lat] = dirToLatLon(...latLonToDir(-33.9, 151.2));
+  assert.ok(Math.abs(lat + 33.9) < 1e-9 && Math.abs(lon - 151.2) < 1e-9);
+  let land = 0, area = 0;
+  for (let la = -88.5; la < 90; la += 3) for (let lo = -178.5; lo < 180; lo += 3) {
+    const c = Math.cos((la * Math.PI) / 180);
+    area += c;
+    if (on(la, lo).shore > 0.5) land += c;
+  }
+  assert.ok(land / area > 0.25 && land / area < 0.33, `land ${land / area}`);
+});
+
+test('climate: weather follows the site and stays inside the engine limits', () => {
+  const sahara = climateAt(23, 12, 400), ant = climateAt(-78.5, 106.8, 3500), amazon = climateAt(-3.1, -60, 50), everest = climateAt(28, 86.9, 5000);
+  assert.ok(sahara.weather.delta_T > 10 && ant.weather.delta_T < -40);
+  assert.ok(amazon.weather.rain_rate_mmh > 0 && sahara.weather.rain_rate_mmh === 0);
+  assert.ok(everest.weather.pressure_scale * everest.weather.density_scale < 0.6);
+  assert.equal(amazon.continent.name, 'Güney Amerika');
+  for (const c of [sahara, ant, amazon, everest, climateAt(0, -150), climateAt(51.5, 0, 20)]) {
+    const w = c.weather;
+    assert.ok(w.surface_wind_mps >= 0 && w.surface_wind_mps <= 40 && w.gust_sigma_mps <= 20);
+    assert.ok(w.delta_T >= -60 && w.delta_T <= 60 && w.pressure_scale >= 0.8 && w.pressure_scale <= 1.2);
+    assert.ok(w.density_scale >= 0.5 && w.density_scale <= 1.5 && w.cloud_top_m >= w.cloud_base_m);
+    for (const v of Object.values(w)) if (typeof v === 'number') assert.ok(Number.isFinite(v));
+    assert.ok(c.lines.length >= 2);
+  }
+  // Placed winds replace the climate's surface wind, the rest stays.
+  const placed = { surface_wind_mps: 20, wind_from_deg: 90, shear_exponent: 0, boundary_layer_m: 10, gust_sigma_mps: 0, shear_layers: [] };
+  const s = siteWeather(sahara, placed);
+  assert.equal(s.weather.surface_wind_mps, 20);
+  assert.equal(s.weather.delta_T, sahara.weather.delta_T);
+  assert.ok(s.placed && s.lines.some((l) => l.includes('(senin)')));
+  assert.equal(siteWeather(sahara, null).weather, sahara.weather);
+});
+
+test('wind drawn with the mouse: blows toward the drag, speed from its length', () => {
+  const c = latLonToDir(40, 30);
+  const east = latLonToDir(40, 30.01), north = latLonToDir(40.01, 30);
+  assert.deepEqual(windFromDrag(c, east, 80), { fromDeg: 270, speedMs: 10 }); // dragged east: a west wind
+  assert.equal(windFromDrag(c, north, 40).fromDeg, 180);
+  assert.equal(windFromDrag(c, latLonToDir(39.99, 30), 40).fromDeg, 0);
+  assert.equal(windFromDrag(c, east, 5000).speedMs, 60);
+  assert.ok(Number.isFinite(windFromDrag([0, 1, 0], [0.01, 0.9999, 0], 20).fromDeg)); // at the pole
+});
+
+// --- Atmosphere layers ---
+import { layerAt, airAt, limbCircle, tropopauseM, describeHeight } from '../src/scene/atmosphereLayers.js';
+
+test('atmosphere layers: boundaries, tropopause by latitude, standard air', () => {
+  assert.equal(layerAt(5000).id, 'troposphere');
+  assert.equal(layerAt(14000, 0).id, 'troposphere'); // tropopause ~17 km at the equator
+  assert.equal(layerAt(14000, 80).id, 'stratosphere'); // ~8 km near the poles
+  assert.equal(layerAt(60000).id, 'mesosphere');
+  assert.equal(layerAt(400000).id, 'thermosphere');
+  assert.equal(layerAt(2e6).id, 'exosphere');
+  assert.ok(tropopauseM(0) > 16000 && tropopauseM(90) < 9000);
+  // US76 checkpoints and a falling density all the way up.
+  assert.ok(Math.abs(airAt(0).p - 101325) < 1 && Math.abs(airAt(11019).T - 216.65) < 0.01); // 11 km geopotential
+  assert.ok(Math.abs(airAt(50000).p - 79.78) / 79.78 < 0.02);
+  assert.ok(airAt(80000).T < 200 && airAt(300000).T > 900); // cold mesosphere, hot thermosphere
+  let prev = Infinity;
+  for (let h = 0; h <= 1e6; h += 5000) {
+    const a = airAt(h);
+    assert.ok(Number.isFinite(a.rho) && a.rho > 0 && a.rho < prev, `rho at ${h}`);
+    prev = a.rho;
+  }
+  assert.match(describeHeight(24000), /^Stratosfer · 24 km · −?-?\d+ °C/);
+  // Limb circle: tangent points are on the sphere and perpendicular to the line of sight.
+  const L = limbCircle([0, 0, 0], 1, [0, 0, 3]);
+  assert.ok(Math.abs(L.center[2] - 1 / 3) < 1e-12 && Math.abs(L.radius - Math.sqrt(8) / 3) < 1e-12);
+  assert.equal(limbCircle([0, 0, 0], 1, [0, 0, 0.5]), null);
+});
+
+test('every launch site stands on land, with no sea within ~2 km of the pad', () => {
+  const T = earthTerrain();
+  for (const s of sites) {
+    for (let k = 0; k < 16; k++) {
+      const a = (k * Math.PI) / 8, r = k ? 0.02 : 0; // centre plus a ring ~2 km out
+      const h = T.sample(...latLon(s.lat + r * Math.cos(a), s.lon + r * Math.sin(a)));
+      assert.ok(!h.water && h.heightM > 0, `${s.id} is in the sea at ring point ${k}`);
+    }
+  }
+});
+
+// --- Free-fall prediction (scene/trajectory.js) ---
+import { elementsOf, propagate, predictPath, rotateAbout, MU_EARTH as MU_T, R_EARTH as RE_T } from '../src/scene/trajectory.js';
+
+test('trajectory: a circular orbit closes after one period, keeps its energy, apsides and inclination right', () => {
+  const r0 = [0, 0, RE_T + 400e3], vc = Math.sqrt(MU_T / (RE_T + 400e3));
+  const lat = 28.5 * Math.PI / 180, axis = [0, Math.cos(lat), Math.sin(lat)];
+  const v0 = [vc, 0, 0];                                  // due east from the pad
+  const el = elementsOf(r0, v0, axis);
+  assert.ok(el.e < 1e-9 && el.bound);
+  assert.ok(Math.abs(el.period - 2 * Math.PI * Math.sqrt((RE_T + 400e3) ** 3 / MU_T)) < 1e-6);
+  assert.ok(Math.abs(el.inc - 28.5) < 1e-6, `inclination ${el.inc}`);  // launched east: inclination = latitude
+  const back = propagate(r0, v0, el.period);
+  assert.ok(Math.hypot(back.r[0] - r0[0], back.r[1] - r0[1], back.r[2] - r0[2]) < 1, 'closes');
+  const half = propagate(r0, v0, el.period / 2);
+  assert.ok(Math.abs(Math.hypot(...half.r) - (RE_T + 400e3)) < 1e-3 && Math.abs(Math.hypot(...half.v) - vc) < 1e-6);
+  const p = predictPath(r0, v0, { axis });
+  assert.ok(p.orbit && !p.impact && p.inertial.length === 181);
+  const ell = predictPath(r0, [vc * 1.05, 0, 0], { axis });   // faster: periapsis here, apoapsis opposite
+  assert.ok(ell.orbit && Math.abs(ell.peri.altM - 400e3) < 1 && ell.apo.altM > 400e3 + 500e3);
+  assert.ok(Math.abs(Math.hypot(...ell.apo.r) - ell.el.ra) < 1e-3);
+});
+
+test('trajectory: a vertical hop peaks at ~v²/2g, falls back after ~2v/g and lands west of the pad', () => {
+  const lat = 0, axis = [0, Math.cos(lat), Math.sin(lat)], v = 1000;
+  const p = predictPath([0, 0, RE_T + 1], [0, 0, v], { axis, n: 240 });
+  assert.ok(!p.orbit && p.impact, 'impact predicted');
+  const g = MU_T / RE_T ** 2;
+  assert.ok(Math.abs(p.impact.t - (2 * v) / g) < 5, `impact at ${p.impact.t}`);
+  assert.ok(Math.abs(p.apo.altM - (v * v) / (2 * g)) < 1500, `apogee ${p.apo.altM}`);
+  assert.ok(Math.abs(Math.hypot(...p.impact.r) - RE_T) < 0.01, 'impact on the surface');
+  assert.ok(p.impact.r[0] < -1000, 'Earth turned east under it: lands west');
+  const turned = rotateAbout([1, 0, 0], [0, 0, 1], Math.PI / 2);
+  assert.ok(Math.abs(turned[1] - 1) < 1e-12 && Math.abs(turned[0]) < 1e-12);
+});
+
+test('trajectory: escape speed stays finite and is never called an orbit', () => {
+  const r0 = [0, 0, RE_T + 300e3], v = Math.sqrt((2.2 * MU_T) / (RE_T + 300e3));
+  const p = predictPath(r0, [v, 0, 0], { axis: [0, 1, 0], maxS: 7200 });
+  assert.ok(!p.orbit && !p.el.bound && p.el.ra === Infinity);
+  assert.ok(p.inertial.every((q) => q.every(Number.isFinite)));
+  assert.ok(Math.hypot(...p.inertial[p.inertial.length - 1]) > 3 * RE_T);
 });

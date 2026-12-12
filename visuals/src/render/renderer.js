@@ -19,6 +19,8 @@ import { createEarthTerrain } from '../terrain/earthTerrain.js';
 import { buildPatch, patchIsStale } from '../terrain/surfacePatch.js';
 import { buildScatter, scatterIsStale } from '../terrain/scatter.js';
 import { windVectorENU } from '../scene/placements.js';
+import { fxPrimitives } from '../scene/flightFx.js';
+import { LAYERS, MARKS, limbCircle } from '../scene/atmosphereLayers.js';
 
 const smoothstep = (a, b, x) => {
   const t = Math.min(Math.max((x - a) / (b - a), 0), 1);
@@ -69,6 +71,7 @@ export class Renderer {
     this.windTravel = new Map(); // wind node id -> metres its streaks have moved (gusts vary the speed)
     this.lineBuf = gl.createBuffer(); // per-frame line vertices (wind streaks, markers)
     this.sphereCache = new Map();
+    gl.getExtension('EXT_frag_depth');   // exact per-pixel log depth (shaders.js FRAG_DEPTH) where available
     const p = (v, f) => createProgram(gl, v, f);
     this.prog = {
       body: p(S.bodyVert, S.bodyFrag),
@@ -129,7 +132,7 @@ export class Renderer {
       const item = {};
       // Vehicles: meshes arrive later through setVehicle(). Placed components (cfg.placed) are
       // drawn by _drawPlaced, not as bodies.
-      if (cfg.kind === 'vehicle' || cfg.placed) continue;
+      if (cfg.kind === 'vehicle' || cfg.kind === 'pad' || cfg.placed) continue;
       if (cfg.kind === 'craft') {
         item.parts = (models[cfg.model] || models.probe).map((part) => ({
           mesh: uploadMesh(this.gl, createBoxes([{ size: part.size, offset: part.offset }])),
@@ -150,7 +153,7 @@ export class Renderer {
     onProgress('', 1);
   }
 
-  _drawTerrain(scene, eye, rel, vp, lightPos, lightColor, sun) {
+  _drawTerrain(scene, eye, rel, vp, lightPos, lightColor, sun, options = {}) {
     const gl = this.gl;
     for (const [id, terrain] of this.terrains) {
       const node = scene.byId.get(id), cfg = node.cfg;
@@ -168,8 +171,22 @@ export class Renderer {
         gpu.col = uploadMesh(gl, { positions: data.colors }).pos;
         return { data, gpu };
       };
+      // Launch pads standing on this body level the ground under them (earthTerrain setPads).
+      const pads = terrain.setPads ? scene.nodes.filter((n) => n.cfg.kind === 'pad' && n.cfg.active && n.cfg.ground && n.cfg.ground.body === id)
+        .map((n) => {
+          const half = n.cfg.realRadiusKm * 1000;
+          return { dir: n.cfg.ground.dir, heightM: n.cfg.levelM ?? n.cfg.ground.heightM, radiusM: half * 1.5 + 4, blendM: Math.max(30, half * 1.5), planetM: Rm };
+        }) : [];
+      const padKey = pads.map((k) => `${k.dir.map((v) => v.toFixed(7)).join()}:${k.heightM.toFixed(2)}:${Math.round(k.radiusM)}`).join('|');
       let p = this.patches.get(id);
-      if (!p || patchIsStale(p.data, local, altM, Rm, aglM)) {
+      const padsChanged = (this.padKeys || (this.padKeys = new Map())).get(id) !== padKey;
+      if (padsChanged) {
+        terrain.setPads(pads);
+        this.padKeys.set(id, padKey);
+        const old = this.scatters.get(id);
+        if (old) old.at = { center: [0, 0, 0], radiusM: 0 };   // rebuild: trees leave the pad
+      }
+      if (!p || padsChanged || patchIsStale(p.data, local, altM, Rm, aglM)) {
         const [rings, segments] = this.quality.texture <= 512 ? [56, 96] : [72, 128];
         p = upload(p, buildPatch(terrain, local, Math.max(altM, 1), Rm, rings, segments, aglM));
         this.patches.set(id, p);
@@ -214,7 +231,13 @@ export class Renderer {
       t.set('uFogAmount', 1 - smoothstep(30000, 120000, altM));
       t.set('uMetres', 1 / upm);
       t.set('uBump', this.quality.texture <= 512 ? 0 : 1); // weak GPUs skip the per-pixel relief
+      // Contour interval from the height above ground: ~8-15 lines across the view.
+      const contourM = aglM < 1500 ? 20 : aglM < 6000 ? 50 : aglM < 20000 ? 100 : aglM < 60000 ? 250 : 500;
+      t.set('uRadiusM', Rm);
+      t.set('uPxAngle', this._pxk || 0.001);
       for (const m of meshes) {
+        t.set('uContourM', options.showContours !== false && m.data.center ? contourM : 0);
+        t.set('uUp', m.data.center ? m.data.center : [0, 1, 0]);
         // Mesh origin in world space (doubles), then camera-relative: stays precise at metre scale.
         const originWorld = add(node.position, quatRotate(node.rotation, scale(m.data.origin, upm)));
         const model = mat4Compose(rel(originWorld), node.rotation, upm);
@@ -250,16 +273,79 @@ export class Renderer {
   }
 
   // Line segments (eye-relative world positions, flat [x,y,z, x,y,z, ...]) in one colour.
-  _lines(verts, color) {
+  _lines(verts, color, mode = this.gl.LINES) {
     if (!verts.length) return;
     const gl = this.gl, l = this.prog.line;
     l.set('uColor', color);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, verts instanceof Float32Array ? verts : new Float32Array(verts), gl.DYNAMIC_DRAW);
     bindAttrib(gl, 0, this.lineBuf, 3);
     bindAttrib(gl, 1, null);
     bindAttrib(gl, 2, null);
-    gl.drawArrays(gl.LINES, 0, verts.length / 3);
+    gl.drawArrays(mode, 0, verts.length / 3);
+  }
+
+  // Physics flight effects (scene/flightFx.js) of nodes with ground.flight.fx: built in metres in
+  // the pad's East/North/Up frame, turned here into eye-relative lines and triangles.
+  // Expects the line program in use.
+  _drawFx(scene, rel, nowS) {
+    const gl = this.gl;
+    for (const node of scene.nodes) {
+      const g = node.cfg.ground;
+      if (!g || !g.flight || !g.flight.fx) continue;
+      const body = scene.byId.get(g.body), b = body.cfg, upm = b.radius / (b.realRadiusKm * 1000);
+      const up = quatRotate(body.rotation, g.dir), axis = quatRotate(body.rotation, [0, 1, 0]);
+      const north = normalize(sub(axis, scale(up, dot(axis, up)))), east = cross(north, up);
+      const o = rel(add(body.position, scale(up, b.radius + ((g.heightM || 0) + (g.raiseM || 0)) * upm)));
+      const E = scale(east, upm), N = scale(north, upm), U = scale(up, upm);
+      for (const p of fxPrimitives(g.flight.fx, nowS)) {
+        const v = p.verts, lines = p.mode !== 'tris', n = v.length;
+        // Lines are 1 px in WebGL: each segment again ~1 px higher (as _drawPlaced's thick()).
+        const w = new Float32Array(lines ? n * 2 : n);
+        for (let k = 0; k < n; k += 3) {
+          for (let i = 0; i < 3; i++) w[k + i] = o[i] + E[i] * v[k] + N[i] * v[k + 1] + U[i] * v[k + 2];
+        }
+        if (lines) {
+          for (let k = 0; k < n; k += 6) {
+            const d = Math.hypot(w[k] + w[k + 3], w[k + 1] + w[k + 4], w[k + 2] + w[k + 5]) * 0.5 * 0.0016;
+            for (let i = 0; i < 6; i++) w[n + k + i] = w[k + i] + up[i % 3] * d;
+          }
+        }
+        if (p.additive) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+        this._lines(w, p.color, p.mode === 'tris' ? gl.TRIANGLES : gl.LINES);
+        if (p.additive) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      }
+    }
+  }
+
+  // Atmosphere layers (scene/atmosphereLayers.js) of terrain bodies: each layer's top and the
+  // marked heights (ozone, Kármán line) as rings along the limb, at their real height. Rings of
+  // shells the eye is inside are skipped. Expects the line program in use.
+  _drawAtmoLayers(scene, rel, cam) {
+    const gl = this.gl;
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    for (const node of scene.nodes) {
+      const b = node.cfg;
+      if (!b.terrain || !b.realRadiusKm) continue;
+      const upm = b.radius / (b.realRadiusKm * 1000), c = rel(node.position);
+      const rings = [...LAYERS.map((l) => [l.top, l.color, 0.55]), ...MARKS.map((m) => [m.alt, m.color, 0.8])];
+      for (const [alt, color, a] of rings) {
+        const L = limbCircle(c, b.radius + alt * upm, [0, 0, 0]);
+        if (!L) continue;
+        let u = cross(L.normal, cam.up);
+        if (Math.hypot(...u) < 1e-9) u = cross(L.normal, [1, 0, 0]);
+        u = normalize(u);
+        const v = cross(L.normal, u), n = 192, w = new Float32Array(n * 6);
+        for (let k = 0; k < n; k++) {
+          for (let j = 0; j < 2; j++) {
+            const t = ((k + j) / n) * Math.PI * 2, cs = Math.cos(t) * L.radius, sn = Math.sin(t) * L.radius;
+            for (let i = 0; i < 3; i++) w[k * 6 + j * 3 + i] = L.center[i] + u[i] * cs + v[i] * sn;
+          }
+        }
+        this._lines(w, [...color, a]);
+      }
+    }
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
 
   _tris(verts, color) {
@@ -278,7 +364,54 @@ export class Renderer {
   // trajectory trail, the exhaust plume (length ∝ plume_intensity, width ∝ plume_expansion_ratio,
   // colour by exhaust regime, flicker when sputtering), a venting puff for a leak and a parachute.
   // A few flat additive cones and lines: no particles, no extra shaders. Expects the line program.
-  _drawFlightFx(scene, rel, nowS) {
+  // A path as a camera-facing ribbon `px` CSS pixels wide (WebGL lines are 1 px on most GPUs),
+  // over a dark halo 2 px wider so it reads on a bright Earth and on black space alike.
+  // pts: camera-relative points; dash: draw every other pair of segments. Expects the line program.
+  _ribbon(pts, px, color, dash = false) {
+    if (!pts || pts.length < 2) return;
+    const step = Math.ceil(pts.length / 1200);
+    const P = step > 1 ? pts.filter((_, k) => k % step === 0 || k === pts.length - 1) : pts;
+    const build = (w) => {
+      const v = [];
+      for (let k = 1; k < P.length; k++) {
+        if (dash && (k >> 1) % 2) continue;
+        const a = P[k - 1], b = P[k], d = sub(b, a);
+        const sd = cross(d, a), sl = length(sd);
+        if (!(sl > 0)) continue;
+        const side = scale(sd, 1 / sl);
+        const wa = length(a) * this._pxk * w * 0.5, wb = length(b) * this._pxk * w * 0.5;
+        const a0 = add(a, scale(side, wa)), a1 = add(a, scale(side, -wa)), b0 = add(b, scale(side, wb)), b1 = add(b, scale(side, -wb));
+        v.push(...a0, ...a1, ...b1, ...a0, ...b1, ...b0);
+      }
+      return v;
+    };
+    const gl = this.gl;
+    gl.disable(gl.CULL_FACE);
+    gl.depthMask(false);
+    this._tris(build(px + 2), [0, 0, 0, 0.5 * color[3]]);
+    gl.depthMask(true);
+    this._tris(build(px), color);
+    gl.enable(gl.CULL_FACE);
+  }
+
+  // Flight paths of a vehicle (cfg.fx.paths, main.js updatePaths), Earth-frame scene units.
+  _drawPaths(paths, earth, rel) {
+    const at = (p) => rel(add(earth.position, quatRotate(earth.rotation, p)));
+    const map = (list) => (list ? list.map(at) : null);
+    this._ribbon(map(paths.ground), 2, [0.45, 1, 0.55, 0.75]);                  // where it has flown over
+    this._ribbon(map(paths.futureGround), 1.5, [0.45, 1, 0.55, 0.55], true);  // where it will fly over
+    for (const tr of paths.pieces.values()) this._ribbon(map(tr), 2, [1, 0.55, 0.2, 0.9]);   // stages, fairings
+    this._ribbon(map(paths.past), 3, [0.35, 0.9, 1, 1]);                        // the vehicle's own track
+    if (paths.future) this._ribbon(map(paths.future), 2.5, [1, 0.85, 0.3, 0.95], !(paths.pred && paths.pred.orbit));
+    if (paths.drop) this._ribbon(map(paths.drop), 1, [1, 1, 1, 0.55], false);
+    for (const m of paths.markers) {                                           // apsides, impact: small diamonds
+      const c = at(m.p), k = length(c) * this._pxk * 7;
+      const r = scale(this._camRight, k), u = scale(this._camUp, k);
+      this._ribbon([add(c, u), add(c, r), sub(c, u), sub(c, r), add(c, u)], 2.5, [...m.color, 1]);
+    }
+  }
+
+  _drawFlightFx(scene, rel, nowS, options = {}) {
     const gl = this.gl;
     for (const node of scene.nodes) {
       const fx = node.cfg.fx;
@@ -289,11 +422,9 @@ export class Renderer {
       const W = (p) => rel(add(node.position, quatRotate(node.rotation, scale(sub(p, off), s))));
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       const earth = fx.trailBody && scene.byId.get(fx.trailBody);
-      if (earth && fx.trail && fx.trail.length > 1) {
-        const v = [];
-        const at = (p) => rel(add(earth.position, quatRotate(earth.rotation, p)));
-        for (let k = 1; k < fx.trail.length; k++) v.push(...at(fx.trail[k - 1]), ...at(fx.trail[k]));
-        this._lines(v, [0.45, 0.85, 1, 0.85]);
+      if (earth && fx.paths && options.showOrbits !== false) {
+        this._drawPaths(fx.paths, earth, rel);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       }
       if (earth && fx.pieces && fx.pieces.length) {     // separated pieces: small crosses sized by distance
         const v = [];
@@ -468,6 +599,10 @@ export class Renderer {
     const view = mat4LookAt([0, 0, 0], camera.forward, camera.up);
     this.viewProj = mat4Multiply(proj, view);
     const vp = this.viewProj;
+    // world units per CSS pixel at unit distance, and the camera's screen axes (ribbons, markers)
+    this._pxk = (2 * Math.tan((this.config.fovDeg * DEG) / 2)) / (gl.canvas.height / (this.pixelRatio || 1));
+    this._camRight = normalize(cross(camera.forward, camera.up));
+    this._camUp = cross(this._camRight, camera.forward);
 
     const sun = scene.nodes.find((n) => n.cfg.kind === 'star');
     const light = sun ? sun.cfg.light : { color: [1, 1, 1], intensity: 1 };
@@ -559,7 +694,7 @@ export class Renderer {
     for (const node of scene.nodes) {
       const { cfg } = node;
       const item = this.items.get(cfg.id);
-      if (!item && cfg.kind !== 'vehicle') continue;
+      if (!item && cfg.kind !== 'vehicle' && cfg.kind !== 'pad') continue;
       if (!drawnInViewport(node)) continue;
       const t = rel(node.position);
       if (cfg.kind === 'star') {
@@ -571,7 +706,7 @@ export class Renderer {
       }
       b.set('uLightColor', lightColor);
       b.set('uAmbient', this.config.ambient);
-      if (cfg.kind === 'vehicle') {
+      if (cfg.kind === 'vehicle' || cfg.kind === 'pad') {
         const parts = this.vehicleMeshes.get(cfg.meshKey || 'current');
         if (!parts) continue;
         b.set('uAmbient', [0.06, 0.07, 0.09]); // earthshine fill: keeps the design readable on the night side
@@ -601,7 +736,7 @@ export class Renderer {
     }
 
     // Ground patch under the camera (terrain bodies only, below terrain.maxAltitudeKm). Opaque.
-    this._drawTerrain(scene, eye, rel, vp, lightPos, lightColor, sun);
+    this._drawTerrain(scene, eye, rel, vp, lightPos, lightColor, sun, options);
 
     // Translucent passes: no depth writes.
     gl.depthMask(false);
@@ -638,7 +773,9 @@ export class Renderer {
     this.prog.line.set('uViewProj', vp);
     this.prog.line.set('uModel', mat4Compose([0, 0, 0], [0, 0, 0, 1], 1));
     this._drawPlaced(scene, eye, rel, performance.now() / 1000);
-    this._drawFlightFx(scene, rel, performance.now() / 1000);
+    this._drawFlightFx(scene, rel, performance.now() / 1000, options);
+    this._drawFx(scene, rel, performance.now() / 1000);          // scene/flightFx.js (form2): idle until fed
+    if (options.showAtmoLayers) this._drawAtmoLayers(scene, rel, camera);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
     // Clouds (alpha blended) use the body program again.

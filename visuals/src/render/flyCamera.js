@@ -25,7 +25,7 @@ export const bodyRadius = (cfg) => (cfg.radius || 0) * Math.max(...(cfg.shape ||
 export function nearestBody(scene, point) {
   let best = null, bestD = Infinity;
   for (const n of scene.nodes) {
-    if (n.cfg.kind === 'craft' || n.cfg.kind === 'vehicle' || n.cfg.kind === 'wind') continue;
+    if (n.cfg.kind === 'craft' || n.cfg.kind === 'vehicle' || n.cfg.kind === 'wind' || n.cfg.kind === 'pad') continue;
     const d = length(sub(point, n.position)) - bodyRadius(n.cfg);
     if (d < bestD) {
       bestD = d;

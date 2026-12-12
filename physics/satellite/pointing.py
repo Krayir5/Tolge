@@ -64,12 +64,14 @@ class PointingRun:
     t: np.ndarray
     err_arcsec: np.ndarray
     saturated: np.ndarray
-    settle_time: float          # acquisition settling (before the snap); inf if never settled
-    snap_recovery: float        # time back inside the band after the terminator snap
+    settle_time: float          # acquisition settling (before the snap); the window length if never settled
+    snap_recovery: float        # time back inside the band after the terminator snap (same rule)
     jitter_rms_arcsec: float
     jitter_peak_arcsec: float
     bias_arcsec: float
     wheel_jitter_arcsec: float
+    settled: bool = True        # False: still outside the band at the end of the acquisition window
+    recovered: bool = True      # False: never back inside the band after the snap
 
 
 def simulate_pointing(mp, ctrl: Controller, *, surfaces, n_orbit, sun_I, w0=(0, 0, 0), acq_error_deg=0.1,
@@ -123,20 +125,24 @@ def simulate_pointing(mp, ctrl: Controller, *, surfaces, n_orbit, sun_I, w0=(0, 
     err_as = err / ARCSEC
 
     def settle_in(mask, t0):
+        """(time to stay inside the band, did it). Never settled: the window length (a finite lower
+        bound, so reports and JSON stay finite) and False."""
         idx = np.flatnonzero(mask)
         out = idx[err_as[idx] > settle_tol_arcsec]
         if out.size == 0:
-            return 0.0
-        return math.inf if out[-1] == idx[-1] else ts[out[-1] + 1] - t0
+            return 0.0, True
+        if out[-1] == idx[-1]:
+            return float(ts[idx[-1]] - t0), False
+        return float(ts[out[-1] + 1] - t0), True
 
-    settle = settle_in(ts < snap_time, 0.0)
-    recovery = settle_in(ts >= snap_time, snap_time) if snap_time < duration else 0.0
-    hold = ts >= max(duration - hold_window, min(settle, duration - hold_window))
+    settle, settled = settle_in(ts < snap_time, 0.0)
+    recovery, recovered = settle_in(ts >= snap_time, snap_time) if snap_time < duration else (0.0, True)
+    hold = ts >= max(duration - hold_window, min(settle if settled else math.inf, duration - hold_window))
     seg = err_as[hold]
     bias = float(np.mean(seg))
     wheel_rms = wheel_jitter(I, ctrl, *wheel)
     jit = math.sqrt(float(np.mean((seg - bias) ** 2)) + wheel_rms**2)
-    return PointingRun(ts, err_as, satf, settle, recovery, jit, float(np.max(seg)), bias, wheel_rms)
+    return PointingRun(ts, err_as, satf, settle, recovery, jit, float(np.max(seg)), bias, wheel_rms, settled, recovered)
 
 
 def wheel_jitter(I, ctrl: Controller, rpm: float, dyn_imbalance: float) -> float:

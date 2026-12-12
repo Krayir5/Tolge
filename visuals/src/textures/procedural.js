@@ -8,6 +8,7 @@
 // To use an image instead, set `texture.url` in the body config (see render/renderer.js).
 
 import { createNoise3, mulberry32 } from './noise.js';
+import { geoAt } from '../terrain/continents.js';
 
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smoothstep = (a, b, x) => {
@@ -154,21 +155,36 @@ function moon(w, h, o) {
   return { data: pack(w, h, rgb, height), meta: {} };
 }
 
-// Earth's large-scale fields at a unit direction: elevation and moisture noise (0..1).
-// Shared with terrain/earthTerrain.js so close-up terrain matches the baked texture.
+// Earth's large-scale fields at a unit direction: elevation (sea level at EARTH_SEA_E), moisture
+// (0..1), ice cover (0..1) and relief (0..~1.2: mountains and plateaus, ×~6.5 km on the ground). The real continents and their landforms (terrain/continents.js)
+// set the shape; noise breaks up coastlines and adds relief. Shared with terrain/earthTerrain.js
+// so close-up terrain matches the baked texture.
+export const EARTH_SEA_E = 0.5;
 export function earthFields(N, x, y, z) {
-  const wx = N.fbm(x * 2 + 9, y * 2, z * 2, 3) - 0.5; // domain warp for less blobby continents
-  return {
-    elev: N.fbm(x * 1.6 + wx, y * 1.6 + wx, z * 1.6 - wx, 6),
-    moist: N.fbm(x * 2.3 + 3, y * 2.3 + 7, z * 2.3 + 1, 4),
-  };
+  const g = geoAt(x, y, z);
+  const n = N.fbm(x * 3 + 9, y * 3, z * 3, 6) - 0.5; // ~±0.15
+  const r = N.fbm(x * 14 + 2, y * 14 + 5, z * 14 + 8, 4); // splits ranges into massifs and valleys
+  const land = smoothstep(0.5, 0.65, g.shore);
+  const relief = land * g.mount * (0.6 + 0.6 * r);
+  const elev = EARTH_SEA_E + (g.shore - 0.5) * 0.16 + (g.wide - 0.5) * 0.12 + n * 0.12 // coast, shelf, breakup
+    + relief * 0.55 + land * (Math.max(n, 0) * 0.15 + g.wide * 0.03); // ranges, hills, inland rise
+  // Climate zones read with a noise-warped lookup (~5°) so deserts and forests get ragged edges.
+  const wx = (N.fbm(x * 4 + 1, y * 4, z * 4, 4) - 0.5) * 0.3, wz = (N.fbm(x * 4, y * 4 + 3, z * 4, 4) - 0.5) * 0.3;
+  const qx = x + wx, qy = y + wz * 0.5, qz = z + wz, ql = Math.hypot(qx, qy, qz);
+  const z2 = geoAt(qx / ql, qy / ql, qz / ql);
+  g.dry = z2.dry;
+  g.wet = z2.wet;
+  const nm = N.fbm(x * 2.3 + 3, y * 2.3 + 7, z * 2.3 + 1, 4) + (N.fbm(x * 9 + 4, y * 9, z * 9 + 6, 4) - 0.5) * 0.6;
+  const moist = clamp01(0.55 + (nm - 0.5) * 0.6 + g.wet * 0.4 - g.dry * 0.7);
+  return { elev, moist, ice: g.ice, relief };
 }
 
 export const EARTH_SEA_H = 0.3; // stored alpha at the coastline; the shader uses it as the ocean mask
 
 // Albedo and stored height for one point. t = { sea, top, bottom } elevation thresholds;
 // absLat in radians. Returns [r, g, b, height01].
-export function earthColor(e, moist, absLat, t, iceLat) {
+// iceCover (0..1): ice sheets from the geography, on top of the polar caps by latitude.
+export function earthColor(e, moist, absLat, t, iceLat, iceCover = 0) {
   const SEA_H = EARTH_SEA_H;
   let c, hh;
   if (e < t.sea) {
@@ -181,10 +197,10 @@ export function earthColor(e, moist, absLat, t, iceLat) {
     const wet = smoothstep(0.4, 0.6, moist - dryBelt + 0.05);
     c = mix3([0.6, 0.5, 0.32], [0.14, 0.3, 0.11], wet);
     c = mix3(c, [0.42, 0.36, 0.3], smoothstep(0.35, 0.7, a));
-    c = mix3(c, [0.92, 0.93, 0.95], smoothstep(0.78, 0.9, a));
+    c = mix3(c, [0.92, 0.93, 0.95], smoothstep(0.8, 0.95, a));
     hh = SEA_H + 0.02 + (1 - SEA_H - 0.02) * a;
   }
-  const ice = smoothstep(iceLat - 0.05, iceLat + 0.05, absLat + (moist - 0.5) * 0.25);
+  const ice = Math.max(iceCover, smoothstep(iceLat - 0.05, iceLat + 0.05, absLat + (moist - 0.5) * 0.25));
   if (ice > 0) {
     c = mix3(c, [0.93, 0.95, 0.98], ice);
     if (e < t.sea) hh = SEA_H + 0.01 * ice; // sea ice is not shiny
@@ -193,20 +209,22 @@ export function earthColor(e, moist, absLat, t, iceLat) {
 }
 
 function earth(w, h, o) {
-  const { seed = 7, oceanFraction = 0.68, iceLatitudeDeg = 68 } = o;
+  const { seed = 7, iceLatitudeDeg = 68 } = o;
   const N = createNoise3(seed);
   const dirs = sphereDirections(w, h), n = w * h;
-  const elev = new Float32Array(n), moist = new Float32Array(n);
+  const elev = new Float32Array(n), moist = new Float32Array(n), iceC = new Float32Array(n);
   for (let p = 0; p < n; p++) {
     const f = earthFields(N, dirs[p * 3], dirs[p * 3 + 1], dirs[p * 3 + 2]);
     elev[p] = f.elev;
     moist[p] = f.moist;
+    iceC[p] = f.ice;
   }
-  const thresholds = { sea: quantile(elev, oceanFraction), top: quantile(elev, 0.999), bottom: quantile(elev, 0.001) };
+  // Sea level is fixed by the coastlines (terrain/continents.js), ~71 % ocean like the real Earth.
+  const thresholds = { sea: EARTH_SEA_E, top: quantile(elev, 0.9995), bottom: quantile(elev, 0.001) };
   const rgb = new Float32Array(n * 3), height = new Float32Array(n);
   const iceLat = (iceLatitudeDeg * Math.PI) / 180;
   for (let p = 0; p < n; p++) {
-    const c = earthColor(elev[p], moist[p], Math.abs(Math.asin(dirs[p * 3 + 1])), thresholds, iceLat);
+    const c = earthColor(elev[p], moist[p], Math.abs(Math.asin(dirs[p * 3 + 1])), thresholds, iceLat, iceC[p]);
     rgb[p * 3] = c[0];
     rgb[p * 3 + 1] = c[1];
     rgb[p * 3 + 2] = c[2];

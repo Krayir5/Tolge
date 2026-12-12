@@ -321,6 +321,7 @@ def handoff_state(t, y, props):
     return {"t": float(t), "r": y[R].copy(), "v": y[V].copy(), "q": y[Q].copy(), "omega_B": y[W].copy(),
             "mass": float(props.mass), "cm_B": props.cm.copy(), "inertia_B": props.inertia.copy(),
             "perigee_km": hp / 1e3, "apogee_km": ha / 1e3, "eccentricity": e, "inclination_deg": inc,
+            "escape": not np.isfinite(ha),                 # hyperbolic: leaving Earth, no apogee
             "tipoff_dps": float(np.degrees(np.linalg.norm(y[W])))}
 
 
@@ -439,6 +440,9 @@ class Entities:
 
 # ------------------------------------------------------------------ monitor
 
+DEPLOY_COAST_S = 30.0     # the flight ends this long after a deployment in space
+
+
 class SeparationMonitor:
     """Schedules fairing jettison and payload deployment, adds the upper-stage ignition delay,
     tracks the separated pieces and keeps the separation record for diagnostics
@@ -511,7 +515,7 @@ class SeparationMonitor:
                 if k == "deploy":
                     self.deployed = e["t"]
                     self.handoff = e["handoff"]
-                    if self.handoff["perigee_km"] > 120.0:   # bare satellite: C_D 2.2 on the vehicle cross-section
+                    if self.handoff["perigee_km"] > 120.0 and not self.handoff["escape"]:   # bare satellite: C_D 2.2 on the vehicle cross-section
                         beta = 2.2 * math.pi * self.cfg.radius ** 2 / self.handoff["mass"]
                         self.handoff["lifetime_days"] = orbit_lifetime_days(
                             self.handoff["perigee_km"], self.handoff["apogee_km"], beta, sim.dyn.atm_t_inf)
@@ -546,6 +550,13 @@ class SeparationMonitor:
 
     def after_step(self, sim, t0, y0, t1, y1):
         cfg = self.cfg
+        ho = self.handoff
+        if ho is not None and ho["perigee_km"] > 120.0 and t1 >= self.deployed + DEPLOY_COAST_S:
+            # payload released in space (orbit or escape): the coast adds nothing to see, and flying it
+            # at the ascent step for minutes cost the live run its 30 s wall budget. Same rule as the
+            # guidance's COAST_S after insertion; the separated pieces are followed analytically.
+            self.terminated = True
+            return
         g = sim.monitor("guidance")
         if g is not None and g.orbit is not None and self.insertion is None:
             self.insertion = dict(g.orbit)          # orbit insertion (engine cut at the target energy)
@@ -615,7 +626,9 @@ class SeparationMonitor:
                 continue
             hp, ha = ents.orbit_of(i)
             m.update(perigee_km=hp, apogee_km=ha)
-            if hp > 120.0:
+            if hp > 120.0 and not math.isfinite(ha):
+                m["status"] = "escaping"                  # hyperbolic: leaves Earth, never decays
+            elif hp > 120.0:
                 m["status"] = "orbiting"
                 m["lifetime_days"] = orbit_lifetime_days(hp, ha, m["cd_area"] / m["mass"], ents.t_inf)
             else:

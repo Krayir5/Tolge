@@ -85,8 +85,10 @@ function ogive(xBase, L, r, steps = 12) {
   return pts; // from base (x = xBase, r) to tip (x = xBase + L, 0)
 }
 
+// lib.skipFins: Set of fin indices (counted over all fin sets, in order) left out: fins that came off.
 export function buildRocketMesh(design, analysis, lib = {}) {
-  const mats = lib.materials || defaultMaterials;
+  const mats = lib.materials || defaultMaterials, skip = lib.skipFins || new Set();
+  let finIndex = 0;
   const shift = analysis.totals.cmX;
   const out = [];
   design.components.forEach((c, i) => {
@@ -118,6 +120,7 @@ export function buildRocketMesh(design, analysis, lib = {}) {
     } else if (c.type === 'fins') {
       const r0 = (pos.hostRadius || 0) * 0.98, t = c.thickness / 2000, xb = pos.xBase - shift;
       for (let k = 0; k < c.count; k++) {
+        if (skip.has(finIndex++)) continue;
         const a = (2 * Math.PI * k) / c.count, ca = Math.cos(a), sa = Math.sin(a);
         // 2D outline in (x, radial): clipped delta, straight trailing edge at the base.
         const outline = [[xb, r0], [xb + c.root, r0], [xb + (c.tip || 0), r0 + c.span], [xb, r0 + c.span]];

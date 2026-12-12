@@ -71,8 +71,15 @@ def clean(o):
     return o
 
 
+def _terrain_of(d):
+    """The run's terrain (physics/terrain.py) from the request, validated now (bad input → 400)."""
+    from physics.terrain import Terrain
+    return Terrain.from_dict(d)
+
+
 def nominal_for(scn: Scenario):
-    key = (tuple(sorted(scn.params.to_dict().items())), scn.t_end, scn.dt)
+    terr = scn.resolved_terrain()
+    key = (tuple(sorted(scn.params.to_dict().items())), scn.t_end, scn.dt, terr.key if terr is not None else None)
     with _CACHE_LOCK:
         if key in _NOMINAL_CACHE:
             _NOMINAL_CACHE.move_to_end(key)
@@ -390,7 +397,8 @@ class Handler(BaseHTTPRequestHandler):
                 scn = Scenario.for_design(DesignParams.from_dict(params),
                                           tuple(event_from_dict(e) for e in body.get("events", [])),
                                           t_end=min(float(body.get("t_end", 60.0)), MAX_T_END),
-                                          weather=body.get("weather") or None)
+                                          weather=body.get("weather") or None,
+                                          terrain=_terrain_of(body.get("terrain")))
                 scn.resolved_weather()                       # unknown / invalid weather → 400 now
                 run = _replace_run(Run(scn, float(body.get("speed", 4.0)), bool(body.get("parametric", True)),
                                        bool(body.get("low_power", False))))

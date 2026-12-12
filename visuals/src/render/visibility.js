@@ -5,7 +5,7 @@
 // rockets and background props are not drawn. No DOM / GL here, so node tests can import it.
 export const drawnInViewport = (node) => {
   const k = node.cfg.kind;
-  if (k === 'vehicle') return node.cfg.active === true;
+  if (k === 'vehicle' || k === 'pad') return node.cfg.active === true;   // the pad under the active rocket
   if (k === 'craft') return Boolean(node.external);
   return true;
 };

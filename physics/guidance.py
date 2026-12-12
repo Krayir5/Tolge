@@ -18,7 +18,8 @@ from .constants import MU_EARTH, R_EARTH
 
 
 def elements(r, v):
-    """(perigee altitude m, apogee altitude m, eccentricity, inclination deg, a m) of an inertial state."""
+    """(perigee altitude m, apogee altitude m, eccentricity, inclination deg, a m) of an inertial state.
+    Escape (e ≥ 1): the perigee is still the real closest approach h²/(μ(1+e)); apogee and a are inf."""
     rn, vn = float(np.linalg.norm(r)), float(np.linalg.norm(v))
     eps = 0.5 * vn * vn - MU_EARTH / rn
     a = -MU_EARTH / (2 * eps) if eps < 0 else np.inf
@@ -26,8 +27,9 @@ def elements(r, v):
     e_vec = np.cross(v, h) / MU_EARTH - r / rn
     e = float(np.linalg.norm(e_vec))
     inc = float(np.degrees(np.arccos(np.clip(h[2] / np.linalg.norm(h), -1, 1))))
-    if not np.isfinite(a):                           # escape trajectory
-        return float(np.inf), float(np.inf), e, inc, a
+    if not np.isfinite(a):                           # escape trajectory: closest approach, no apogee
+        rp = float(np.dot(h, h)) / (MU_EARTH * (1.0 + e))
+        return rp - R_EARTH, float(np.inf), e, inc, a
     return a * (1 - e) - R_EARTH, a * (1 + e) - R_EARTH, e, inc, a
 
 
@@ -45,6 +47,7 @@ class OrbitCutoff:
         self.target = (perigee_km, max(apogee_km, perigee_km))
         self.done = False
         self.orbit = None
+        self.fine_step = False                  # simulator: back to the fine step, cutoff is near
 
     def on_events(self, sim, entries, y):
         pass
@@ -89,6 +92,11 @@ class OrbitCutoff:
         pr = sim.dyn.vehicle.propulsion
         if pr is not None and pr.stage < pr.n_stages:      # only the last stage inserts
             return
+        # The cutoff can only fire at a step's end: within ~3 steps of the target energy ask for the
+        # fine step (physics.simulator space_dt), so a coarse vacuum step does not overshoot it.
+        eps = lambda r, v: 0.5 * float(v @ v) - MU_EARTH / float(np.linalg.norm(r))
+        e1, e_tgt = eps(y1[0:3], y1[3:6]), -MU_EARTH / (2.0 * self.a_target)
+        self.fine_step = e_tgt - e1 < 3.0 * max(e1 - eps(y0[0:3], y0[3:6]), 0.0)
         hp, ha, e, inc, a = elements(y1[0:3], y1[3:6])
         if a >= self.a_target:
             self.done = True

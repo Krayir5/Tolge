@@ -14,7 +14,8 @@ tabanlı tasarım hatası teşhisi.
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q -m "not slow"   # hızlı birim testleri (~60 sn)
-.venv/bin/python -m pytest -q                # tümü, uçtan uca teşhisler dahil (~2 dk)
+.venv/bin/python -m pytest -q                # tümü, uçtan uca teşhisler dahil (~6 dk)
+.venv/bin/python -m pytest -q tests/test_integration_edges.py   # uç durum / regresyon geçişi (~1 dk)
 .venv/bin/python -m ui                 # arayüz: http://127.0.0.1:8050 (fırlatma)
                                        #         http://127.0.0.1:8050/station (istasyon)
 ```
@@ -376,6 +377,29 @@ of 90.6 s (-37 %): 570 kg leaked overboard.
 
 ## Yer teması, kademe ayırma ve yörüngeye giriş
 
+**Yapısal sınırlar (`physics/structure.py`):** her roket uçuşunda iki kırılma denetlenir.
+Kanatçık aşırı yükünde her kanatçığın yerel hava hızından (gövde dönüşü dahil) normal kuvveti
+bağlantı dayanımıyla karşılaştırılır. Aşan kanatçık kopar; bu artık sakin havada da olur, önceden
+yalnızca hava etkinken denetleniyordu. Burun kırılmasında burun konisi narin cisim normal
+kuvvetini taşır: N = q·A·2·|sin α|, kök momenti M = N·0,534·L_burun. M, tasarımın
+`geometry.nose_moment_max` değerini (et kalınlığı ve malzemeden: min(σ_y, 0,3·E·t/r)·πr²t,
+güvenlik katsayısı yok) aşarsa araç parçalanır. `breakup` olayı yazılır ve uçuş biter. Bu değerler
+3B tasarımdan otomatik gelir. Örnek: 5 m motor üstünde 100 m burun kalkıştan önce "kritik" (statik
+pay −55 kalibre, burun eğilmesi) işaretlenir; yan rüzgârda devrilir ve burnu 20 s civarında kırılır.
+
+**Kalkışta duruş tutma:** `gravity_turn` güdümü, yönlendirme hızına (`steer_after_mps`) kadar
+rampadaki duruşu Dünya'ya sabit tutar. Önceden yalnızca dönüş hızını sönümlüyordu. Bu yüzden
+6 m/s yan rüzgâr, statik kararsız Mergen-1'i eğiyor, eğim yerçekimi dönüşüyle büyüyordu: araç
+24 km'de 7°'ye yatıp 156 kPa'da kırılıyordu. Şimdi aynı rüzgârda yörüngeye (≈ 300 km) çıkıyor.
+TVC yetkisi de düzeltildi: %5 itki × lüle–ağırlık merkezi kolu. Önceden boyun yarısı alınıyordu;
+uzun burunlu bir tasarımda bu yaklaşık 7 kat fazlaydı.
+
+**Girdi denetimi:** `DesignParams` her parametrenin sonlu ve fiziksel aralığında olmasını
+ister. NaN, sonsuz, negatif ölçek veya ±90° dışı enlem, alan adını söyleyen bir `DesignError`
+verir; HTTP'de 400 döner. 3B tasarımda sonlu olmayan uzunluk, çap, itki, %0–100 dışı doluluk ya da
+yarıçaptan kalın et kritik "girdi hatası" bulgusu olur. Uydu doğrulamasında "hiç oturmadı" artık
+∞ değil, gözlem penceresi süresi ve `settled=False`; raporlar katı JSON'dur (NaN/∞ yok).
+
 **Yer teması (`physics/ground.py`):** araç artık yüzeyin içinden geçmez. Temas tek bir
 noktada değil, gövdenin tamamında aranır. Gövde, burun ekseni boyunca bir silindirdir: boyu
 tasarımın `geometry.length` değeridir, yarıçapı aerodinamik referans alanından gelir. Taban
@@ -387,6 +411,15 @@ alçak noktası yüzeyde, duruşu korunarak konur (Dünya ile birlikte döner, �
 durur. Rampada devrilen, hiç 2 m yükselmeyen roket de 2 m'den fazla gömülemez. Bağıl hıza göre sonuç `landing` (≤ 9 m/s),
 `hard landing` veya `crash` (> 15 m/s) olur. Çarpma enerjisi (kJ) `touchdown` olayına ve
 `SimResult.ground` alanına yazılır. İnsanlı tasarımlarda aynı işi yolcu izleyicisi yapar.
+
+**Gerçek arazi (`physics/terrain.py`):** yüzey artık rampa yüksekliğinde düz bir küre olmak
+zorunda değil. Senaryoya `terrain` verilirse (görsel sahne her fırlatmada kendi arazisini
+gönderir) yer teması o zeminle yapılır: aşağı menzildeki bir tepeye daha erken, rampadan alçak bir
+vadiye ya da denize daha geç çarpılır, araç da o zeminin üstüne konur. Arazi, rampa çevresinde üç
+enlem/boylam ızgarasıdır (~250 m hücre ~7 km'ye, ~2,7 km ~70 km'ye, ~27 km ~700 km'ye kadar);
+yükseklikler deniz seviyesine göredir, deniz yüzeyi zemin sayılır, ızgaraların dışı deniz
+seviyesidir. Arama, gövde zeminin en yüksek noktasından 500 m'den fazla yukarıdayken hiç yapılmaz;
+uzaydaki uçuş bedel ödemez. `terrain` verilmezse sonuç eskisiyle bit bit aynıdır.
 
 **Kademeler:** bileşenlere `stage: k` verilir; `propulsion.stages` her üst kademenin motorunu
 tanımlar (`thrust`, `isp_vac`, `isp_sl`, `nozzle`, isteğe bağlı gaz sınırları). Yalnızca etkin
@@ -891,7 +924,7 @@ print(diagnose_station(nominal, gercek).text())
 
 ## Uzay sahnesi (görsel katman)
 
-3B uzay sahnesi, görev kurulumu (fırlatma üssü, rüzgâr/sıcaklık/yerçekimi, hedef yörünge, uçuşa
+3B uzay sahnesi, görev kurulumu (araç cinsi, rüzgâr/sıcaklık/yerçekimi, hedef yörünge, uçuşa
 hazırlık denetimi) ve araç tasarım arayüzü `visuals/` klasöründedir. Roket bileşenleri girilir;
 ham madde, boyut, kütle/ağırlık merkezi ve kademe Δv analizi canlı hesaplanır. Kamera aracı
 Dünya yörüngesinde takip eder. Dünya yörüngeden yeryüzüne kesintisiz yakınlaşır (dağlar, kıyılar, ormanlar, mavi gökyüzü). "Yerleştir" ile araçlar ve rüzgâr (yön, hız, dikey açı, hamle) Dünya'nın istenen yerine elle konur. Sahnede serbest uçuş kamerası; Dünya, Ay, Mars ve uyduları, yıldız alanı da var. Fizik motoruna

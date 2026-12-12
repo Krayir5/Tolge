@@ -239,9 +239,9 @@ class CrewMonitor:
         from .ground import Hull                  # contact on the whole hull (physics/ground.py)
         veh = sim.dyn.vehicle
         if getattr(self, "_hull", None) is None:
-            self._hull = Hull(veh, getattr(self, "hull_length", None))
-        h0 = self._hull.lowest(y0, veh)
-        h1 = self._hull.lowest(y1, veh)
+            self._hull = Hull(veh, getattr(self, "hull_length", None), getattr(self, "terrain", None))
+        h0 = self._hull.lowest(y0, veh, t0)
+        h1 = self._hull.lowest(y1, veh, t1)
         if h1 > AIRBORNE_M:
             self.airborne = True
         vr1 = float(y1[V] @ y1[R]) / np.linalg.norm(y1[R])
@@ -339,7 +339,7 @@ class CrewMonitor:
                         "speed": speed, "outcome": outcome})
         self._crew_impact(sim, t, speed, "ground_impact")
         from .ground import touchdown_state       # the surface is solid: end the flight on it
-        _, sim.t, sim.y, _, _ = touchdown_state(t0, y0, t1, y1, h0, h1)
+        _, sim.t, sim.y, _, _ = touchdown_state(t0, y0, t1, y1, h0, h1, self._hull.ground)
         self.terminated = True
 
     def _hazards(self, sim, t0, y0, t1, y1):

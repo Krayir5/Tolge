@@ -4,15 +4,16 @@
 import { bodies } from './config/bodies.js';
 import { sceneConfig, qualityPresets, cameraViews } from './config/scene.js';
 import { createScene, updateScene, addNode, removeNode, groundPose } from './scene/scene.js';
+import { predictPath, R_EARTH as R_PHYS } from './scene/trajectory.js';
 import { assessMission } from './mission/environment.js';
-import { PLACEMENTS_KEY, placementTypes, newPlacement, setField, sanitizePlacements, windAt, windToWeather } from './scene/placements.js';
+import { PLACEMENTS_KEY, placementTypes, newPlacement, setField, sanitizePlacements, windAt, windToWeather, windFromDrag } from './scene/placements.js';
 import { SimBridge } from './bridge/simBridge.js';
-import { createFlightLink } from './bridge/flightLink.js';
 import { createContext } from './render/gl.js';
 import { Renderer } from './render/renderer.js';
 import { OrbitCamera } from './render/camera.js';
 import { FlyCamera } from './render/flyCamera.js';
 import { createHud } from './ui/hud.js';
+import { createFlightLink } from './bridge/flightLink.js';
 import { createDesignPanel } from './ui/designPanel.js';
 import { createStartScreen } from './ui/startScreen.js';
 import { createPlacePanel } from './ui/placePanel.js';
@@ -20,9 +21,13 @@ import { defaultMission, siteOf } from './mission/sites.js';
 import { presets, defaultPreset } from './design/presets.js';
 import { analyzeDesign } from './design/analysis.js';
 import { buildRocketMesh } from './design/rocketMesh.js';
+import { buildPadMesh, padRiseM } from './design/padMesh.js';
 import { startFallback2d } from './fallback2d.js';
 import { drawnInViewport } from './render/visibility.js';
 import { pickTerrain } from './terrain/pick.js';
+import { climateAt, siteWeather } from './scene/climate.js';
+import { dirToLatLon } from './terrain/continents.js';
+import { LAYERS, MARKS, limbCircle, describeHeight } from './scene/atmosphereLayers.js';
 import { add, sub, scale, dot, cross, normalize, length, quatRotate, quatConjugate, quatMultiply, quatFromAxisAngle, DEG } from './core/math.js';
 
 const params = new URLSearchParams(location.search);
@@ -47,6 +52,8 @@ const state = {
   timeScale: sceneConfig.timeScaleDaysPerSecond,
   showLabels: sceneConfig.showLabels,
   showOrbits: sceneConfig.showOrbits,
+  showAtmoLayers: sceneConfig.showAtmoLayers,
+  showContours: sceneConfig.showContours,
   showDust: false,
   mode: 'orbit',
   tDays: Number(params.get('day')) || sceneConfig.startDay,
@@ -199,6 +206,7 @@ const start = createStartScreen(document.getElementById('start'), {
     applyMission();
     panel.setCollapsed(false);
   },
+  onVehicle: (name) => chooseVehicle(name),
 });
 
 const qualityName = pickQuality();
@@ -215,7 +223,7 @@ fly.groundHeight = (node, dirWorld) => {
 const activeCamera = () => (state.mode === 'fly' ? fly : orbit);
 let renderer = null;
 let fallbackDraw = null;
-const qualityNote = `<small>Kalite: ${qualityName}${gl ? '' : ' · 2D yedek görünüm'}</small>`;
+const qualityNote = gl ? '' : '<br><small>2D yedek görünüm (WebGL yok)</small>';
 
 // Switch camera mode, carrying the current viewpoint across so the picture does not jump.
 function setMode(mode) {
@@ -272,7 +280,7 @@ function showOrbitInfo(node) {
   hud.setInfo(`<strong>${c.name}</strong>` +
     (c.realRadiusKm ? `<br>Yarıçap: ${c.realRadiusKm.toLocaleString('tr-TR')} km` : '') +
     (c.parent ? `<br>Yörünge: ${scene.byId.get(c.parent).cfg.name}` : '') +
-    `<br>${qualityNote}`);
+    qualityNote);
 }
 
 // Fly view pose: eye = anchor - f*back + r*side + u*up, looking toward `lookAt` (blended by `aim`).
@@ -403,13 +411,15 @@ try {
   if (old && Array.isArray(old.dir)) placements = [newPlacement('vehicle', old, { vehicle: 'current' })];
 } catch { /* corrupt or unavailable storage: start empty */ }
 // armed: null, { add: 'vehicle:<key>' | '<type>' } (next ground click adds) or { move: id }.
-const place = { open: false, selectedId: null, armed: null };
+// shownId: the rocket last placed or selected; it is the one drawn on its pad (single active vehicle).
+const place = { open: false, selectedId: null, armed: null, shownId: null };
 // Physics flight of one placement (see "Physics flight" below). pose: { enuM, nose, side }.
 const MINE = '__mine__'; // "my design": the designer's rocket, converted by the server
 const flight = {
   config: null, designs: [], weathers: [], design: MINE, weather: 'scene', // choices (server lists)
   placementId: null, pose: null, last: null, events: [], status: '', report: '', landed: '', // the run
-  mission: null, trail: [], hidden: new Set(), hiddenNames: new Set(), report2: null, orbit: null,
+  mission: null, hidden: new Set(), hiddenNames: new Set(), report2: null, orbit: null,
+  paths: null, // flight paths drawn by the renderer (updatePaths): past track, prediction, pieces
 };
 const placedIds = new Set(); // scene nodes created for placements
 const presetAnalyses = new Map();
@@ -480,18 +490,46 @@ function syncPlacements() {
 // Single active physics vehicle (renderer.drawnInViewport): the placement being flown, else the
 // designer's rocket standing on its pad. A design with input errors has no valid physics vehicle:
 // nothing is drawn for it (no stale model) until it is fixed — unless it is the one in flight.
+// Which placement that is: the one flying, else the rocket last placed or selected by hand, else
+// the previewed physics design's placement, else the designer's rocket.
+function activePlacementId() {
+  const cur = placements.find(isCurrent);
+  const shown = placements.find((p) => p.id === place.shownId && p.type === 'vehicle');
+  return flight.placementId || (shown && shown.id) || flight.previewId || (cur ? cur.id : null);
+}
 function updateActiveVehicle() {
   const cur = placements.find(isCurrent);
-  const activeId = flight.placementId || (cur ? cur.id : null);
+  const activeId = activePlacementId();
   for (const p of placements) {
     if (p.type !== 'vehicle') continue;
     const node = scene.byId.get(nodeIdOf(p));
     if (!node) continue;
     const flying = flight.placementId === p.id;
-    node.cfg.active = p.id === activeId && (flying || !isCurrent(p) || analysis.ok);
+    const shown = flying || !isCurrent(p) || analysis.ok || Boolean(flight.visual && flight.previewId === p.id);
+    node.cfg.active = p.id === activeId && shown;
   }
   if (!cur) vehicleNode.cfg.active = false;
   applyFlightVisual();
+  updatePad();
+}
+
+// Launch pad under the active rocket (design/padMesh.js), sized to it; it stays put in flight.
+const padNode = addNode(scene, { id: 'pad', name: '', kind: 'pad' });
+function updatePad() {
+  const id = activePlacementId();
+  const p = placements.find((q) => q.id === id && q.type === 'vehicle');
+  const node = p ? scene.byId.get(nodeIdOf(p)) : null;
+  const an = node && (node.cfg.analysis || analysis);
+  const c = padNode.cfg;
+  c.active = Boolean(node && node.cfg.active && an && an.ok);
+  if (!c.active) return;
+  const L = an.totals.length, D = an.totals.maxDiameter || 1;
+  const key = `pad:${L.toFixed(1)}:${D.toFixed(2)}`;
+  if (renderer && !renderer.hasVehicle(key)) renderer.setVehicle(buildPadMesh({ length: L, diameter: D }), key);
+  const size = Math.max(12, 4 * D + 10, L);
+  Object.assign(c, { meshKey: key, meshScale: unitsPerMetre, radius: size * unitsPerMetre, realRadiusKm: size / 1000,
+    levelM: p.heightM - padRiseM(L),          // the graded ground around the pad
+    ground: { body: 'earth', dir: p.dir, heightM: p.heightM, liftM: 0, headingDeg: p.headingDeg || 0 } });
 }
 
 // The flown physics design's own model (ui/server.py config → "visual", config/visual_design.py)
@@ -507,7 +545,7 @@ function reframe(node, oldRadius) {   // keep the chase framing when the drawn r
 }
 function applyFlightVisual() {
   const fv = flight.visual;
-  const node = fv ? nodeOfPlacement(flight.placementId) : null;
+  const node = fv ? nodeOfPlacement(flight.placementId || flight.previewId) : null;
   if (swapped && swapped.node !== node) {
     const c = swapped.node.cfg, oldRadius = c.radius;
     Object.assign(c, swapped.prev);
@@ -577,16 +615,21 @@ function setPlaceOpen(open) {
   placePanel.render();
 }
 
-function arm(value, moveId = null) {
-  place.armed = value ? { add: value } : moveId ? { move: moveId } : null;
+// value: add that type on the next ground click; moveId: move it there; aimId: redraw that
+// wind's direction and speed with a drag.
+function arm(value, moveId = null, aimId = null) {
+  place.armed = value ? { add: value } : moveId ? { move: moveId } : aimId ? { aim: aimId } : null;
   placePanel.setArmed(value);
   document.body.classList.toggle('placing', Boolean(place.armed));
-  if (value) placePanel.setHint('Koymak için Dünya\'da bir yere tıkla');
+  if (value === 'wind') placePanel.setHint('Rüzgârın başlayacağı yere bas, estiği yöne sürükle: uzun çekiş = hızlı rüzgâr');
+  else if (value) placePanel.setHint('Koymak için Dünya\'da bir yere tıkla');
   if (moveId) placePanel.setHint('Yeni yeri için Dünya\'da bir yere tıkla');
+  if (aimId) placePanel.setHint('Rüzgârın üstüne bas, estiği yöne sürükle');
 }
 
 function select(id) {
   place.selectedId = id;
+  if (placements.some((p) => p.id === id && p.type === 'vehicle')) place.shownId = id;
   syncPlacements();
   placePanel.render();
 }
@@ -664,6 +707,7 @@ function addAt(value, hit) {
   }
   if (isCurrent(p)) setLaunchSite(p);
   place.selectedId = p.id;
+  if (p.type === 'vehicle') place.shownId = p.id;
   arm(null);
   commit();
   placePanel.setHint(`${describe(p).name} yerleştirildi. Ayarları aşağıda; sürükleyerek taşıyabilirsin.`);
@@ -691,9 +735,164 @@ function onGroundClick(x, y) {
 let downAt = null;
 canvas.addEventListener('pointerdown', (e) => (downAt = [e.clientX, e.clientY]));
 canvas.addEventListener('pointerup', (e) => {
-  if (place.open && downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 5) onGroundClick(e.clientX, e.clientY);
+  const click = downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 5;
+  if (click && place.open) onGroundClick(e.clientX, e.clientY);
+  else if (click) showSiteCard(e.clientX, e.clientY); // panel closed: what is here, fly from here
   downAt = null;
 });
+
+// Site card: a click on Earth (from space or anywhere, with the place panel closed) shows the
+// spot (landform, continent, height, climate) and "Buradan fırlat": the designed vehicle is put
+// there and flown at once with the physics engine (the vehicle type set in the flight panel).
+const siteCard = document.createElement('div');
+siteCard.className = 'site-card';
+siteCard.hidden = true;
+siteCard.setAttribute('role', 'dialog');
+siteCard.setAttribute('aria-label', 'Seçilen yer');
+document.body.appendChild(siteCard);
+let siteHit = null;
+function showSiteCard(x, y) {
+  const hit = pickGround(x, y);
+  siteHit = hit;
+  if (!hit) {
+    siteCard.hidden = true;
+    return;
+  }
+  const [lon, lat] = dirToLatLon(...hit.dir), c = climateAt(lat, lon, hit.heightM);
+  const deg = (v, pos, neg) => `${Math.abs(v).toLocaleString('tr-TR', { maximumFractionDigits: 1 })}° ${v >= 0 ? pos : neg}`;
+  const ok = !hit.water && analysis.ok;
+  siteCard.innerHTML = `<header><b>${esc(hit.water ? 'Deniz' : c.place)}</b><button type="button" data-act="close" aria-label="Kapat">×</button></header>
+    <p class="muted">${c.continent ? `${esc(c.continent.name)} · ` : ''}${deg(lat, 'K', 'G')}, ${deg(lon, 'D', 'B')}${hit.water ? '' : ` · ${Math.round(hit.heightM).toLocaleString('tr-TR')} m`}</p>
+    <ul>${c.lines.slice(0, 3).map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+    ${hit.water ? '<p class="muted">Araç denize konmaz: karada bir yer seç.</p>'
+      : !analysis.ok ? '<p class="muted">Tasarımda hata var: önce Tasarım panelinden düzelt.</p>' : ''}
+    <button type="button" class="primary" data-act="fly"${ok ? '' : ' disabled'}>Buradan fırlat</button>
+    <small>${esc(physicsVehicleName())} · hava: konuma göre</small>`;
+  siteCard.hidden = false;
+  const r = siteCard.getBoundingClientRect();
+  siteCard.style.left = `${Math.min(x + 12, innerWidth - r.width - 8)}px`;
+  siteCard.style.top = `${Math.min(y + 12, innerHeight - r.height - 8)}px`;
+}
+siteCard.addEventListener('click', (e) => {
+  const act = e.target.closest('button') && e.target.closest('button').dataset.act;
+  if (act === 'close') siteCard.hidden = true;
+  if (act !== 'fly' || !siteHit) return;
+  siteCard.hidden = true;
+  addAt('vehicle:current', siteHit);
+  const p = placements.find(isCurrent);
+  if (!flight.config || !p) return hud.setInfo('<strong>Fırlatılamadı</strong><br>Fizik motoru için sayfayı <code>visuals/server.py</code> ile aç.');
+  if (!place.open) setPlaceOpen(true);
+  place.selectedId = p.id;
+  commit();
+  onFlight(p.id, 'launch');
+});
+
+// Atmosphere layer labels along the upper-right limb of Earth (rings: renderer._drawAtmoLayers),
+// stacked so they never overlap, with a leader line to their height; plus the layer the camera
+// is in. Hidden with the "Atmosfer katmanları" layer (K).
+const atmoBox = document.createElement('div');
+atmoBox.className = 'atmo-labels';
+atmoBox.setAttribute('aria-hidden', 'true');
+atmoBox.innerHTML = '<svg></svg><div class="items"></div><p class="here"></p>';
+document.body.appendChild(atmoBox);
+const atmoItems = [...LAYERS.map((l) => ({ name: l.name, alt: (l.base + Math.min(l.top, 2000000)) / 2, color: l.color, range: [l.base, l.top] })),
+  ...MARKS.map((m) => ({ name: m.name, alt: m.alt, color: m.color }))].sort((a, b) => a.alt - b.alt);
+function updateAtmoLabels(cam) {
+  const earth = scene.byId.get('earth');
+  atmoBox.hidden = !state.showAtmoLayers || !renderer || !earth;
+  if (atmoBox.hidden) return;
+  const R = earth.cfg.radius, upm = unitsPerMetre;
+  const altM = (length(sub(cam.eye, earth.position)) / R - 1) * earth.cfg.realRadiusKm * 1000;
+  const [lon, lat] = dirToLatLon(...quatRotate(quatConjugate(earth.rotation), normalize(sub(cam.eye, earth.position))));
+  atmoBox.querySelector('.here').textContent = altM < 2e6 ? `Kamera: ${describeHeight(altM, lat)}` : '';
+  const svg = [], html = [];
+  let lastY = Infinity;
+  // Labels only while Earth is big on screen (else they pile up on a dot).
+  const c0 = renderer.project(earth.position), L0 = limbCircle(earth.position, R, cam.eye);
+  const edge = L0 && renderer.project(add(L0.center, scale(normalize(sub(cam.up, scale(L0.normal, dot(cam.up, L0.normal)))), L0.radius)));
+  const big = c0 && edge ? Math.hypot(edge[0] - c0[0], edge[1] - c0[1]) > 120 : L0 && !c0;
+  for (const it of big ? atmoItems : []) {
+    const L = limbCircle(earth.position, R + it.alt * upm, cam.eye);
+    if (!L) continue;
+    let u = normalize(sub(cam.up, scale(L.normal, dot(cam.up, L.normal))));
+    const right = cross(u, L.normal), a = 40 * DEG;
+    const p = renderer.project(add(L.center, scale(add(scale(u, Math.cos(a)), scale(right, Math.sin(a))), L.radius)));
+    if (!p) continue;
+    const y = Math.min(p[1], lastY - 18), x = p[0] + 40;
+    lastY = y;
+    const col = `rgb(${it.color.map((v) => Math.round(v * 255)).join(',')})`;
+    svg.push(`<line x1="${p[0]}" y1="${p[1]}" x2="${x - 4}" y2="${y}" stroke="${col}"/><circle cx="${p[0]}" cy="${p[1]}" r="2" fill="${col}"/>`);
+    const km = (m) => (m / 1000).toLocaleString('tr-TR', { maximumFractionDigits: 0 });
+    html.push(`<span style="transform:translate(${x}px,${y - 8}px);color:${col}">${esc(it.name)}${it.range ? ` <small>${km(it.range[0])}–${km(it.range[1])} km</small>` : ` <small>${km(it.alt)} km</small>`}</span>`);
+  }
+  atmoBox.querySelector('svg').innerHTML = svg.join('');
+  atmoBox.querySelector('.items').innerHTML = html.join('');
+}
+
+// Draw a wind with the mouse: press on the ground where it blows, drag the way it blows; the
+// drag length sets the speed (placements.js windFromDrag). Adding ('wind' armed) puts it at the
+// press point; re-aiming (aim armed) keeps it where it is. An arrow and the numbers follow the
+// cursor; the 3D streaks update live. A press without a drag keeps the default wind.
+const windTip = document.createElement('div');
+windTip.className = 'wind-draw';
+windTip.hidden = true;
+windTip.innerHTML = '<svg aria-hidden="true"><defs><marker id="wd-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs><line marker-end="url(#wd-head)"/><circle r="5"/></svg><output></output>';
+document.body.appendChild(windTip);
+const COMPASS8 = ['K', 'KD', 'D', 'GD', 'G', 'GB', 'B', 'KB'];
+let aim = null;
+window.addEventListener('pointerdown', (e) => {
+  const a = place.open && place.armed;
+  if (!a || !(a.add === 'wind' || a.aim) || e.target !== canvas || e.button !== 0) return;
+  const hit = pickGround(e.clientX, e.clientY);
+  if (!hit) return; // sky: let the camera have it
+  e.stopPropagation();
+  let p = a.aim && placements.find((q) => q.id === a.aim);
+  if (!p) {
+    p = newPlacement('wind', hit);
+    placements.push(p);
+  }
+  aim = { p, x: e.clientX, y: e.clientY, moved: false };
+  place.selectedId = p.id;
+  syncPlacements();
+  document.body.classList.add('dragging');
+  showWindTip(e.clientX, e.clientY);
+}, true);
+window.addEventListener('pointermove', (e) => {
+  if (!aim) return;
+  const px = Math.hypot(e.clientX - aim.x, e.clientY - aim.y), hit = px > 6 && pickGround(e.clientX, e.clientY);
+  if (hit) {
+    const w = windFromDrag(aim.p.dir, hit.dir, px);
+    setField(aim.p, 'fromDeg', w.fromDeg);
+    setField(aim.p, 'speedMs', w.speedMs);
+    aim.moved = true;
+    syncPlacements();
+  }
+  showWindTip(e.clientX, e.clientY);
+}, true);
+window.addEventListener('pointerup', () => {
+  if (!aim) return;
+  const p = aim.p;
+  aim = null;
+  windTip.hidden = true;
+  document.body.classList.remove('dragging');
+  arm(null);
+  commit();
+  placePanel.setHint(`Rüzgâr: ${p.speedMs} m/s, ${COMPASS8[Math.round(p.fromDeg / 45) % 8]}'den (${p.fromDeg}°). "Yönünü çiz" ile yeniden çizebilirsin.`);
+}, true);
+function showWindTip(x, y) {
+  windTip.hidden = false;
+  const line = windTip.querySelector('line'), dot = windTip.querySelector('circle');
+  line.setAttribute('x1', aim.x);
+  line.setAttribute('y1', aim.y);
+  line.setAttribute('x2', x);
+  line.setAttribute('y2', y);
+  dot.setAttribute('cx', aim.x);
+  dot.setAttribute('cy', aim.y);
+  const p = aim.p, o = windTip.querySelector('output');
+  o.textContent = aim.moved ? `${p.speedMs.toLocaleString('tr-TR')} m/s · ${COMPASS8[Math.round(p.fromDeg / 45) % 8]}'den (${p.fromDeg}°)` : 'Estiği yöne sürükle';
+  o.style.left = `${x + 14}px`;
+  o.style.top = `${y + 14}px`;
+}
 
 // Drag a placed object along the ground. Capture phase on window: runs before the cameras'
 // canvas listeners, and stopping it there keeps the camera still while dragging.
@@ -734,6 +933,7 @@ const hud = createHud(hudRoot, {
   onView: setView,
   onToggleMode: () => setMode(state.mode === 'fly' ? 'orbit' : 'fly'),
   onMission: () => start.open(),
+  onDesign: () => panel.toggle(),
   place: { onToggle: setPlaceOpen },
 });
 
@@ -757,6 +957,7 @@ const placePanel = createPlacePanel(hud.placeRoot, {
     placeSaveTimer = setTimeout(commit, 250); // save and refresh once the slider settles
   },
   onMove: (id) => arm(null, id),
+  onAim: (id) => arm(null, null, id),
   onFocus: focusPlacement,
   onRemove: (id) => {
     const p = placements.find((q) => q.id === id);
@@ -916,6 +1117,15 @@ function telemetryHtml() {
         (pf.slosh > 0.001 ? ` · çalkalanma ${trn(pf.slosh * 100, 0)} cm` : '') + (pf.leak > 0 ? ` · sızıntı ${trn(pf.leak, 1)} kg/s` : ''),
         'tanklar: ' + Object.entries(pf.tanks).filter(([, v]) => v.fill > 0 || pf.stages === 1).map(([k, v]) => `${esc(tankName(k))} %${trn(100 * v.fill, 0)}`).join(' · '));
     }
+    if (f.agl != null && Math.abs(f.agl - f.alt) > 5) lines.push(`yerden yükseklik ${trn(f.agl / 1000, 2)} km (altındaki arazi ${trn((f.alt - f.agl), 0)} m, rampaya göre)`);
+    const pr = flight.paths && flight.paths.pred;
+    if (pr && f.alt > 200) {
+      const el = pr.el, km = (m) => trn(m / 1000, 0);
+      lines.push(pr.orbit
+        ? `anlık yörünge: Ap ${km(el.ra - R_PHYS)} km · Pe ${km(el.rp - R_PHYS)} km · eğim ${trn(el.inc, 1)}° · periyot ${trn(el.period / 60, 1)} dk`
+        : `serbest düşüş tahmini (sürtünmesiz): ${pr.apo ? `tepe ${km(pr.apo.altM)} km · ` : ''}` +
+          (pr.impact ? `düşüş t+${trn(pr.impact.t, 0)} s` : el.bound ? 'yörüngeye yakın' : 'kaçış yörüngesi') + ` · eğim ${trn(el.inc, 1)}°`);
+    }
     if (f.chute > 0) lines.push(`paraşüt açık: ${trn(f.chute, 1)} m²`);
     if (flight.orbit) lines.push(`<strong>${esc(eventText(flight.orbit))}</strong>`);
     const c = f.crew;
@@ -936,7 +1146,13 @@ function refreshTelemetry() {
 
 // The weather a launch from placement p would get.
 function weatherFor(p) {
+  if (flight.weather === 'site') return siteClimate(p).weather;
   return flight.weather === 'scene' ? windToWeather(placements, p.dir, earthCfg.realRadiusKm * 1000) || 'calm' : flight.weather;
+}
+// The launch site's typical climate (scene/climate.js), placed winds over the pad on top.
+function siteClimate(p) {
+  const [lon, lat] = dirToLatLon(...p.dir);
+  return siteWeather(climateAt(lat, lon, p.heightM || 0), windToWeather(placements, p.dir, earthCfg.realRadiusKm * 1000));
 }
 
 function flightHtml(p) {
@@ -949,13 +1165,14 @@ function flightHtml(p) {
   let setup = '';
   if (!live) {
     const w = weatherFor(p);
-    const note = flight.weather !== 'scene' ? ''
+    const note = flight.weather === 'site' ? siteClimate(p).lines.join(' · ')
+      : flight.weather !== 'scene' ? ''
       : w === 'calm' ? 'Rampanın üstünde rüzgâr yok: sakin hava.'
         : `Rampada ${trNum(w.surface_wind_mps, 1)} m/s, ${Math.round(w.wind_from_deg)}° yönünden, ${Math.round(w.shear_layers[0].alt_m / 0.9)} m'ye kadar` +
           (w.gust_sigma_mps ? `, türbülans σ ${trNum(w.gust_sigma_mps, 1)} m/s` : '') + '. Dikey açı motora gitmez.';
     const own = isCurrent(p) ? [[MINE, `${design.name} (tasarımım)`]] : [];
     setup = select('design', 'Fizik aracı', [...own, ...flight.designs.map((d) => [d.name, d.label])], flight.design) +
-      select('weather', 'Hava', [['scene', 'Sahnedeki rüzgâr'], ...flight.weathers.map((x) => [x.name, x.label])], flight.weather) +
+      select('weather', 'Hava', [['scene', 'Sahnedeki rüzgâr'], ['site', 'Konuma göre (iklim)'], ...flight.weathers.map((x) => [x.name, x.label])], flight.weather) +
       (note ? `<p class="muted">${esc(note)}</p>` : '');
   }
   const cmds = live
@@ -967,11 +1184,60 @@ function flightHtml(p) {
   return `<h4>Fizik uçuşu</h4>${setup}<div class="cmds">${cmds.join('')}</div><p class="telemetry" data-out="telemetry" aria-live="polite">${mine ? telemetryHtml() : ''}</p>`;
 }
 
+// The selected physics design's own model, before launch too (ui/server.py config → "visual").
+const configCache = new Map();
+async function configOf(name) {
+  if (!configCache.has(name)) configCache.set(name, await flightLink.config(name));
+  return configCache.get(name);
+}
+function setVisual(name, cfg) {
+  const vis = cfg && cfg.visual;
+  const an = vis ? analyzeDesign(vis) : null;
+  if (!an || !an.ok) return false;
+  const key = `flight:${name}`;
+  if (renderer && !renderer.hasVehicle(key)) renderer.setVehicle(buildRocketMesh(vis, an), key);
+  flight.visual = { key, an, vis };
+  updateActiveVehicle();
+  return true;
+}
+async function previewDesign(p) {
+  if (flightLink.running || (flight.placementId && flight.pose)) return;   // a flight owns the model now
+  if (p.type === 'vehicle') place.shownId = p.id;                        // the previewed rocket is the one shown
+  const name = flight.design === MINE && !isCurrent(p) ? (flight.designs[0] || {}).name : flight.design;
+  if (name === MINE || !name) {
+    flight.visual = null;
+    flight.previewId = null;
+    return updateActiveVehicle();
+  }
+  const cfg = await configOf(name).catch(() => null);
+  if (flight.design !== name && !(flight.design === MINE && !isCurrent(p))) return;   // changed meanwhile
+  flight.previewId = p.id;
+  if (!setVisual(name, cfg)) {
+    flight.visual = null;
+    updateActiveVehicle();
+  }
+}
+
+// The start screen's vehicle type (form2 startScreen "Araç cinsi") is the physics vehicle to fly:
+// shown on the pad at once (previewDesign) when the server lists it.
+function chooseVehicle(name) {
+  if (!name) return;
+  flight.design = name;
+  const p = placements.find(isCurrent);
+  if (p && flight.designs.some((d) => d.name === name)) previewDesign(p);
+  placePanel.renderExtra();
+}
+function physicsVehicleName() {
+  if (flight.design === MINE) return `${design.name} (tasarımım)`;
+  const d = flight.designs.find((x) => x.name === flight.design);
+  return d ? d.label : flight.design;
+}
+
 function resetFlight() {
   if (flightLink.running) flightLink.stop();
   for (const n of scene.nodes) delete n.cfg.fx;
   Object.assign(flight, { placementId: null, pose: null, last: null, events: [], status: '', report: '', landed: '',
-    trail: [], hidden: new Set(), hiddenNames: new Set(), report2: null, orbit: null, visual: null });
+    hidden: new Set(), hiddenNames: new Set(), report2: null, orbit: null, visual: null, paths: null });
   updateActiveVehicle();
 }
 
@@ -1014,17 +1280,75 @@ function updateFx(node, f) {
     noseX: an.totals.length - cm0,
     radius: (an.totals.maxDiameter || 1) / 2,
     length: an.totals.length,
-    trail: flight.trail,
     trailBody: 'earth',
   };
-  // Trail: the CM in Earth's own frame (Earth is held still during a flight), every ~0.5 s.
-  const last = flight.trail.lastT;
-  if (earth && (last === undefined || f.t - last >= 0.5)) {
-    const wp = groundPose(node.cfg, earth).position;
-    flight.trail.push(quatRotate(quatConjugate(earth.rotation), sub(wp, earth.position)));
-    flight.trail.lastT = f.t;
-    if (flight.trail.length > 4000) flight.trail.splice(0, flight.trail.length - 4000);
+  if (earth) node.cfg.fx.paths = updatePaths(node, earth, f);
+}
+
+// --- Flight paths (renderer _drawFlightFx draws them as ribbons; scene/trajectory.js predicts) ---
+// All points in Earth's own frame, scene units (Earth is held still during a flight):
+//   past       the vehicle's track so far, and its ground track below it;
+//   future     free-fall prediction from the latest state: the closed orbit once the periapsis is
+//              above ~100 km, else the arc to the impact point over the turning Earth, plus the
+//              ground track it will draw;
+//   pieces     separated stages and fairing halves, each with its own track (other colour);
+//   drop       a line from the vehicle straight down to the ground under it (altitude cue);
+//   markers    apoapsis / periapsis / impact, labelled by main.js's frame loop.
+const PATH_DT_S = 0.5;       // a track point every 0.5 s of flight time
+const PREDICT_DT_S = 1.0;    // a new prediction every 1 s of flight time
+const TRACK_MAX = 4000;
+function padMap(node, earth) {
+  // pad East/North/Up offsets [m] -> Earth-frame scene units (affine: the pad does not move)
+  const o = piecePos(node, earth, [0, 0, 0]);
+  const ax = [[1000, 0, 0], [0, 1000, 0], [0, 0, 1000]].map((d) => scale(sub(piecePos(node, earth, d), o), 1 / 1000));
+  return (e) => add(o, add(scale(ax[0], e[0]), add(scale(ax[1], e[1]), scale(ax[2], e[2]))));
+}
+function surfaceBelow(earth, q, liftM = 15) {
+  const terrain = renderer && renderer.terrains.get('earth');
+  const Rv = earth.cfg.radius, upm = Rv / (earth.cfg.realRadiusKm * 1000);
+  const d = normalize(q);
+  const h = terrain ? Math.max(terrain.sample(d[0], d[1], d[2]).heightM, 0) : 0;
+  return scale(d, Rv + (h + liftM) * upm);
+}
+function updatePaths(node, earth, f) {
+  const P = flight.paths || (flight.paths = { map: padMap(node, earth), past: [], ground: [], pieces: new Map(),
+    future: null, futureGround: null, markers: [], lastT: -Infinity, lastPredictT: -Infinity, pred: null });
+  const here = quatRotate(quatConjugate(earth.rotation), sub(groundPose(node.cfg, earth).position, earth.position));
+  if (f.t - P.lastT >= PATH_DT_S) {
+    P.lastT = f.t;
+    P.past.push(here);
+    P.ground.push(surfaceBelow(earth, here));
+    if (P.past.length > TRACK_MAX) {
+      P.past.splice(0, P.past.length - TRACK_MAX);
+      P.ground.splice(0, P.ground.length - TRACK_MAX);
+    }
+    for (const pc of f.pieces || []) {
+      const q = piecePos(node, earth, pc.enu3);
+      if (!q) continue;
+      const tr = P.pieces.get(pc.name) || [];
+      tr.push(q);
+      if (tr.length > TRACK_MAX / 2) tr.shift();
+      P.pieces.set(pc.name, tr);
+    }
   }
+  const kep = f.kep;
+  if (kep && f.alt > 200 && f.t - P.lastPredictT >= PREDICT_DT_S) {
+    P.lastPredictT = f.t;
+    const la = Math.asin(Math.max(-1, Math.min(1, (placements.find((q) => q.id === flight.placementId) || { dir: [0, 0, 0] }).dir[1])));
+    const pred = predictPath(kep.r, kep.v, { axis: [0, Math.cos(la), Math.sin(la)], n: 160 });
+    const toScene = (c) => P.map([c[0], c[1], c[2] - R_PHYS]);
+    P.pred = pred;
+    P.future = (pred.orbit ? [...pred.inertial, pred.inertial[0]] : pred.fixed).map(toScene);
+    P.futureGround = pred.fixed.map((c) => surfaceBelow(earth, toScene(c)));
+    P.markers = [];
+    const km = (m) => `${trNum(m / 1000, m < 100e3 ? 1 : 0)} km`;
+    if (pred.apo) P.markers.push({ id: 'apo', p: toScene(pred.apo.r), label: `${pred.orbit ? 'Ap' : 'Tepe'} ${km(pred.apo.altM)}`, color: [1, 0.85, 0.35] });
+    if (pred.peri) P.markers.push({ id: 'peri', p: toScene(pred.peri.r), label: `Pe ${km(pred.peri.altM)}`, color: [0.55, 0.85, 1] });
+    if (pred.impact) P.markers.push({ id: 'impact', p: surfaceBelow(earth, toScene(pred.impact.r), 0), label: `Düşüş ~t+${trNum(pred.impact.t, 0)} s`, color: [1, 0.45, 0.35] });
+  }
+  if (!kep || f.alt <= 200) P.future = P.futureGround = null;
+  P.drop = f.alt > 30 ? [here, surfaceBelow(earth, here, 0)] : null;
+  return P;
 }
 
 // Weather for the physics engine from the mission's settings (start screen, sites.js).
@@ -1074,16 +1398,43 @@ function launchMission() {
   onFlight(p.id, 'launch');
 }
 
+// The scene's ground around the pad for the physics ground contact (physics/terrain.py): three
+// lat/lon grids (~250 m cells out to ~7 km, ~2.7 km to ~70 km, ~27 km to ~700 km), heights above
+// sea level, longitude east of the pad. ~7k terrain samples, a few tens of ms, once per launch.
+const TERRAIN_GRIDS = [[0.06, 49], [0.6, 49], [6, 49]];
+function terrainForRun(p) {
+  const terrain = renderer && renderer.terrains.get('earth');
+  if (!terrain) return null;
+  const lat0 = Math.asin(Math.max(-1, Math.min(1, p.dir[1]))) / DEG, lon0 = Math.atan2(p.dir[0], p.dir[2]) / DEG;
+  const grids = TERRAIN_GRIDS.map(([half, n]) => {
+    const lonHalf = Math.min(half / Math.max(Math.cos(lat0 * DEG), 0.05), 90);
+    const heights = new Array(n * n);
+    for (let j = 0; j < n; j++) {
+      const la = Math.max(-89.9, Math.min(89.9, lat0 - half + (2 * half * j) / (n - 1))) * DEG;
+      for (let i = 0; i < n; i++) {
+        const lo = (lon0 - lonHalf + (2 * lonHalf * i) / (n - 1)) * DEG;
+        const s = terrain.sample(Math.cos(la) * Math.sin(lo), Math.sin(la), Math.cos(la) * Math.cos(lo));
+        heights[j * n + i] = s.water ? 0 : Math.round(Math.max(s.heightM, 0) * 10) / 10;
+      }
+    }
+    return { lat0, lat_half_deg: half, lon_half_deg: lonHalf, n, heights_m: heights };
+  });
+  return { pad_m: p.heightM || 0, grids };
+}
+
 async function onFlight(id, cmd, value) {
   const p = placements.find((q) => q.id === id);
   if (!p) return;
   if (cmd === 'design' || cmd === 'weather') {
     flight[cmd] = value;
-    return placePanel.renderExtra();
+    placePanel.renderExtra();
+    if (cmd === 'design') await previewDesign(p);
+    return;
   }
   if (cmd === 'reset') {
     resetFlight();
-    return commit();
+    commit();
+    return previewDesign(p);
   }
   if (cmd === 'stop') return flightLink.stop();
   if (cmd !== 'launch') {
@@ -1119,17 +1470,9 @@ async function onFlight(id, cmd, value) {
       name = (await flightLink.registerVisual(design)).design.name;
       flight.status = 'Fizik motoru hesaplıyor…';
     }
-    const cfg = await flightLink.config(name);
+    const cfg = await configOf(name);
     const own = flight.design === MINE && isCurrent(p);      // the designer's rocket flies as drawn
-    if (!own && cfg && cfg.visual) {
-      const an = analyzeDesign(cfg.visual);
-      if (an.ok) {
-        const key = `flight:${name}`;
-        if (renderer && !renderer.hasVehicle(key)) renderer.setVehicle(buildRocketMesh(cfg.visual, an), key);
-        flight.visual = { key, an, vis: cfg.visual };
-        updateActiveVehicle();
-      }
-    }
+    if (!own) setVisual(name, cfg);
     const maxT = (cfg && cfg.max_t_end) || 900;
     // physics/ground.py ends the flight at touchdown, so a long horizon costs nothing on short hops
     const tEnd = Math.min(ms ? ms.t_end : Math.max((cfg && cfg.t_end) || 120, 300), maxT);
@@ -1137,6 +1480,7 @@ async function onFlight(id, cmd, value) {
     await flightLink.start({
       design: name, params: { launch_lat_deg: lat, launch_azimuth_deg: heading || 90, ...(ms ? ms.params : {}) },
       t_end: tEnd, speed: Math.max(2, Math.min(tEnd, 600) / ON_SCREEN_S), weather, low_power: qualityName === 'low',
+      terrain: terrainForRun(p),
     });
   } catch (err) {
     flight.status = `Hata: ${err.message}`;
@@ -1167,7 +1511,7 @@ function updateFlyInfo(dt) {
     '<br><small>Sürükle: bakış</small>' +
     `<details${helpOpen ? ' open' : ''}><summary>Kontroller</summary><small>W/S/A/D hareket · R/F yukarı/aşağı · Q/E yuvarlanma · ` +
     `Shift hız · Tekerlek hız çarpanı · C mod · 1–0 görünümler</small></details>` +
-    `<br>${qualityNote}`);
+    qualityNote);
 }
 
 // Orbit camera over a terrain body: stay 150 m above the ground under the eye, and turn the
@@ -1241,8 +1585,13 @@ function frame(now) {
   }
   if (renderer) {
     renderer.render(scene, cam, state.tDays, state);
+    updateAtmoLabels(cam);
     const hideId = cam === orbit ? orbit.followId : null;
-    hud.updateLabels(scene.nodes.map((n) => ({ id: n.cfg.id, name: n.cfg.name, screen: n.cfg.id === hideId || !drawnInViewport(n) ? null : renderer.project(n.position) })));
+    const earthN = scene.byId.get('earth');
+    const marks = state.showOrbits && flight.paths && earthN ? flight.paths.markers.map((m) => ({ id: `mark-${m.id}`, name: m.label,
+      screen: renderer.project(add(earthN.position, quatRotate(earthN.rotation, m.p))) })) : [];
+    hud.updateLabels(scene.nodes.map((n) => ({ id: n.cfg.id, name: n.cfg.name, screen: n.cfg.id === hideId || n.cfg.kind === 'pad' || !drawnInViewport(n) ? null : renderer.project(n.position) }))
+      .concat(marks));
   } else fallbackDraw();
   requestAnimationFrame(frame);
 }
@@ -1257,6 +1606,10 @@ async function boot() {
       status.textContent = label ? `Doku hazırlanıyor: ${label}` : 'Hazır';
     });
     applyDesign();
+    // Ground height under each placement from today's terrain (saved ones may come from an
+    // older map: the continents replaced the noise world).
+    const terrain = renderer.terrains.get('earth');
+    if (terrain) for (const p of placements) p.heightM = terrain.sample(...p.dir).heightM;
     syncPlacements(); // preset vehicles placed earlier need their meshes now
   } else {
     fallbackDraw = startFallback2d(canvas, scene, () => ({

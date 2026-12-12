@@ -792,38 +792,11 @@ class EnvironmentMonitor:
             self._ice_logged = True
 
     def _overload(self, sim, t, v_air_B, rho):
-        from .aero import surface_force
-        from .impact import check_fracture
-        from .simulator import apply_detachment
-        if rho <= 0:
-            return
-        dyn, y = sim.dyn, sim.y
-        veh = dyn.vehicle
-        cm = dyn.mass_props(y).cm
-        w = y[10:13]
-        for s in veh.surfaces:
-            f, _ = surface_force(s, v_air_B + cross(w, s.cp - cm), rho)
-            load = abs(float(f @ s.normal))
-            try:
-                strength = veh.assembly.part(s.part).joint_strength
-            except KeyError:
-                continue
-            if not np.isfinite(strength):
-                continue
-            self.exp["max_aero_load_fraction"] = max(self.exp["max_aero_load_fraction"], load / strength)
-            fr = check_fracture(load, strength)
-            if fr.fractured:
-                entry = {"kind": "aero_overload", "t": float(t), "part": s.part, "load_N": load,
-                         "joint_strength_N": float(strength), "margin": float(fr.margin),
-                         "wind_mps": self.exp["max_wind_mps"]}
-                dyn2, y2, dlog = apply_detachment(dyn, y, s.part)
-                dlog["t"] = float(t)
-                dlog["cause"] = "aero_overload"
-                sim.dyn, sim.y = dyn2, y2
-                sim.history.append((t, dyn2))
-                sim.log.extend([entry, dlog])
-                self.events.append(entry)
-                return                               # one fracture per step; the next step re-checks the rest
+        from .structure import fin_overload          # shared with the calm-air StructureMonitor
+        entry = fin_overload(sim, t, v_air_B, rho, self.exp)
+        if entry is not None:
+            entry["wind_mps"] = self.exp["max_wind_mps"]
+            self.events.append(entry)
 
     def summary(self) -> dict:
         lim = {**WEATHER_LIMITS, **self.limits}

@@ -3,18 +3,36 @@ html, body { margin: 0; height: 100%; background: #000; color: #e6e8ee; font: 13
 #view:active { cursor: grabbing; }
 
 #hud { position: fixed; inset: 0; pointer-events: none; }
-#hud .views, #hud .controls, #hud .info, #hud .place { pointer-events: auto; position: absolute; background: rgba(10, 12, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 6px; }
-#hud .views { top: 12px; left: 12px; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 440px); }
-#hud .controls { bottom: 12px; left: 12px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-#hud .info { top: 96px; left: 12px; min-width: 180px; max-width: 260px; padding: 8px 10px; }
+#hud .bar, #hud .info, #hud .place, #hud .flight { pointer-events: auto; position: absolute; background: rgba(10, 12, 18, 0.78); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px; padding: 6px; backdrop-filter: blur(6px); }
+#hud .bar { display: flex; align-items: center; gap: 4px; }
+#hud .stack { position: absolute; top: 12px; left: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; max-width: calc(100% - 24px); pointer-events: none; }
+#hud .stack > .bar, #hud .stack > .info { position: static; }
+#hud .top { flex-wrap: wrap; }
+#hud .top .view { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 4px; margin-right: 4px; border-right: 1px solid rgba(255, 255, 255, 0.08); color: #8a90a0; }
+#hud select { font: inherit; color: inherit; background: #151923; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 3px 6px; }
+#hud option { background: #12151d; }
+#hud .time { bottom: 12px; left: 12px; gap: 8px; padding: 4px 6px; }
+#hud .time input[type=range] { width: 120px; }
+#hud .icon { width: 30px; text-align: center; }
+#hud .layers { position: relative; }
+#hud .layers summary { cursor: pointer; list-style: none; padding: 4px 8px; border-radius: 6px; color: #b9c2d6; }
+#hud .layers summary::-webkit-details-marker { display: none; }
+#hud .layers summary:hover { background: rgba(255, 255, 255, 0.08); }
+#hud .layers[open] > label { display: flex; }
+#hud .layers > label { display: none; gap: 6px; align-items: center; white-space: nowrap; padding: 3px 8px; }
+#hud .layers[open] { background: rgba(10, 12, 18, 0.9); border-radius: 6px; }
+#hud kbd { font: 10px ui-monospace, monospace; color: #8a90a0; border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 3px; padding: 0 3px; }
+#hud .info { min-width: 180px; max-width: 260px; padding: 8px 10px; }
+#hud .info:empty { display: none; }
+body.design-open #hud .top [data-act=design] { border-color: #7aa7ff; background: rgba(122, 167, 255, 0.18); }
 /* Placement panel ("Yerleştir"): above the controls, left */
-#hud .place { bottom: 62px; left: 12px; width: 300px; max-height: calc(100% - 170px); overflow-y: auto; padding: 8px 10px; background: rgba(10, 12, 18, 0.86); }
+#hud .place { bottom: 56px; left: 12px; width: 300px; max-height: calc(100% - 130px); overflow-y: auto; padding: 8px 10px; background: rgba(10, 12, 18, 0.86); }
 #hud .place[hidden] { display: none; }
 #hud .place header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 #hud .place .add { display: flex; gap: 6px; align-items: center; }
 #hud .place .add label { flex: 1; display: flex; gap: 6px; align-items: center; }
 #hud .place select { flex: 1; min-width: 0; font: inherit; color: inherit; background: #151923; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 3px 6px; }
-#hud .place .hint { margin: 6px 0; color: #b9c2d6; min-height: 1.3em; }
+#hud .place .hint { margin: 6px 0 0; color: #b9c2d6; min-height: 1.3em; }
 #hud .place .list { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 2px; }
 #hud .place .list button { width: 100%; text-align: left; }
 #hud .place .list .empty { color: #8a90a0; }
@@ -46,7 +64,7 @@ body.dragging #view { cursor: grabbing; }
 /* Vehicle design panel (right side) */
 #design { position: fixed; top: 12px; right: 12px; bottom: 12px; width: 400px; display: flex; flex-direction: column;
   background: rgba(10, 12, 18, 0.86); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; overflow: hidden; }
-#design.collapsed { bottom: auto; }
+#design[hidden] { display: none; }
 #design.collapsed .body { display: none; }
 #design header { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
 #design .summary { color: #b9c2d6; font-variant-numeric: tabular-nums; font-size: 12px; }
@@ -100,18 +118,13 @@ body.dragging #view { cursor: grabbing; }
 #design textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; font-size: 11px; }
 
 @media (max-width: 900px) {
-  /* Panel docks at the bottom; HUD controls and info sit above its collapsed header. */
-  #design { width: auto; left: 12px; top: auto; bottom: 12px; max-height: 60vh; }
-  #design.collapsed { bottom: 12px; }
-  #hud .views { max-width: calc(100% - 24px); }
-  #hud .controls { bottom: 64px; }
-  #hud .place { bottom: 116px; }
-  #hud .info { top: auto; bottom: 170px; }
+  /* Panels dock at the bottom over the scene; the flight panel takes the full width. */
+  #design { width: auto; left: 12px; top: auto; bottom: 12px; max-height: 60vh; z-index: 2; }
 }
 
 @media (max-width: 640px) {
-  #hud .views { max-width: calc(100% - 24px); }
   #hud .info { right: 12px; left: 12px; max-width: none; }
+  #hud .top .view { flex-basis: 100%; border-right: 0; margin: 0 0 4px; }
 }
 
 /* Start screen: mission setup over the (dimmed) live scene */
@@ -127,18 +140,13 @@ body.start-open #hud, body.start-open #design { visibility: hidden; }
 #start .step { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: rgba(122, 167, 255, 0.18); color: #b9cdf5; font-size: 12px; }
 #start .grid { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 14px; align-items: start; }
 #start section { background: rgba(16, 20, 30, 0.92); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 10px; padding: 14px; }
-#start .map { width: 100%; height: auto; aspect-ratio: 2 / 1; border-radius: 6px; cursor: crosshair; display: block; }
-#start .sites { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 10px 0; }
+#start .kinds { display: grid; gap: 4px; margin: 6px 0 10px; }
 #start .site { display: flex; gap: 6px; align-items: flex-start; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
 #start .site:hover { background: rgba(255, 255, 255, 0.05); }
 #start .site:has(input:checked) { background: rgba(255, 210, 122, 0.1); }
 #start .site input { margin-top: 3px; accent-color: #ffd27a; }
 #start .site b { display: block; font-weight: 550; font-size: 12.5px; }
 #start .site small { color: #8a90a0; font-size: 11px; }
-#start .custom { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
-#start .custom[hidden] { display: none; }
-#start .custom .field { display: block; }
-#start .custom .field span { display: block; margin-bottom: 2px; }
 #start .field { display: grid; grid-template-columns: 1fr 92px; align-items: center; gap: 8px; margin: 5px 0; font-size: 12.5px; color: #c8cfdd; }
 #start .field small { color: #8a90a0; }
 #start .check { display: flex; gap: 8px; align-items: center; margin: 7px 0; font-size: 12.5px; color: #c8cfdd; }
@@ -235,3 +243,117 @@ body.start-open #hud, body.start-open #design { visibility: hidden; }
   #design .fault-pop { position: fixed; top: auto; left: 12px; right: 12px; width: auto; bottom: 64px; }
   #design.collapsed .fault-pop { top: auto; left: 12px; right: 12px; width: auto; bottom: 64px; }
 }
+
+#hud .place button.primary { background: #7fd4ff; color: #06131a; border-color: #7fd4ff; font-weight: 650; }
+
+/* Wind drawn with the mouse (main.js): arrow from the press point to the cursor, live numbers. */
+.wind-draw { position: fixed; inset: 0; pointer-events: none; z-index: 30; }
+.wind-draw[hidden] { display: none; }
+.wind-draw svg { width: 100%; height: 100%; overflow: visible; }
+.wind-draw line { stroke: #7fd4ff; stroke-width: 3; stroke-linecap: round; }
+.wind-draw marker path, .wind-draw circle { fill: #7fd4ff; }
+.wind-draw output { position: absolute; padding: 3px 8px; border-radius: 6px; background: rgba(10, 12, 18, 0.85); color: #e6ebf5; font: 600 12px system-ui, sans-serif; white-space: nowrap; }
+
+/* Click on Earth: the site card with "Buradan fırlat" (main.js showSiteCard). */
+.site-card { position: fixed; z-index: 25; width: 260px; padding: 10px 12px; border-radius: 10px; background: rgba(10, 12, 18, 0.9); border: 1px solid rgba(255, 255, 255, 0.1); color: #e6ebf5; font: 13px system-ui, sans-serif; backdrop-filter: blur(6px); }
+.site-card[hidden] { display: none; }
+.site-card header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.site-card header button { background: none; border: 0; color: #8a90a0; font-size: 18px; cursor: pointer; }
+.site-card .muted, .site-card small { color: #8a90a0; font-size: 12px; margin: 4px 0; display: block; }
+.site-card ul { margin: 6px 0 8px; padding-left: 16px; color: #b9c2d6; font-size: 12px; }
+.site-card button.primary { width: 100%; padding: 7px; border-radius: 6px; border: 0; background: #ffd27a; color: #1a1406; font-weight: 650; cursor: pointer; }
+.site-card button.primary:disabled { background: #3a3f4c; color: #8a90a0; cursor: not-allowed; }
+body.start-open .site-card, body.start-open .atmo-labels { display: none; }
+
+/* Atmosphere layer labels along the limb (main.js updateAtmoLabels). */
+.atmo-labels { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+.atmo-labels[hidden] { display: none; }
+.atmo-labels svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.atmo-labels svg line { stroke-width: 1; opacity: 0.7; }
+.atmo-labels .items span { position: absolute; left: 0; top: 0; white-space: nowrap; font: 600 12px system-ui, sans-serif; text-shadow: 0 1px 3px #000; }
+.atmo-labels .items small { color: #b9c2d6; font-weight: 400; }
+.atmo-labels .here { position: absolute; left: 12px; bottom: 60px; margin: 0; padding: 4px 8px; border-radius: 6px; background: rgba(10, 12, 18, 0.7); color: #e6ebf5; font: 12px system-ui, sans-serif; }
+.atmo-labels .here:empty { display: none; }
+
+/* ---- Workshop theme: riveted steel panels, hazard-amber header strips, green readouts. ----
+   Pure CSS (gradients only, no images) so it costs nothing on low-end GPUs. Remove this block
+   to get the plain dark theme back. */
+:root {
+  --ws-steel-hi: #4a5260; --ws-steel: #2c323c; --ws-steel-lo: #1b1f26;
+  --ws-edge: #6b7482; --ws-amber: #f2a93b; --ws-amber-lo: #b8761c; --ws-ink: #171309;
+  --ws-green: #7dff9a; --ws-green-dim: #3fae5c; --ws-text: #e9edf2;
+  --ws-rivet: radial-gradient(circle at 40% 35%, #c9cfd8 0 1px, #7c8593 1.6px, #3a404a 2.6px, transparent 3.2px);
+}
+#hud .views, #hud .controls, #hud .info, #hud .place, #design, #start section, .site-card {
+  background:
+    var(--ws-rivet) 5px 5px / 8px 8px no-repeat, var(--ws-rivet) calc(100% - 5px) 5px / 8px 8px no-repeat,
+    var(--ws-rivet) 5px calc(100% - 5px) / 8px 8px no-repeat, var(--ws-rivet) calc(100% - 5px) calc(100% - 5px) / 8px 8px no-repeat,
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, var(--ws-steel-hi), var(--ws-steel) 38%, var(--ws-steel-lo));
+  border: 2px solid #11141a; border-top-color: var(--ws-edge); border-radius: 4px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -2px 0 rgba(0, 0, 0, 0.35), 0 3px 10px rgba(0, 0, 0, 0.55);
+  color: var(--ws-text);
+}
+#hud .views, #hud .controls, #hud .info, #hud .place { padding: 8px 12px; }
+#hud .place { background-attachment: local; }
+/* header strips */
+#hud .place header, #design header, #start h2 {
+  margin: -8px -12px 8px; padding: 5px 12px;
+  background: repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.12) 0 6px, transparent 6px 12px),
+    linear-gradient(180deg, var(--ws-amber), var(--ws-amber-lo));
+  color: var(--ws-ink); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 800; font-size: 12px;
+  border-bottom: 2px solid #11141a; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+#design header { margin: 0; }
+#start h2 { margin: -14px -14px 12px; padding: 7px 14px; border-radius: 2px 2px 0 0; }
+#start h2 .step { background: var(--ws-ink); color: var(--ws-amber); }
+#design h3, #hud .place .editor h4, #start h3 {
+  color: var(--ws-amber); text-transform: uppercase; letter-spacing: 0.1em; font-size: 11px;
+  border-bottom: 1px solid rgba(242, 169, 59, 0.35); padding-bottom: 2px;
+}
+/* chunky beveled buttons */
+#hud button, #design button, #start button, .site-card button.primary {
+  background: linear-gradient(180deg, #5a6371, #3a414c 55%, #2c323b); color: var(--ws-text);
+  border: 1px solid #0e1116; border-top-color: #8a93a1; border-radius: 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 0 #0b0d11; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+  font-weight: 600; transition: transform 0.04s;
+}
+#hud button:hover, #design button:hover:not(:disabled), #start button:hover { background: linear-gradient(180deg, #6a7482, #47505c 55%, #343b45); }
+#hud button:active, #design button:active:not(:disabled), #start button:active { transform: translateY(1px); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5), 0 1px 0 #0b0d11; }
+#hud button.active, #design .tabs [aria-selected=true] {
+  background: linear-gradient(180deg, #3f6b4a, #24442d); border-color: #0e1116; border-top-color: #8fe0a8;
+  color: #d8ffe2; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15), 0 0 8px rgba(125, 255, 154, 0.35), 0 2px 0 #0b0d11;
+}
+#start button.primary, #hud button[data-extra=launch] {
+  background: linear-gradient(180deg, #ffc45e, var(--ws-amber) 50%, var(--ws-amber-lo)); color: var(--ws-ink);
+  border-top-color: #ffe3a8; text-shadow: none; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
+}
+#hud button[data-extra=stop] { background: linear-gradient(180deg, #d4573f, #9c3324); border-top-color: #ff9d88; }
+/* recessed inputs */
+#hud select, #hud input[type=number], #design input, #design select, #design textarea, #start input[type=number], #start select {
+  background: linear-gradient(180deg, #0d1014, #171b21); border: 1px solid #0a0c0f; border-bottom-color: #5b6470;
+  border-radius: 3px; box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.7); color: var(--ws-text);
+}
+#hud input[type=range], #start input, #design input[type=checkbox] { accent-color: var(--ws-amber); }
+/* green telemetry readouts */
+#hud .telemetry, #hud output, #design .summary, #design dd, #design .comp-stats, #start .summary-line, #start .facts dd {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--ws-green);
+  text-shadow: 0 0 6px rgba(125, 255, 154, 0.35);
+}
+#hud .telemetry {
+  display: block; margin-top: 8px; padding: 6px 8px; font-size: 11.5px; line-height: 1.45;
+  background: #070a08; border: 1px solid #000; border-bottom-color: #4a5260; border-radius: 3px;
+  box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.9), inset 0 0 2px rgba(125, 255, 154, 0.25);
+}
+#hud .telemetry:empty { display: none; }
+#hud .info b, #hud .info strong { color: var(--ws-amber); }
+#design .comp { background: rgba(0, 0, 0, 0.22); border: 1px solid #12151a; border-left: 4px solid var(--type); border-radius: 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+#design .bar, #start .fill.have { background: linear-gradient(90deg, var(--ws-green-dim), var(--ws-green)); }
+#start .track { background: #070a08; box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8); }
+#start { background: radial-gradient(ellipse at 50% 0%, rgba(40, 46, 58, 0.85), rgba(4, 6, 10, 0.92)); }
+#start h1 { text-transform: uppercase; letter-spacing: 0.06em; color: var(--ws-amber); text-shadow: 0 2px 0 #000; }
+#hud .place::-webkit-scrollbar, #design .body::-webkit-scrollbar { width: 10px; }
+#hud .place::-webkit-scrollbar-thumb, #design .body::-webkit-scrollbar-thumb { background: linear-gradient(90deg, #5a6371, #3a414c); border: 2px solid #1b1f26; border-radius: 5px; }
+#hud .place::-webkit-scrollbar-track, #design .body::-webkit-scrollbar-track { background: #12151a; }
+#design header .summary, #design header .badge, #hud .place header .muted { text-transform: none; letter-spacing: 0; }

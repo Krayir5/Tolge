@@ -67,8 +67,8 @@ def _channels(v):
         "heater_w": v.heater_w, "soc": v.soc,
         "despace": despace(0.5 * (T[:, ib] + T[:, ia]), v.design.bench_setpoint, v.design.truss_cte) * 1e6,
         "tilt": truss_tilt(T[:, ib], T[:, ia], v.design.truss_cte) * 1e6, "point_err": err[idx],
-        "settle_time": np.array([min(v.metrics["settle_time_s"], cap)]),
-        "snap_recovery": np.array([min(v.metrics["snap_recovery_s"], cap)]),
+        "settle_time": np.array([min(v.metrics["settle_time_s"], cap) if v.metrics.get("settled", True) else cap]),
+        "snap_recovery": np.array([min(v.metrics["snap_recovery_s"], cap) if v.metrics.get("recovered", True) else cap]),
     }
 
 

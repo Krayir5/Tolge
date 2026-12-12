@@ -58,11 +58,27 @@ def enu_offset(t, r_I, r_pad0):
     return [float(d @ east), float(d @ north), float(d @ up)]
 
 
+def kepler_state(t, r_I, v_I, r_pad0):
+    """Earth-centred position and *inertial* velocity in the pad's East/North/Up axes (axes frozen
+    to the Earth at time t): the browser propagates the free-fall orbit from it (scene/trajectory.js)."""
+    C = rotz(-OMEGA_EARTH * t)
+    up = r_pad0 / np.linalg.norm(r_pad0)
+    east = np.cross([0, 0, 1.0], up)
+    east /= np.linalg.norm(east)
+    north = np.cross(up, east)
+    A = np.array([east, north, up])
+    return {"r": [float(x) for x in A @ (C @ r_I)], "v": [float(x) for x in A @ (C @ v_I)]}
+
+
 class FlightRun(base.Run):
     def _frame(self, sim, nom, r_pad0, roll_deg):
         f = super()._frame(sim, nom, r_pad0, roll_deg)
         f["axes_enu"] = enu_axes(sim.t, sim.y[Q], r_pad0)
         f["enu3"] = enu_offset(sim.t, sim.y[0:3], r_pad0)
+        f["kep"] = kepler_state(sim.t, sim.y[0:3], sim.y[3:6], r_pad0)
+        terr = self.scn.resolved_terrain()
+        if terr is not None:                           # height above the ground under the vehicle
+            f["agl"] = float(f["alt"]) - terr.height_rel(sim.t, sim.y[0:3])
         sep = sim.monitor("separation")
         if sep is not None and len(sep.entities):      # separated pieces (physics.separation), a few floats each
             ents = sep.entities

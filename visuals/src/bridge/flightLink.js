@@ -70,8 +70,9 @@ export function createFlightLink(handlers) {
     stop() {
       return runId ? post(`/api/runs/${runId}/stop`) : null;
     },
-    trigger(type, part) {
-      return runId ? post(`/api/runs/${runId}/trigger`, { type, part }) : null;
+    // params: the event's own fields (physics/scenario.py), e.g. { mass, speed, angle_deg }.
+    trigger(type, part, params = {}) {
+      return runId ? post(`/api/runs/${runId}/trigger`, { ...params, type, part }) : null;
     },
     get running() {
       return Boolean(es);

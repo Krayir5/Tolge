@@ -23,6 +23,10 @@ entry:
 The recorded last state rests with its lowest hull point on the surface (attitude kept):
 velocity = Earth rotation velocity ω_E × r, body rates zero. The touchdown speed is in the entry. Crewed
 designs use the same cut (physics/crew.py); this monitor covers every other rocket.
+
+With a ``terrain`` (physics/terrain.py, the 3D scene's elevation around the pad) the surface is
+that ground instead of the pad-height sphere: h_low is measured from the ground under the vehicle,
+and the touchdown state rests on it. Without one, nothing changes.
 """
 from __future__ import annotations
 
@@ -62,13 +66,14 @@ class Hull:
     the pad, whose lowest part end defines the base at r; later vehicles (after a separation) keep
     that datum, so the remaining stack sits where it was in the full stack."""
 
-    def __init__(self, vehicle, length: float | None = None):
+    def __init__(self, vehicle, length: float | None = None, terrain=None):
         """``length``: the design's geometry length, m; the parts' span is scaled to it (the part
         lengths from inertia are approximate: grains, fins and point masses overhang or fall short)."""
         lo, hi, rad = _extent(vehicle)
         self.offset = -lo if np.isfinite(lo) else 0.0
         span = hi - lo
         self.scale = length / span if length and span > 0 else 1.0
+        self.terrain = terrain
         self._cache = {}
         self._cache[id(vehicle.assembly)] = (vehicle.assembly, (0.0, span * self.scale, rad))
 
@@ -81,21 +86,32 @@ class Hull:
             self._cache[key] = hit
         return hit[1]
 
-    def lowest(self, y, vehicle) -> float:
-        """Height of the lowest hull point above the surface, m (≤ 0: touching or below)."""
+    def ground(self, t, r) -> float:
+        """Ground height under r at time t relative to the pad sphere (0 without terrain)."""
+        return 0.0 if self.terrain is None or t is None else self.terrain.height_rel(t, r)
+
+    def lowest(self, y, vehicle, t=None) -> float:
+        """Height of the lowest hull point above the surface, m (≤ 0: touching or below).
+        ``t``: time of the state, needed to find the terrain under it (Earth turns)."""
         r = y[R]
         rn = float(np.linalg.norm(r))
         lo, hi, rad = self.bounds(vehicle)
         q = y[Q]
         nose = quat_to_dcm(q / np.linalg.norm(q))[:, 0]
         u = float(nose @ r) / rn
-        return rn - R_EARTH + min(lo * u, hi * u) - rad * float(np.sqrt(max(1.0 - u * u, 0.0)))
+        h = rn - R_EARTH + min(lo * u, hi * u) - rad * float(np.sqrt(max(1.0 - u * u, 0.0)))
+        if self.terrain is not None and t is not None:
+            if h > self.terrain.max_rel + 500.0:      # far above any ground: a lower bound is enough
+                return h - self.terrain.max_rel
+            h -= self.terrain.height_rel(t, r)
+        return h
 
 
-def touchdown_state(t0, y0, t1, y1, h0=None, h1=None):
+def touchdown_state(t0, y0, t1, y1, h0=None, h1=None, ground=None):
     """(s, t, y, speed_rel, v_vertical) at the surface crossing inside the step [t0, t1].
     h0, h1: lowest-hull heights at both ends (``Hull.lowest``); default: the reference point's
-    altitude. The returned state rests with that lowest point on the surface."""
+    altitude. The returned state rests with that lowest point on the surface. ``ground``:
+    (t, r) -> ground height relative to the pad sphere (``Hull.ground``); None: the sphere."""
     a0 = float(np.linalg.norm(y0[R]) - R_EARTH)
     a1 = float(np.linalg.norm(y1[R]) - R_EARTH)
     h0 = a0 if h0 is None else h0
@@ -108,8 +124,9 @@ def touchdown_state(t0, y0, t1, y1, h0=None, h1=None):
     v_rel = y[V] - ground_velocity(r)
     speed = float(np.linalg.norm(v_rel))
     v_vert = float(v_rel @ up)
-    below = (1.0 - s) * (a0 - h0) + s * (a1 - h1)      # reference point's height above the lowest hull point
-    y[R] = up * (R_EARTH + below)
+    g = ground(t, r) if ground is not None else 0.0
+    below = (1.0 - s) * (a0 - g - h0) + s * (a1 - g - h1)   # reference point's height above the lowest hull point
+    y[R] = up * (R_EARTH + g + below)
     y[V] = ground_velocity(y[R])
     y[W] = 0.0
     q = y[Q]
@@ -124,8 +141,10 @@ def outcome(speed, landing=LANDING_MPS, crash=CRASH_MPS):
 class GroundMonitor:
     key = "ground"
 
-    def __init__(self, landing_mps: float = LANDING_MPS, crash_mps: float = CRASH_MPS, length: float | None = None):
+    def __init__(self, landing_mps: float = LANDING_MPS, crash_mps: float = CRASH_MPS, length: float | None = None,
+                 terrain=None):
         self.landing_mps, self.crash_mps = landing_mps, crash_mps
+        self.terrain = terrain           # physics/terrain.py Terrain, or None (pad-height sphere)
         self.length = length             # geometry length for the hull (Hull)
         self.airborne = False
         self.terminated = False
@@ -141,16 +160,16 @@ class GroundMonitor:
             return
         veh = sim.dyn.vehicle
         if self.hull is None:
-            self.hull = Hull(veh, self.length)
-        h0 = self._h if self._h is not None else self.hull.lowest(y0, veh)
-        h1 = self._h = self.hull.lowest(y1, veh)
+            self.hull = Hull(veh, self.length, self.terrain)
+        h0 = self._h if self._h is not None else self.hull.lowest(y0, veh, t0)
+        h1 = self._h = self.hull.lowest(y1, veh, t1)
         if h1 > AIRBORNE_M:
             self.airborne = True
         # off the pad: any contact ends the flight; a vehicle that never got AIRBORNE_M up (tipped over
         # at the launcher, too little thrust) still cannot sink into the ground
         if h1 > 0.0 or (not self.airborne and h1 > -SINK_M):
             return
-        _, t, y, speed, v_vert = touchdown_state(t0, y0, t1, y1, h0, h1)
+        _, t, y, speed, v_vert = touchdown_state(t0, y0, t1, y1, h0, h1, self.hull.ground)
         out = outcome(speed, self.landing_mps, self.crash_mps)
         energy = 0.5 * float(y[M]) * speed * speed / 1e3
         self.landing = {"t": t, "speed": speed, "vertical_speed": v_vert, "outcome": out, "impact_energy_kJ": energy}

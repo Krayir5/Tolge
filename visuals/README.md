@@ -1,8 +1,10 @@
 # Mergen · Uzay görsel katmanı (`visuals/`)
 
 Bağımlılıksız 3B uzay sahnesi, **görev kurulumu** (başlangıç ekranı) ve **araç tasarım arayüzü**.
-Açılışta fırlatma yeri, ortam koşulları (rüzgâr, sıcaklık, yerçekimi) ve hedef yörünge seçilir,
-uçuşa hazırlık denetimi yapılır (bkz. [Görev kurulumu](#görev-kurulumu)).
+Açılışta uçacak aracın cinsi, ortam koşulları (rüzgâr, sıcaklık, yerçekimi) ve hedef yörünge seçilir,
+uçuşa hazırlık denetimi yapılır (bkz. [Görev kurulumu](#görev-kurulumu)). Fırlatma yeri sahnede,
+Dünya'nın üstünde seçilir. Dünya gerçek **7 kıta** ve öne çıkan yer şekilleriyle modellenir;
+uçuş koşulları fırlatma yerinin iklimine göre gelir (bkz. [Kıtalar ve iklim](#kıtalar-ve-iklim)).
 Araç tasarımı Girilen değerlerden bir roket
 oluşturulur. Ham madde, boyut ve kütle analizi canlı olarak hesaplanır. Açılışta kamera bu aracı
 Dünya yörüngesinde takip eder (bkz. [Araç tasarımı](#araç-tasarımı)). `C` ile **serbest uçuş
@@ -49,7 +51,8 @@ URL parametreleri:
 
 Genel kısayollar: `1`–`9`, `0` görünümler · `C` kamera modu (serbest uçuş ↔ yörünge) ·
 `boşluk` duraklat · `L` etiketler · `O` yörüngeler · `T` tasarım panelini aç/kapat ·
-`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır) · `B` yerleştir: araç ve rüzgâr (aşağıya bakın).
+`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır) · `B` yerleştir: araç ve rüzgâr (aşağıya bakın) ·
+`K` atmosfer katmanları. Yerleştir paneli kapalıyken Dünya'ya tıklamak yer kartını açar (aşağıya bakın).
 Bir form alanına yazarken kısayollar çalışmaz.
 
 | Serbest uçuş | |
@@ -86,10 +89,14 @@ visuals/
 │   │   └── models.js           kutulardan uydu modelleri
 │   ├── core/                   math.js (vektör/matris/kuaterniyon), geometry.js (küre, kutu, çember)
 │   ├── textures/               noise.js (tohumlu gürültü), procedural.js (doku tarifleri)
-│   ├── terrain/                yeryüzü: earthTerrain.js (yükseklik/renk), surfacePatch.js (kamera altı arazi yaması),
+│   ├── terrain/                yeryüzü: continents.js (7 kıta, dağlar, çöller, ormanlar, buz), earthTerrain.js (yükseklik/renk),
+│   │                           surfacePatch.js (kamera altı arazi yaması),
 │   │                           scatter.js (ağaç ve kayalar), pick.js (tıklanan nokta)
 │   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş, yerde duruş), starfield.js (yıldız katmanları, toz),
-│   │                           placements.js (yerleştirilen araç/rüzgâr verisi, alan tanımları, windAt)
+│   │                           placements.js (yerleştirilen araç/rüzgâr verisi, alan tanımları, windAt),
+│   │                           flightFx.js (fizik uçuşu efektleri: iz, oklar, alev, paraşüt, çarpma, kopma),
+│   │                           climate.js (fırlatma yerinin iklimi → motorun hava biçimi),
+│   │                           atmosphereLayers.js (atmosfer katmanları, US76 standart hava)
 │   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
 │   ├── bridge/simBridge.js     dışarıdan konum/tutum vermek için giriş noktası
 │   ├── bridge/flightLink.js    fizik motoru bağlantısı (server.py API'si, SSE akışı)
@@ -102,9 +109,10 @@ visuals/
 │   │   ├── sites.js            fırlatma üsleri, hazır yörüngeler, varsayılan görev
 │   │   └── environment.js      ISA atmosfer, WGS-84 yerçekimi, yörünge, fırlatma yönü, uygunluk denetimi
 │   ├── ui/startScreen.js       başlangıç ekranı: üs, ortam, yörünge, araç, uçuşa hazırlık
-│   ├── ui/hud.js               düğmeler, zaman kaydırıcısı, etiketler
+│   ├── ui/hud.js               üst araç çubuğu, alt zaman çubuğu, katmanlar menüsü, etiketler
 │   ├── ui/designPanel.js       tasarım paneli: bileşen düzenleme, analiz, JSON dışa/içe aktarma
 │   ├── ui/placePanel.js        "Yerleştir" paneli: ekle, listele, seçileni düzenle
+│   ├── ui/flightPanel.js       "Fizik uçuşu" paneli: fırlatma, göstergeler, pusula, olay ekleme, günlük
 │   └── fallback2d.js           WebGL yoksa 2B canvas görünümü
 ├── server.py                   görsel + fizik motoru sunucusu (ui/server.py API'si + duruş eksenleri)
 └── tests/                      visuals.test.mjs (node:test), test_server.py (pytest: eksen dönüşümü)
@@ -282,8 +290,15 @@ altına inince kameranın altına bir arazi yaması eklenir:
 | < 2,5 km | ağaçlar ve kayalar (1,4 km çevresinde) |
 | < 2 km | dağlar, kıyılar, 1,6 m'ye kadar zemin ayrıntısı ve kabartma; uçuş kamerası zeminin 2 m üstünde durur |
 
-- `earthTerrain.js`: yükseklik [m] ve renk. Büyük ölçek, doku ile **aynı gürültüdür**
-  (`procedural.js` → `earthFields`, `earthColor`). Yörüngeden görülen kıtalar yerde de aynı yerdedir.
+- `continents.js`: gerçek coğrafya. Kıyı çizgileri elle çizilmiş ~1–3° ayrıntılı çokgenlerdir
+  (7 kıta, büyük adalar; Hudson Körfezi, Karadeniz, Hazar, Büyük Göller su). Açılışta 0,25°'lik
+  kara ve 0,5°'lik yer şekli ızgaralarına bir kez işlenir (~1 s), sonra çift doğrusal okunur.
+  Kara oranı %29, gerçek Dünya gibi. Daha keskin kıyı gerekirse Natural Earth verisi konabilir.
+- `earthTerrain.js`: yükseklik [m] ve renk. Büyük ölçek, doku ile **aynı alanlardır**
+  (`procedural.js` → `earthFields`, `earthColor`): kıtalar ve yer şekilleri biçimi verir, gürültü
+  kıyıyı kırar, tepeleri ve dağ masiflerini ekler. Yörüngeden görülen kıtalar yerde de aynı yerdedir.
+  Ovalar çoğunlukla 600 m'nin altında; dağlar ve platolar metre cinsinden eklenir
+  (Alpler ~3,5–4 km, Tibet ~5 km, Himalaya zirveleri ~9 km).
   Ek oktavlar kıyı çizgisini, sırtları ve ~30 m'ye kadar pürüzü ekler.
 - `surfacePatch.js`: kameranın tam altında merkezli kutupsal ızgara (72 halka × 128 dilim; `low` kalitede 56 × 96).
   Halka aralığı geometrik büyür: ayak altında metreler, ufukta yüzlerce km. Yama en yüksek dağın
@@ -320,6 +335,11 @@ Dünya'nın istediğin yerine araç ve ortam bileşeni (şimdilik rüzgâr) koya
 2. "Ekle" listesinden türü seç: "Araç · mevcut tasarım", bir hazır araç ya da "Rüzgâr".
 3. "Yere koy", sonra herhangi bir görünümde Dünya'ya tıkla (yörüngeden de olur). İmleç artı olur.
    Araç denize konmaz; rüzgâr denize de konur. Boşluğa tıklamak bir şey koymaz.
+   **Rüzgâr fareyle çizilir**: rüzgârın olacağı yere bas, estiği yöne sürükle, bırak. Ok ve
+   "12 m/s · B'den (270°)" yazısı imleci izler, sahnedeki rüzgâr çizgileri anında döner.
+   Çekişin boyu hızdır (8 piksel = 1 m/s, en çok 60 m/s). Sürüklemeden tıklamak varsayılanı koyar
+   (8 m/s, batıdan). Var olan rüzgârı yeniden çizmek için seç ve **Yönünü çiz** (`placements.js` →
+   `windFromDrag`).
 4. Yeni nesne seçilir ve ayarları panelde açılır. Uzaktan konduysa kamera yanına iner.
 
 Seçili nesne:
@@ -364,29 +384,94 @@ Fizik motoru için: `window.mergenVisuals.windAt(dir, aglM)` bir noktadaki topla
 yükseklik). Her bileşen yarıçapının ve yüksekliğinin dış %20'sinde söner; üst üste binenler
 toplanır. `getPlacements()` listenin kendisini verir. Görsel taraf bu rüzgârla hiçbir şeyi hareket ettirmez.
 
+### Arayüz
+
+- **Üst çubuk**: Görünüm seçici (`1`–`0` tuşları da çalışır), **Görev** (`M`), **Tasarım** (`T`),
+  **Yerleştir** (`B`), **Serbest uçuş** (`C`).
+- **Alt çubuk**: oynat/duraklat (boşluk), zaman hızı, **Katmanlar** menüsü (Etiketler `L`, Yörüngeler `O`).
+- Sol üstte seçili cismin kısa bilgisi. Tasarım paneli kapalı başlar; açılınca sağda durur.
+- Yerdeki bir araç seçilince sağda **Fizik uçuşu** paneli açılır (`×` ile gizlenir). 900 px'ten
+  dar ekranlarda paneller alttadır.
+
 ### Fizik motoruyla uçuş
 
-Sayfa `server.py` ile açıldıysa, "Yerleştir" panelinde seçili her aracın altında "Fizik uçuşu"
-bölümü çıkar.
+Sayfa `server.py` ile açıldıysa, yerdeki bir aracı seçmek (`B` → listeden) sağdaki
+**Fizik uçuşu** panelini açar (`src/ui/flightPanel.js`).
 
-1. **Fizik aracı**: motorun roket tasarımları (`designs/presets`, `designs/custom`):
-   sonda roketi, lise roketi, üniversite roketi, 2 yolculu insanlı roket, yüklü sonda roketi.
+1. **Araç**: motorun roket tasarımları (`designs/presets`, `designs/custom`), Türkçe adlarla:
+   sonda roketi, lise roketi, üniversite roketi (katı yakıt; APCP yakıt çubuğu modeliyle de),
+   sıvı yakıtlı (LOX/RP-1) sonda roketi, 2 yolculu insanlı roket, ağır yüklü sonda roketi.
+   Varsayılan, başlangıç ekranında seçilen araç cinsidir (`localStorage` → `mergen.flightDesign`).
+   Uçarken sahne seçilen aracın kendi modelini çizer: model sunucunun `/api/config` cevabındaki
+   `visual` alanından (`config/visual_design.py`) kurulur, yerleşimin modeli "Rampaya al" ile döner.
+   Konum çizimi `enu3` (rampadan düz çizgi uzaklığı) ile yapılır: uzak menzilde de doğru.
 2. **Hava**:
-   - **Sahnedeki rüzgâr** (varsayılan): rampanın üstüne yerleştirdiğin rüzgârlar motorun hava
-     biçimine çevrilir (`placements.js` → `windToWeather`): bölgenin içinde sabit hız ve yön,
-     üst sınırın son %20'sinde bir kesme katmanıyla söner, hamle türbülans σ ≈ hamle / 2 olur.
-     Rampada rüzgâr yoksa sakin hava. Panel rampadaki rüzgârı yazar.
-   - ya da motorun hazır havaları (`designs/weather`): yan rüzgâr, rüzgâr kesmesi, fırtına,
-     buzlanma, sıcak/soğuk gün…
-3. **Fırlat (fizik)**: motor aracı bulunduğu enlemden uçurur. Süre tasarımın görev süresidir
+   - **Konuma göre** (varsayılan): rampanın bulunduğu yerin iklimi (`scene/climate.js`, bkz.
+     [Kıtalar ve iklim](#kıtalar-ve-iklim)). Panel yeri, kıtayı ve koşulları yazar. Rampanın
+     üstüne yerleştirdiğin rüzgârlar iklimin yer rüzgârının yerine geçer (`placements.js` →
+     `windToWeather`): bölgenin içinde sabit hız ve yön, üst sınırın son %20'sinde bir kesme
+     katmanıyla söner, hamle türbülans σ ≈ hamle / 2 olur. Sıcaklık, hava, jet, bulut iklimden kalır.
+   - ya da motorun hazır havaları (`designs/weather`, Türkçe adlarla): yan rüzgâr, rüzgâr kesmesi,
+     fırtına, buzlanma, sıcak/soğuk gün…
+3. **Fırlat**: motor aracı bulunduğu enlemden uçurur. Süre tasarımın görev süresidir
    (insanlı roket inişe kadar), ekranda en az 2× hızda ve en çok ~90 s akar. Sahne zamanı durur,
    kamera araca geçer.
-4. Uçarken: **Kuş çarpması**, **Enkaz** (sıyırma), **Kanatçık kopar** o anda motora eklenir. Durdur uçuşu keser.
-5. Canlı telemetri: zaman, irtifa, hız, itki, kütle, eğim, hücum açısı, rüzgâr; insanlı rokette
-   yolcunun hissettiği G, doz, durum ve paraşüt. Olaylar: rampadan çıkış (hız, rüzgâr, hücum),
-   paraşüt açılışı, yolcu uyarıları, iniş, buzlanma, aerodinamik aşırı yükle kopma, çarpma ve kopma.
-6. Uçuş bitince `diagnostics/` teşhisinin kök neden satırı panelde yazar (İngilizce, motorun çıktısı).
-7. **Rampaya al** aracı yerine geri koyar. Taşımak ya da silmek de uçuşu sıfırlar.
+4. **Göstergeler**: zaman, irtifa, hız, itki, kütle, hücum açısı, rüzgâr; insanlı rokette yolcu
+   yükü (G) ve paraşüt.
+5. **Yön**: pusula (kuzey yukarıda) üç ok gösterir: **gidiş** (yeşil, hız vektörünün yatay yönü,
+   tırmanış/iniş açısıyla), **burun** (sarı, ufka açısıyla; dik dururken nokta), **rüzgâr**
+   (mavi kesikli, estiği yöne doğru). Altında rampadan uzaklık ve yönü (16 yönlü: K, KKD, KD…).
+6. **Olay ekle** (uçarken): tür, hedef parça ve değerleri seçilip **Uygula** ile o anda motora eklenir:
+   - Kuş çarpması: kuş kütlesi; hedef herhangi bir kanatçık (açısıyla) ya da burun/gövde.
+   - Enkaz çarpması: parça kütlesi (g), bağıl hız, sıyırma açısı; hedef aynı.
+   - Parça kopması: hedef yerinde duran kanatçıklar. Kopan parça listeden düşer.
+   Değerler `physics/scenario.py` olay sınıflarının alanlarıdır (`/trigger` gövdesine eklenir).
+7. **Olay günlüğü** (son 6) ve uçuş bitince `diagnostics/` teşhisinin kök neden satırı.
+8. **Rampaya al** aracı yerine geri koyar. Taşımak ya da silmek de uçuşu sıfırlar.
+
+#### Uçuş izleri ve yörünge (`src/scene/trajectory.js`, çizim `renderer.js` → `_drawPaths`)
+
+Katmanlar → "Yörüngeler ve uçuş izleri" (`O`) ile açılıp kapanır. Hepsi ekrana dönük ince
+şeritlerdir (WebGL çizgileri 1 piksel): altında 2 px koyu bir hale var, parlak Dünya'da da
+okunur.
+
+| Çizgi | Renk | Ne |
+|---|---|---|
+| Geçmiş iz | camgöbeği, 3 px | aracın şimdiye dek izlediği yol |
+| Tahmin | sarı | motor kapalı kalırsa izleyeceği yol: yerberi ~100 km'nin üstündeyse kapalı yörünge elipsi, değilse dönen Dünya üzerinde düşüş noktasına kadar yay (kesikli) |
+| Yer izi | yeşil | altından geçtiği yer (düz) ve geçeceği yer (kesikli) |
+| Ayrılan parçalar | turuncu | atılan kademe ve burun kaplaması yarıları, her biri kendi iziyle |
+| Yükseklik çizgisi | beyaz, kesikli | araçtan dosdoğru altındaki zemine |
+| İşaretler | elmas + etiket | Ap / Pe (yörünge), Tepe (alt yörünge), Düşüş ~t+… s |
+
+Tahmin iki cisim Kepler çözümüdür (evrensel değişken; sürtünme ve J2 yok), her uçuş saniyesinde
+yenilenir. Sunucu her kareye `kep` ekler: Dünya merkezli konum ve eylemsiz hız, rampanın
+doğu/kuzey/yukarı eksenlerinde. Telemetri satırı anlık yörüngeyi (Ap, Pe, eğim, periyot) ya da
+serbest düşüş tahminini (tepe, düşüş anı) ve arazi verildiğinde **yerden yüksekliği** (`agl`) yazar.
+
+Fırlatmada sahne, rampa çevresindeki kendi arazisini (`terrainForRun`, ~7 bin örnek, ~20 ms)
+fizik motoruna gönderir; yer teması bu zeminle yapılır (`physics/terrain.py`).
+
+#### 3B efektler (`src/scene/flightFx.js`, çizim `renderer.js` → `_drawFx`)
+
+| Efekt | Ne zaman | Görünüş |
+|---|---|---|
+| Uçuş izi | her zaman | motor yanarken beyaz duman çizgisi, sonra soluk gri |
+| Nominal yol | her zaman | mavi kesikli çizgi: bozulmasız uçuşun yolu (`enu_nom`); sapma gözle görülür |
+| Hız oku | hız > 0,5 m/s | kütle merkezinden yeşil ok, gidiş yönü |
+| Rüzgâr oku | havada rüzgâr varsa | aracın yanında mavi ok, estiği yöne; boyu hızla büyür |
+| Pusula | her zaman | rampada K/D/G/B kolları, kuzey kırmızı okla |
+| Egzoz alevi | itki > 0 | iki iç içe koni, itkiyle uzar, titrer |
+| Paraşüt | `crew.chute` > 0 | turuncu/beyaz dilimli kubbe, ipler burna; hareketin tersinde |
+| Çarpma | kuş / enkaz | çarpan noktada parlama yıldızı, gelen yönde kırmızı ok (kuş önden, enkaz levhaya ~10° sıyırarak); kuşta tüyler, enkazda kıvılcım |
+| Parça kopması | kopma / aşırı yük | kanatçık modelden silinir, levha olarak takla atıp düşer, kırıntılar saçılır |
+| Buzlanma | buzlanma olayı | burunda buz kırıntıları |
+| Paraşüt açılışı | kurtarma olayı | burunda beyaz bulut |
+| Rampadan çıkış, iniş | olay | yerde genişleyen halka; inişte toz |
+
+Fizik kanatçıkları (`fin_py`, `fin_pz`…: gövdenin ±y/±z yönünde) çizilen modelin en yakın
+açıdaki kanatçığına eşlenir (`finNear`). Kopan kanatçık yalnız o aracın modelinden silinir
+(`buildRocketMesh(…, { skipFins })`, ayrı mesh anahtarı); aynı hazır tasarımın diğer kopyaları bütün kalır.
 
 Nasıl bağlanır:
 
@@ -396,8 +481,9 @@ Nasıl bağlanır:
   doğu/kuzey/yukarı çerçevesinde. Konum zaten karede (`enu`, `physics.telemetry.enu_from_pad`).
 - İstek: `{design, params: {launch_lat_deg}, t_end, speed, weather, low_power}`. `weather` ya
   hazır havanın adı ya da `windToWeather` çıktısı (satır içi `mergen.weather/1` değerleri).
-- Tarayıcı tarafı: `src/bridge/flightLink.js` (istek ve akış), `main.js` → "Physics flight".
-  Her kare `ground.flight = {enuM, nose, side}` olarak düğüme yazılır; `scene.js` → `groundPose`
+- Tarayıcı tarafı: `src/bridge/flightLink.js` (istek ve akış), `src/ui/flightPanel.js` (panel,
+  kareler, olaylar). Her animasyon karesinde son iki fizik karesi arasında yumuşatılmış duruş
+  `ground.flight = {enuM, nose, side, fx}` olarak düğüme yazılır; `scene.js` → `groundPose`
   bunu aracın Dünya'daki yerel doğu/kuzey/yukarı eksenlerine çevirir. Araç Dünya ile birlikte döner.
 
 Sınırlar:
@@ -408,15 +494,90 @@ Sınırlar:
   bölgenin yarıçapı motora gitmez. Rüzgârlar farklı yüksekliklere kadar çıkıyorsa en yükseği alınır.
 - Paraşütsüz tasarımlarda motorda zemin teması yoktur. Araç yere inince sahne uçuşu durdurur
   ve "Yere düştü" yazar. İnsanlı roket inişi motor kendisi bildirir ("Yere indi").
-- Kopan kanatçıklar ve açılan paraşütler modelde görünmez (yalnızca telemetride).
+- Efektler görseldir: parçacık ve kopan parçanın düşüşü fizikten gelmez (basit yerçekimi ve
+  sönüm). Paraşüt boyu motorun paraşüt alanından, yönü hızın tersinden gelir. Enkazın geliş yönü
+  varsayılan 10°'lik sıyırma açısıyla çizilir.
 - Rampa yüksekliği motorda deniz seviyesidir. Sahnede araç rampanın rakımından kalkar.
 - Uzay istasyonu (`/station`) ve uydu kampanyası sahneye bağlı değildir; istasyon sayfası
   `server.py` üzerinden de açılmaz (yalnız `python -m ui`).
+
+### Arazi: eş yükselti çizgileri ve yükseklik tonu
+
+Yakın arazi (`terrainFrag`) yüksekliği yama çerçevesinden hesaplar (|O + L| − R, ikinci
+dereceden; 6 400 km'de kayan nokta kaybı yok) ve iki ucuz ipucu ekler: alçaklar hafif yeşil,
+yüksekler hafif kuru/açık ton, ve eş yükselti çizgileri. Aralık yere yükseklikle büyür (20, 50,
+100, 250, 500 m); her beşinci çizgi daha koyu. Çizgi kalınlığı eğimden ~1 piksele ayarlanır,
+birbirine birkaç pikselden fazla yaklaşan çizgiler söner. Ek doku, ek geometri ya da uzantı
+yoktur. Katmanlar → "Eş yükselti çizgileri" ile kapanır.
 
 ### Kalite
 
 `qualityPresets` (`low` / `medium` / `high`): doku yüksekliği (512/1024/2048 px) ve küre enlem
 dilimleri (48/96/160). Piksel oranı `maxPixelRatio` (1,5) ile sınırlıdır.
+
+## Kıtalar ve iklim
+
+Dünya'nın büyük ölçeği `src/terrain/continents.js`'ten gelir. Gürültü yalnızca ayrıntıyı ekler.
+
+| Kıta | Modellenen öne çıkanlar |
+|---|---|
+| Asya | Himalayalar, Karakurum, Tanrı Dağları, Tibet Platosu, Arap, Gobi, Taklamakan, Karakum, Thar çölleri, Sibirya taygası, muson kuşağı, Japonya, Endonezya adaları |
+| Afrika | Sahra, Kalahari/Namib, Kongo yağmur ormanı, Atlas, Etiyopya Yaylası, Kilimanjaro, Drakensberg, Madagaskar |
+| Kuzey Amerika | Kayalık Dağlar, Sierra Nevada/Kaskadlar, Sierra Madre, Appalaşlar, Mojave/Sonora, Grönland buz örtüsü, Hudson Körfezi, Büyük Göller |
+| Güney Amerika | And Dağları, Altiplano, Amazon, Atacama, Patagonya |
+| Avrupa | Alpler, Pireneler, Karpatlar, Kafkaslar, İskandinav Dağları, Urallar, Britanya, İzlanda |
+| Okyanusya | Avustralya çölü, Uluru, Büyük Set Dağları, Yeni Gine, Yeni Zelanda Güney Alpleri, Tazmanya |
+| Antarktika | ~3–4 km buz örtüsü, Transantarktik Dağlar |
+
+Çöller kum rengi ve kuru, yağmur ormanları koyu yeşil, buz örtüleri beyazdır. Sınırlar gürültüyle
+bozulur, düz elips görünmez. `continentAt(lat, lon)` ve `featuresAt(lat, lon)` bir noktanın
+kıtasını ve yer şekillerini verir.
+
+**İklim** (`src/scene/climate.js` → `climateAt(lat, lon, yükseklik)`): fırlatma yerinden motorun
+hava biçimi (`mergen.weather/1`) çıkar. Kaba kurallar, tahmin değil:
+
+| Etken | Kural |
+|---|---|
+| Sıcaklık | ekvatorda ~28 °C, kutuplara doğru düşer; çölde +8, buz örtüsünde −12…−22, yükseklikle −6,5 °C/km → `delta_T` |
+| İnce hava | motorun rampası deniz seviyesindedir: yüksek yerde `pressure_scale × density_scale = exp(−h / 8,4 km)` (motor sınırları 0,8–1,2 ve 0,5–1,5) |
+| Yer rüzgârı | 25°'nin altında alize (doğudan), 35–62° arası batı rüzgârları, Güney Okyanusu/Patagonya'da 13 m/s, kutup doğu rüzgârları, Antarktika'da katabatik; dağda güçlü, ormanda sakin |
+| Hamle | dağda ve çölde (tozlu, ısıl) daha çok |
+| Jet akımı | orta enlemlerde ~11 km'de 45 m/s'ye kadar |
+| Bulut, yağış | yağmur ormanında sağanak (0,6–9 km), nemli orta enlemlerde kapalı hava ve çisenti; bulut tabanı donma altındaysa buzlanma |
+
+Örnek: Sahra 24 °C, kuru, hamleli; Amazon 26 °C, sağanak; Vostok −61 °C; Atacama 2,4 km'de
+hava yoğunluğu %75. Testler motorun sınırları içinde kaldığını denetler.
+
+## Dünya'ya tıkla, buradan fırlat
+
+Yerleştir paneli kapalıyken Dünya'nın herhangi bir yerine tıkla (uzaydan da olur): küçük bir kart
+açılır. Kartta yer şekli ya da kıta, enlem/boylam, yükseklik ve iklimin ilk satırları yazar.
+**Buradan fırlat** tasarlanan aracı oraya koyar, kamerayı yanına indirir ve "Fizik uçuşu"
+panelindeki araç cinsiyle, konuma göre havayla hemen uçurur. Denizde ya da tasarım hatalıyken
+düğme kapalıdır. Fizik motoru için sayfa `visuals/server.py` ile açılmalıdır.
+
+## Atmosfer katmanları
+
+`src/scene/atmosphereLayers.js`. Katmanlar menüsünde "Atmosfer katmanları" (`K`) açık gelir.
+
+| Katman | Yükseklik | Öne çıkan |
+|---|---|---|
+| Troposfer | 0 → tropopoz (ekvatorda ~17 km, kutupta ~8 km) | hava olayları, bulutlar, 6,5 °C/km soğuma |
+| Stratosfer | → 50 km | ozon tabakası (15–35 km, ~25 km'de işaretli), sıcaklık yeniden artar |
+| Mezosfer | → 85 km | en soğuk hava (~−90 °C), meteorlar yanar |
+| Termosfer | → ~600 km | Kármán hattı (100 km, uzayın sınırı, işaretli), ~1000 °C seyrek hava, ISS |
+| Ekzosfer | → ~10 000 km | atomlar uzaya kaçar |
+
+- **Sahnede**: her katmanın üst sınırı, ozon ve Kármán hattı Dünya'nın kenarında gerçek
+  yükseklikte birer halka olarak çizilir (`renderer.js` → `_drawAtmoLayers`). Uzaydan bakınca
+  alt katmanlar birkaç piksellik incelikte kalır: bu doğru ölçektir. Etiketler sağ üst kenarda
+  üst üste binmeden dizilir, ince çizgiyle yüksekliklerine bağlanır. Dünya ekranda küçükken
+  etiketler gizlenir.
+- **Kamera satırı** (sol alt): kameranın bulunduğu katman, yükseklik, sıcaklık, basınç.
+- **Fizik uçuşu**: göstergelerde aracın içinde bulunduğu **katman** ve **dış hava** sıcaklığı.
+- Standart hava: 86 km'ye kadar US Standard Atmosphere 1976 (geopotansiyel yükseklikle), üstünde
+  ortalama güneş etkinliği için tipik sıcaklık ve yoğunluk tablosu. Yalnızca gösterim içindir;
+  fizik motoru kendi atmosfer modelini kullanır.
 
 ## Görev kurulumu
 
@@ -428,7 +589,7 @@ Ekran üç bölümdür. Az kullanılan ayarlar **Gelişmiş ayarlar** altında k
 
 | Bölüm | Girdiler |
 |---|---|
-| 1 · Nereden? | 8 üs ya da özel konum (haritaya tıkla; enlem, boylam, rakım) |
+| 1 · Araç cinsi | fizik motorunun roketleri (lise, üniversite, sonda, ağır yüklü sonda, 2 yolculu insanlı), kısa açıklamayla. Seçim "Fizik uçuşu" panelinin varsayılanı olur. Sunucu yoksa aynı liste yerleşik gelir |
 | 2 · Hava ve yörünge | sıcaklık, rüzgâr, rüzgâr yönü, hedef yörünge (LEO, ISS, SSO, GTO, alt yörünge ya da özel), irtifa, eğim. Gelişmiş: rüzgâr hamlesi, üst rüzgâr (~12 km), yağış, yeröte, pitch kick, yerçekimi modeli, Dünya'nın dönüşü |
 | 3 · Araç ve hazırlık | araç özeti, gerekli ve mevcut Δv çubukları, yalnızca sorunlu denetimler |
 
@@ -467,7 +628,7 @@ analizde kullanılır.
 
 ## Araç tasarımı
 
-Sağdaki **Araç tasarımı** paneli (`T` ile aç/kapat), bir roketi bileşen bileşen tanımlar.
+Sağdaki **Araç tasarımı** paneli (üst çubukta **Tasarım** ya da `T`; kapalı başlar), bir roketi bileşen bileşen tanımlar.
 Bileşenler burundan kuyruğa sıralanır. Kademe 1 en alttaki, ilk yanan kademedir. Her
 değişiklikte analiz yeniden hesaplanır ve 3B model yeniden kurulur. Tasarım tarayıcıda
 `localStorage` (`mergen.design.v1`) altında saklanır.

@@ -24,6 +24,19 @@ import math
 MATERIALS = {  # kg/m³, same table as visuals/src/design/materials.js
     "al2219": 2840, "al2195": 2710, "ti64": 4430, "ss304l": 7900, "cfrp": 1600, "gfrp": 1850, "inconel718": 8190,
 }
+YIELD_MPA = {"al2219": 393, "al2195": 560, "ti64": 880, "ss304l": 210, "cfrp": 600, "gfrp": 250, "inconel718": 1030}   # yield strength
+MODULUS_GPA = {"al2219": 73, "al2195": 78, "ti64": 114, "ss304l": 193, "cfrp": 70, "gfrp": 25, "inconel718": 200}   # Young's modulus
+BUCKLING_KNOCKDOWN = 0.3      # σ_cr = 0.3 E t / r (classical 0.6 with the usual ×0.5 knockdown)
+
+
+def nose_moment_allowable(diameter: float, wall_mm: float, material: str) -> float:
+    """Root bending moment a nose shell carries before it yields or buckles, N·m:
+    min(σ_y, 0.3·E·t/r)·π r² t (thin-walled tube, no safety factor)."""
+    r, t = diameter / 2, wall_mm / 1000
+    sig = min(YIELD_MPA[material] * 1e6, BUCKLING_KNOCKDOWN * MODULUS_GPA[material] * 1e9 * t / r)
+    return sig * math.pi * r * r * t
+
+
 PROPELLANTS = {  # visual id → (physics propellant, bulk density used by the 3D analysis)
     "lox-rp1": ("lox_rp1", 1030), "lox-ch4": ("lox_ch4", 830), "lox-lh2": ("lox_lh2", 360),
     "n2o4-udmh": ("nto_mmh", 1180), "apcp": ("apcp", 1770),
@@ -73,8 +86,21 @@ def _validate(design):
         keys = {"fins": ("count", "root", "span", "thickness"), "engine": ("length", "diameter", "mass", "thrust", "isp"),
                 "payload": ("length", "diameter", "mass")}.get(c["type"], ("length", "diameter", "wall"))
         for k in keys:
-            if not (isinstance(c.get(k), (int, float)) and c[k] > 0):
-                errs.append(f"{tag}: {k} must be positive")
+            v = c.get(k)
+            if not (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0):
+                errs.append(f"{tag}: {k} must be a finite positive number (got {v!r})")
+        for k in ("tip", "sweep", "overlap", "fill", "pressureBar"):     # optional, may be zero
+            v = c.get(k)
+            if v is not None and not (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0):
+                errs.append(f"{tag}: {k} must be a finite number ≥ 0 (got {v!r})")
+        if c["type"] != "fins" and isinstance(c.get("wall"), (int, float)) and isinstance(c.get("diameter"), (int, float)) \
+                and c["type"] not in ("engine", "payload") and c["wall"] / 1000 >= c["diameter"] / 2:
+            errs.append(f"{tag}: wall ({c['wall']} mm) must be thinner than the radius")
+        if c["type"] == "tank":
+            if not (isinstance(c.get("fill"), (int, float)) and 0 <= c["fill"] <= 100):
+                errs.append(f"{tag}: fill must be 0–100 % (got {c.get('fill')!r})")
+            if not isinstance(c.get("pressureBar"), (int, float)):
+                errs.append(f"{tag}: pressureBar must be given (bar, ≥ 0)")
         if c["type"] not in ("payload",) and c.get("material") not in MATERIALS:
             errs.append(f"{tag}: unknown material {c.get('material')!r}")
         if c["type"] == "tank" and c.get("propellant") not in PROPELLANTS:
@@ -231,7 +257,7 @@ def to_physics_design(design: dict, name: str = "my_design", label: str | None =
     # roll inertia (smallest axis) bounds the rate-damper gain: k·dt/Ixx ≪ 2 keeps the explicit step stable
     Ixx = sum(full_mass(q) * (0.5 * q["inertia"]["radius"] ** 2 if q["inertia"]["shape"] == "cylinder"
                               else sum(v * v for v in q.get("yz", [0.0, 0.0]))) for q in parts)
-    torque = 0.05 * F1 * length / 2                                # ≈ 3° of thrust-vector authority
+    torque = 0.05 * F1 * abs(noz1)                                 # ≈ 3° of thrust vector on the nozzle-to-CM arm
     doc = {
         "schema": "mergen.design/1", "kind": "rocket", "name": name,
         "label": label or design.get("name") or name,
@@ -240,7 +266,10 @@ def to_physics_design(design: dict, name: str = "my_design", label: str | None =
         "params": {"control_torque_max": round(torque, 3), "pitch_kick_deg": 1.0, "fin_strength": 2e5},
         "engine": {"thrust": F1, "isp": isp1, "nozzle": [round(noz1, 6), 0.0, 0.0], "direction": [1.0, 0.0, 0.0]},
         "aero": {"ref_area": PI * r_max * r_max, "cd": 0.35, "cp": [round(cp_x, 6), 0.0, 0.0]},
-        "geometry": {"nose_x": round(length - x0, 6), "length": length, "rail_m": max(length, 10.0)},
+        "geometry": {"nose_x": round(length - x0, 6), "length": length, "rail_m": max(length, 10.0),
+                     **({"nose_length": nose[0]["length"],
+                         "nose_moment_max": round(nose_moment_allowable(nose[0]["diameter"], nose[0]["wall"], nose[0]["material"]), 3)}
+                        if nose and nose[0].get("material") in YIELD_MPA else {})},
         "control": {"mode": "gravity_turn", "natural_frequency": 2.5, "damping": 0.7, "steer_after_mps": 60.0, "rate_damper_gain": round(max(2.0 * Ixx, 1.0), 3)},
         "mission": {"t_end": 600.0, "dt": 0.05},
         "components": components,

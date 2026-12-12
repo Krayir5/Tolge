@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from .constants import OMEGA_EARTH
+from .constants import OMEGA_EARTH, R_EARTH
 from .frames import quat_to_dcm
 from .guard import RunGuard
 from .impact import check_fracture, resolve_impact
@@ -69,6 +69,7 @@ class SimResult:
     ground: dict | None = None       # touchdown {t, speed, vertical_speed, outcome, impact_energy_kJ} if it hit
     orbit: dict | None = None        # orbit insertion (physics.guidance) {perigee_km, apogee_km, …} if reached
     separation: dict | None = None   # physics.separation summary: separation records, tracked pieces, satellite handoff
+    structure: dict | None = None    # physics.structure summary: peak load fractions, nose breakup if it happened
 
     def dynamics_at(self, t: float) -> Dynamics:
         dyn = self.dynamics_history[0][1]
@@ -135,16 +136,22 @@ def apply_impact(dyn: Dynamics, y, ev: ImpactEvent):
     return dyn, y, logs
 
 
+SPACE_ALT_M = 100e3      # above this the step may grow to space_dt
+
+
 class Simulation:
     """Steppable simulation. ``inject`` is thread-safe (for live triggers)."""
 
     def __init__(self, dyn: Dynamics, y0, t0: float, dt: float, *, events=(),
-                 guard: RunGuard | None = None, record_every: int = 1, monitors=()):
+                 guard: RunGuard | None = None, record_every: int = 1, monitors=(), space_dt: float | None = None):
         self.monitors = list(monitors)     # per-step observers: on_events(sim, entries, y), after_step(sim, t0, y0, t1, y1)
         self.dyn = dyn
         self.y = np.array(y0, dtype=float)
         self.t = t0
         self.dt = dt
+        # Above SPACE_ALT_M nothing aerodynamic needs the fine step (no wind, gusts or structural load):
+        # an orbital ascent's vacuum burn and coast run at space_dt (None: dt throughout).
+        self.space_dt = space_dt if space_dt and space_dt > dt else None
         self.pending = sorted(events, key=lambda e: e.t)
         self.guard = (guard if guard is not None else RunGuard()).start()
         self.record_every = record_every
@@ -199,7 +206,11 @@ class Simulation:
             for m in self.monitors:
                 m.on_events(self, applied, y_pre)
         t0, y0 = self.t, self.y
-        t_next = min(self.t + self.dt, t_end, self.pending[0].t if self.pending else np.inf)
+        h = self.dt
+        if self.space_dt is not None and np.linalg.norm(self.y[R]) - R_EARTH > SPACE_ALT_M \
+                and not any(getattr(m, "fine_step", False) for m in self.monitors):
+            h = self.space_dt
+        t_next = min(self.t + h, t_end, self.pending[0].t if self.pending else np.inf)
         ttb = self.dyn.time_to_burnout(self.t, self.y)
         if 1e-9 < ttb < t_next - self.t:
             t_next = self.t + ttb
@@ -241,7 +252,8 @@ class Simulation:
                          c.summary() if c is not None else None, e.summary() if e is not None else None,
                          p.summary() if p is not None else None, g,
                          self.monitor("guidance").summary() if self.monitor("guidance") else None,
-                         self._separation())
+                         self._separation(),
+                         self.monitor("structure").summary() if self.monitor("structure") else None)
 
     def _separation(self):
         s = self.monitor("separation")

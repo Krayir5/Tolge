@@ -31,9 +31,8 @@ import math
 
 import numpy as np
 
-from config.visual_design import MATERIALS, layout
+from config.visual_design import BUCKLING_KNOCKDOWN, MATERIALS, MODULUS_GPA, YIELD_MPA, layout, nose_moment_allowable
 
-YIELD_MPA = {"al2219": 393, "al2195": 560, "ti64": 880, "ss304l": 210, "cfrp": 600, "gfrp": 250, "inconel718": 1030}
 MAX_SERVICE_K = {"al2219": 450, "al2195": 450, "ti64": 700, "ss304l": 1100, "cfrp": 450, "gfrp": 420,
                  "inconel718": 1250}   # K, short-duration skin service temperature
 MAT_NAMES = {"al2219": "Al 2219", "al2195": "Al-Li 2195", "ti64": "Ti-6Al-4V", "ss304l": "304L steel",
@@ -53,8 +52,6 @@ SIGMA_SB = 5.670374e-8
 DESIGN_Q_KPA = 40.0           # max-q the designer's rockets are throttled to (config.visual_design)
 GUST_ALPHA_DEG = 5.0          # design gust angle of attack at max-q
 BENDING_SF = 1.5
-BUCKLING_KNOCKDOWN = 0.3      # σ_cr = 0.3 E t / r (classical 0.6 with the usual ×0.5 knockdown)
-MODULUS_GPA = {"al2219": 73, "al2195": 78, "ti64": 114, "ss304l": 193, "cfrp": 70, "gfrp": 25, "inconel718": 200}
 G0 = 9.80665
 
 
@@ -268,6 +265,14 @@ def flight_findings(report, result, design=None, vd: dict | None = None) -> list
             out.append(_f("aero_overload", "critical", "Aerodinamik aşırı yük: parça koptu",
                           f"t={e['t']:.1f} s: {e.get('part')} aerodinamik yükle koptu.", [e.get("part")], {},
                           "Kanatçık dayanımını artırın veya Max-Q'yu düşürün (gaz kısma).", "flight"))
+        if e.get("kind") == "breakup":
+            nose = next((c.get("name") for c in (vd or {}).get("components") or [] if c.get("type") == "nose"), "Burun konisi")
+            out.append(_f("nose_breakup", "critical", "Uçuşta burun konisi kırıldı",
+                          f"t={e['t']:.1f} s, {e['alt'] / 1e3:.1f} km: hücum açısı {e['alpha_deg']:.0f}°, q {e['q_pa'] / 1e3:.1f} kPa → "
+                          f"kök eğilme momenti {e['moment_Nm'] / 1e3:.1f} kN·m > taşıma sınırı {e['allowable_Nm'] / 1e3:.1f} kN·m. Araç parçalandı.",
+                          [nose], {"moment_kNm": round(e["moment_Nm"] / 1e3, 2), "allowable_kNm": round(e["allowable_Nm"] / 1e3, 2),
+                                   "alpha_deg": round(e["alpha_deg"], 1), "q_kpa": round(e["q_pa"] / 1e3, 2)},
+                          "Burnu kısaltın veya et kalınlığını artırın; statik payı düzeltin ki hücum açısı büyümesin.", "flight"))
     sep = getattr(report, "separation", None)
     for f in (sep.findings if sep is not None else []):
         if f.get("severity") in ("critical", "warning"):
@@ -292,7 +297,13 @@ def flight_findings(report, result, design=None, vd: dict | None = None) -> list
                                f"{better[0]} yapın; daha dik tırmanış ısınmayı azaltır." if better
                                else "Burun ucuna ısı kalkanı ekleyin veya tırmanışı dikleştirin."), "flight"))
     handoff = (getattr(result, "separation", None) or {}).get("handoff") if result is not None else None
-    if handoff:
+    if handoff and handoff.get("escape"):
+        out.append(_f("payload_escape", "warning", "Yük Dünya'dan kaçış yörüngesinde",
+                      f"Üst kademe yakıtını bitirene kadar yaktı: yük {handoff.get('perigee_km', 0):.0f} km'den "
+                      f"geçen kaçış yörüngesine (e = {handoff.get('eccentricity', 0):.2f}) bırakıldı, yörüngeye girmedi.",
+                      ["uydu"], {"eccentricity": handoff.get("eccentricity")},
+                      "Görev panelinden hedef yörünge seçerek fırlatın: güdüm motoru yörüngede keser.", "flight"))
+    elif handoff:
         try:
             from physics.separation import handoff_verification
             v = handoff_verification(handoff)

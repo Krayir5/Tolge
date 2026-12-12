@@ -409,11 +409,12 @@ class Validator:
             self.number("aero.cd", a.get("cd"), ge=0)
             self.vec3("aero.cp", a.get("cp"))
         g = d.get("geometry")
-        if self.mapping("geometry", g, {"nose_x", "length", "rail_m"}):
+        if self.mapping("geometry", g, {"nose_x", "length", "rail_m", "nose_length", "nose_moment_max"}):
             self.number("geometry.nose_x", g.get("nose_x"))
             self.number("geometry.length", g.get("length"), gt=0)
-            if "rail_m" in g:
-                self.number("geometry.rail_m", g["rail_m"], gt=0)
+            for k in ("rail_m", "nose_length", "nose_moment_max"):
+                if k in g:
+                    self.number(f"geometry.{k}", g[k], gt=0)
         ctl = d.get("control")
         if self.mapping("control", ctl, {"rate_damper_gain", "mode", "natural_frequency", "damping", "steer_after_mps"},
                         required=False):

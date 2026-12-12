@@ -4,6 +4,8 @@ All functions accept r with shape (3,) or (N, 3) (batch, last axis = xyz).
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from . import atmosphere
@@ -71,8 +73,8 @@ def orbit_lifetime_days(perigee_km: float, apogee_km: float, ballistic: float,
     r = a(1 − e cos E)); drag at perigee lowers the apogee first, so the perigee radius is held until the
     orbit is circular, then the circle decays. Ends at LIFETIME_REENTRY_KM; capped at 100 years.
     β = C_D A / m [m²/kg]."""
-    if ballistic <= 0:
-        return LIFETIME_CAP_DAYS
+    if ballistic <= 0 or not (math.isfinite(perigee_km) and math.isfinite(apogee_km)):
+        return LIFETIME_CAP_DAYS                             # no drag, or escaping: it never decays
     rp = R_EARTH + perigee_km * 1e3
     a = R_EARTH + 0.5 * (perigee_km + apogee_km) * 1e3
     if rp - R_EARTH < LIFETIME_REENTRY_KM * 1e3:
