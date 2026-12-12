@@ -28,7 +28,7 @@ export function createEarthTerrain(opts, thresholds) {
     // Detail moves the coastline a little, so it stays fractal at every zoom.
     const e = f.elev + det * 0.035;
     const absLat = Math.abs(Math.asin(Math.max(-1, Math.min(1, y))));
-    const c = earthColor(e, f.moist, absLat, t, iceLat);
+    const c = earthColor(e, f.moist, absLat, t, iceLat, f.ice);
     if (e < t.sea) return { heightM: 0, color: [c[0], c[1], c[2]], water: c[3] < 0.3, moist: f.moist, patchy: 0 };
     const a = clamp01((e - t.sea) / (t.top - t.sea));
     // Fields, forest and bare patches (~20 km down to ~1 km) so the ground is not one flat tint.
@@ -38,10 +38,13 @@ export function createEarthTerrain(opts, thresholds) {
     c[0] = c[0] * shade * (1 - green * 0.5);
     c[1] = c[1] * shade * (1 + green * 0.2);
     c[2] = c[2] * shade * (1 - green * 0.4);
-    // Plains near the coast, mountains inland; ridges only where the land is already high.
-    const heightM = maxH * (a ** 1.6) + ridge * ridge * 2200 * a + det * (60 + 1400 * a);
+    // Lowlands from the elevation without the mountains (mostly under ~600 m), then the ranges
+    // and plateaus of terrain/continents.js in metres (Tibet ~4.5 km, Everest ~9 km at most);
+    // ridges and rough detail only where there is relief.
+    const low = clamp01((e - f.relief * 0.55 - t.sea) / 0.35);
+    const heightM = 900 * low * low + f.relief * (maxH - 1500) + ridge * ridge * 1500 * f.relief + det * (60 + 1400 * f.relief);
     return { heightM: Math.max(heightM, 1), color: [c[0], c[1], c[2]], water: false, moist: f.moist, patchy };
   }
 
-  return { sample, maxHeightM: maxH + 2200 + 700 };
+  return { sample, maxHeightM: maxH + 1500 + 700 };
 }

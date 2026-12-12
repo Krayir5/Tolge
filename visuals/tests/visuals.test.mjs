@@ -315,7 +315,7 @@ import { cross as vcross, sub as vsub, dot as vdot } from '../src/core/math.js';
 import { sphereDirections } from '../src/textures/procedural.js';
 
 test('terrain matches the baked texture: same land/sea at texel centres, finite heights', () => {
-  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const tex = bakeTexture({ type: 'earth', seed: 7 }, 64);
   const T = createEarthTerrain({ seed: 7, detailOctaves: 4 }, tex.meta.thresholds);
   const dirs = sphereDirections(tex.width, tex.height);
   let agree = 0, n = 0, land = 0, area = 0; // land share weighted by cos(lat): the grid oversamples the poles
@@ -334,7 +334,7 @@ test('terrain matches the baked texture: same land/sea at texel centres, finite 
 });
 
 test('surface patch: centred under the camera, outward winding, reaches past the horizon, rebuilds on move', () => {
-  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const tex = bakeTexture({ type: 'earth', seed: 7 }, 64);
   const T = createEarthTerrain({ seed: 7, detailOctaves: 4 }, tex.meta.thresholds);
   const R = 6371000, c = [0.3, 0.5, 0.81];
   const p = buildPatch(T, c, 2000, R, 16, 24);
@@ -352,7 +352,7 @@ test('surface patch: centred under the camera, outward winding, reaches past the
 });
 
 test('surface patch near the ground on a hill: fine rings, mesh stays below an eye 5 m up', () => {
-  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const tex = bakeTexture({ type: 'earth', seed: 7 }, 64);
   const T = createEarthTerrain({ seed: 7 }, tex.meta.thresholds);
   const R = 6371000;
   // A hill: first land point above 300 m on a coarse lat/lon scan.
@@ -386,7 +386,7 @@ import { createEarthTerrain as makeTerrain } from '../src/terrain/earthTerrain.j
 
 const earthTerrain = (() => {
   let t = null;
-  return () => (t ||= makeTerrain({ seed: 7 }, bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64).meta.thresholds));
+  return () => (t ||= makeTerrain({ seed: 7 }, bakeTexture({ type: 'earth', seed: 7 }, 64).meta.thresholds));
 })();
 const latLon = (la, lo) => {
   const D = Math.PI / 180;
@@ -436,7 +436,7 @@ test('groundPose: heading and tilt lean the nose from the base, camera frame sta
 
 test('tree scatter: fixed to the ground, nothing in clearings, chunks fit Uint16', () => {
   const T = earthTerrain(), R = 6371000;
-  const c = latLon(-2, -81); // forest in this seed
+  const c = latLon(-3.5, -62); // Amazon rainforest
   const a = buildScatter(T, c, R, { radiusM: 400 });
   assert.ok(a && a.trees > 50, 'forest grows trees');
   for (const ch of a.chunks) assert.ok(ch.positions.length / 3 < 65536 && ch.indices.every((i) => i < ch.positions.length / 3));
@@ -553,4 +553,65 @@ test('flight fx: detach hides the fin once and throws it off; primitives stay fi
   const whole = buildRocketMesh(presets['sonda-roketi'], analyzeDesign(presets['sonda-roketi']));
   const finTris = (m) => m.filter((c) => c.name && whole.find((w) => w.name === c.name)).map((c) => c.mesh.indices.length);
   assert.ok(finTris(mesh).reduce((a, b) => a + b) < finTris(whole).reduce((a, b) => a + b));
+});
+
+// --- Real geography, launch-site climate, wind drawn with the mouse ---
+import { geoAt, continentAt, featuresAt, latLonToDir, dirToLatLon } from '../src/terrain/continents.js';
+import { climateAt, siteWeather } from '../src/scene/climate.js';
+import { windFromDrag } from '../src/scene/placements.js';
+
+test('continents: known places on the right continent, seas open, ~29 % land', () => {
+  const on = (lat, lon) => geoAt(...latLonToDir(lat, lon));
+  const cases = [[23, 12, 'africa'], [48.85, 2.35, 'europe'], [39.9, 32.8, 'asia'], [39.7, -105, 'north_america'],
+    [-3.1, -60, 'south_america'], [-23.7, 133.9, 'oceania'], [-85, 0, 'antarctica'], [72, -40, 'north_america']];
+  for (const [la, lo, id] of cases) {
+    assert.equal(continentAt(la, lo).id, id, `${la},${lo}`);
+    assert.ok(on(la, lo).shore > 0.5, `${id} is land`);
+  }
+  for (const [la, lo] of [[30, -40], [0, -150], [-40, 80], [43, 34], [42, 50.5]]) assert.ok(on(la, lo).shore < 0.5, `${la},${lo} is water`);
+  assert.equal(continentAt(0, -150), null);
+  assert.ok(on(28, 86.9).mount > 0.8 && on(23, 12).dry > 0.9 && on(-3, -60).wet > 0.9 && on(-89, 0).ice > 0.9);
+  assert.equal(featuresAt(28, 86.9)[0].name, 'Himalayalar');
+  const [lon, lat] = dirToLatLon(...latLonToDir(-33.9, 151.2));
+  assert.ok(Math.abs(lat + 33.9) < 1e-9 && Math.abs(lon - 151.2) < 1e-9);
+  let land = 0, area = 0;
+  for (let la = -88.5; la < 90; la += 3) for (let lo = -178.5; lo < 180; lo += 3) {
+    const c = Math.cos((la * Math.PI) / 180);
+    area += c;
+    if (on(la, lo).shore > 0.5) land += c;
+  }
+  assert.ok(land / area > 0.25 && land / area < 0.33, `land ${land / area}`);
+});
+
+test('climate: weather follows the site and stays inside the engine limits', () => {
+  const sahara = climateAt(23, 12, 400), ant = climateAt(-78.5, 106.8, 3500), amazon = climateAt(-3.1, -60, 50), everest = climateAt(28, 86.9, 5000);
+  assert.ok(sahara.weather.delta_T > 10 && ant.weather.delta_T < -40);
+  assert.ok(amazon.weather.rain_rate_mmh > 0 && sahara.weather.rain_rate_mmh === 0);
+  assert.ok(everest.weather.pressure_scale * everest.weather.density_scale < 0.6);
+  assert.equal(amazon.continent.name, 'Güney Amerika');
+  for (const c of [sahara, ant, amazon, everest, climateAt(0, -150), climateAt(51.5, 0, 20)]) {
+    const w = c.weather;
+    assert.ok(w.surface_wind_mps >= 0 && w.surface_wind_mps <= 40 && w.gust_sigma_mps <= 20);
+    assert.ok(w.delta_T >= -60 && w.delta_T <= 60 && w.pressure_scale >= 0.8 && w.pressure_scale <= 1.2);
+    assert.ok(w.density_scale >= 0.5 && w.density_scale <= 1.5 && w.cloud_top_m >= w.cloud_base_m);
+    for (const v of Object.values(w)) if (typeof v === 'number') assert.ok(Number.isFinite(v));
+    assert.ok(c.lines.length >= 2);
+  }
+  // Placed winds replace the climate's surface wind, the rest stays.
+  const placed = { surface_wind_mps: 20, wind_from_deg: 90, shear_exponent: 0, boundary_layer_m: 10, gust_sigma_mps: 0, shear_layers: [] };
+  const s = siteWeather(sahara, placed);
+  assert.equal(s.weather.surface_wind_mps, 20);
+  assert.equal(s.weather.delta_T, sahara.weather.delta_T);
+  assert.ok(s.placed && s.lines.some((l) => l.includes('(senin)')));
+  assert.equal(siteWeather(sahara, null).weather, sahara.weather);
+});
+
+test('wind drawn with the mouse: blows toward the drag, speed from its length', () => {
+  const c = latLonToDir(40, 30);
+  const east = latLonToDir(40, 30.01), north = latLonToDir(40.01, 30);
+  assert.deepEqual(windFromDrag(c, east, 80), { fromDeg: 270, speedMs: 10 }); // dragged east: a west wind
+  assert.equal(windFromDrag(c, north, 40).fromDeg, 180);
+  assert.equal(windFromDrag(c, latLonToDir(39.99, 30), 40).fromDeg, 0);
+  assert.equal(windFromDrag(c, east, 5000).speedMs, 60);
+  assert.ok(Number.isFinite(windFromDrag([0, 1, 0], [0.01, 0.9999, 0], 20).fromDeg)); // at the pole
 });

@@ -1,9 +1,13 @@
-// Start screen ("Görev kurulumu"): launch site, environment (weather, gravity), target orbit,
-// vehicle summary and a go/no-go pre-flight check. Inputs are built once; derived numbers are
-// refreshed in update() so typing never loses focus. Plain DOM, no framework.
+// Start screen ("Görev kurulumu"): the type of vehicle to fly (the physics engine's designs),
+// environment (weather, gravity), target orbit, vehicle summary and a go/no-go pre-flight check.
+// Where to fly is picked on the globe itself (Yerleştir), so the screen has no site list.
+// Inputs are built once; derived numbers are refreshed in update() so typing never loses focus.
+// Plain DOM, no framework.
 
-import { sites, orbitPresets, siteOf, applyOrbitPreset, minInclination } from '../mission/sites.js';
+import { orbitPresets, siteOf, applyOrbitPreset, minInclination } from '../mission/sites.js';
 import { assessMission } from '../mission/environment.js';
+import { createFlightLink } from '../bridge/flightLink.js';
+import { DESIGN_KEY, DESIGN_NAMES } from './flightPanel.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const fmt = (v, d = 0) => (Number.isFinite(v) ? v.toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d }) : '–');
@@ -11,12 +15,30 @@ const STATUS = { go: 'UYGUN', warn: 'DİKKAT', nogo: 'UYGUN DEĞİL' };
 const COMPASS = ['K', 'KD', 'D', 'GD', 'G', 'GB', 'B', 'KB'];
 const compass = (deg) => COMPASS[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
 
+// Vehicle types: the engine's designs (GET /api/designs) in Turkish; this list stands in when the
+// page runs without visuals/server.py.
+const VEHICLES = [
+  { name: 'high_school_rocket', text: 'Okul yarışması model roketi, ~1 km irtifa.' },
+  { name: 'university_rocket', text: 'Öğrenci yarışma roketi, birkaç km irtifa, paraşütle iniş.' },
+  { name: 'sounding_rocket', text: 'Bilimsel sonda roketi: atmosferin üstüne çıkıp düşer.' },
+  { name: 'sounding_rocket_heavy_payload', text: 'Aynı sonda roketi, ağır faydalı yükle: daha alçak, daha yavaş.' },
+  { name: 'crewed_hop', text: 'İki yolculu kısa uçuş: kabin G yükü, paraşütle iniş.' },
+];
+const storedVehicle = () => {
+  try {
+    return localStorage.getItem(DESIGN_KEY) || 'sounding_rocket';
+  } catch {
+    return 'sounding_rocket';
+  }
+};
+
 // Number input bound to a path inside the mission object.
 const num = (path, label, unit, attrs = '') =>
   `<label class="field"><span>${label}${unit ? ` <small>${unit}</small>` : ''}</span>
     <input type="number" inputmode="decimal" step="any" data-path="${path}" ${attrs}></label>`;
 
-export function createStartScreen(root, { getMission, getAnalysis, getDesign, onChange, onLaunch, onEditDesign }) {
+export function createStartScreen(root, { getMission, getAnalysis, getDesign, onChange, onLaunch, onEditDesign, onVehicle = () => {} }) {
+  let vehicle = storedVehicle();
   root.innerHTML = `
     <div class="start-inner" role="dialog" aria-modal="true" aria-labelledby="start-title">
       <header>
@@ -27,19 +49,10 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
         <div class="status" data-out="status" aria-live="polite"></div>
       </header>
       <div class="grid">
-        <section aria-labelledby="h-site">
-          <h2 id="h-site"><span class="step">1</span> Nereden?</h2>
-          <canvas class="map" width="720" height="360" aria-label="Fırlatma üsleri haritası. Tıklayarak özel konum seçilir."></canvas>
-          <div class="sites" role="radiogroup" aria-label="Fırlatma üssü">
-            ${sites.map((s) => `<label class="site"><input type="radio" name="site" value="${s.id}">
-              <span><b>${esc(s.name.replace(/ \(.*\)$/, ''))}</b><small>${esc(s.country)}</small></span></label>`).join('')}
-            <label class="site"><input type="radio" name="site" value="custom"><span><b>Özel konum</b><small>haritaya tıkla</small></span></label>
-          </div>
-          <div class="custom" hidden>
-            ${num('customSite.lat', 'Enlem', '°', 'min="-89" max="89"')}
-            ${num('customSite.lon', 'Boylam', '°', 'min="-180" max="180"')}
-            ${num('customSite.elevationM', 'Rakım', 'm')}
-          </div>
+        <section aria-labelledby="h-kind">
+          <h2 id="h-kind"><span class="step">1</span> Araç cinsi</h2>
+          <div class="kinds" role="radiogroup" aria-label="Uçacak araç" data-out="kinds"></div>
+          <p class="summary-line">Fırlatma yerini sahnede seçersin: Yerleştir → araç, sonra Dünya'da bir yere tıkla. Uçuş koşulları oranın iklimine göre gelir.</p>
         </section>
 
         <section aria-labelledby="h-env">
@@ -91,8 +104,7 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
 
   const $ = (s) => root.querySelector(s);
   const out = (k) => root.querySelector(`[data-out=${k}]`);
-  const map = $('.map'), ctx = map.getContext('2d');
-  const customBox = $('.custom'), presetSel = $('[data-k=orbit-preset]');
+  const presetSel = $('[data-k=orbit-preset]');
   let last = null;
 
   const getPath = (o, path) => path.split('.').reduce((v, k) => v[k], o);
@@ -109,18 +121,18 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
       if (el.type === 'checkbox') el.checked = !!v;
       else el.value = v;
     });
-    root.querySelectorAll('[name=site]').forEach((r) => (r.checked = r.value === m.siteId));
-    customBox.hidden = m.siteId !== 'custom';
     presetSel.value = m.orbitPreset || 'custom';
   }
 
   root.addEventListener('input', (e) => {
     const el = e.target, m = getMission();
-    if (el.name === 'site') {
-      m.siteId = el.value;
-      customBox.hidden = m.siteId !== 'custom';
-      if (m.orbitPreset && m.orbitPreset !== 'custom') applyOrbitPreset(m, m.orbitPreset);
-      syncInputs();
+    if (el.name === 'vehicle') {
+      vehicle = el.value;
+      try {
+        localStorage.setItem(DESIGN_KEY, vehicle);
+      } catch { /* private mode: this visit only */ }
+      onVehicle(vehicle);
+      return;
     } else if (el === presetSel) {
       if (el.value !== 'custom') applyOrbitPreset(m, el.value);
       else m.orbitPreset = 'custom';
@@ -146,17 +158,20 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
     update();
   });
 
-  // Clicking the map picks a custom location.
-  map.addEventListener('click', (e) => {
-    const r = map.getBoundingClientRect(), m = getMission();
-    m.customSite.lon = Math.round(((e.clientX - r.left) / r.width) * 360 - 180);
-    m.customSite.lat = Math.round(90 - ((e.clientY - r.top) / r.height) * 180);
-    m.customSite.lat = Math.max(-89, Math.min(89, m.customSite.lat));
-    m.siteId = 'custom';
-    syncInputs();
-    onChange();
-    update();
-  });
+  // Vehicle cards: the static list first, the engine's own list (and labels) once it answers.
+  function renderKinds(designs) {
+    const byName = new Map(designs.map((d) => [d.name, d]));
+    const list = designs.length ? designs.map((d) => ({ name: d.name, text: (VEHICLES.find((v) => v.name === d.name) || {}).text || d.description || '' })) : VEHICLES;
+    if (!list.some((v) => v.name === vehicle)) vehicle = list[0].name;
+    out('kinds').innerHTML = list.map((v) => {
+      const d = byName.get(v.name);
+      const label = DESIGN_NAMES[v.name] || (d && d.label) || v.name;
+      return `<label class="site"><input type="radio" name="vehicle" value="${esc(v.name)}"${v.name === vehicle ? ' checked' : ''}>
+        <span><b>${esc(label)}</b><small>${esc(v.text)}</small></span></label>`;
+    }).join('');
+  }
+  renderKinds([]);
+  createFlightLink({}).designs().then((d) => d && d.length && renderKinds(d)).catch(() => {});
 
   $('[data-act=edit-design]').addEventListener('click', () => onEditDesign());
   $('[data-act=launch]').addEventListener('click', () => onLaunch());
@@ -182,62 +197,12 @@ export function createStartScreen(root, { getMission, getAnalysis, getDesign, on
     if (e.key === 'Escape') onLaunch();
   });
 
-  function drawMap(site, az) {
-    const W = map.width, H = map.height;
-    const X = (lon) => ((lon + 180) / 360) * W, Y = (lat) => ((90 - lat) / 180) * H;
-    ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#0b1424';
-    ctx.fillRect(0, 0, W, H);
-    ctx.lineWidth = 1;
-    for (let lon = -180; lon <= 180; lon += 30) {
-      ctx.strokeStyle = lon === 0 ? 'rgba(160,190,240,0.35)' : 'rgba(160,190,240,0.12)';
-      ctx.beginPath(); ctx.moveTo(X(lon) + 0.5, 0); ctx.lineTo(X(lon) + 0.5, H); ctx.stroke();
-    }
-    for (let lat = -60; lat <= 60; lat += 30) {
-      ctx.strokeStyle = lat === 0 ? 'rgba(160,190,240,0.4)' : 'rgba(160,190,240,0.12)';
-      ctx.beginPath(); ctx.moveTo(0, Y(lat) + 0.5); ctx.lineTo(W, Y(lat) + 0.5); ctx.stroke();
-    }
-    ctx.font = '20px system-ui, sans-serif';
-    ctx.fillStyle = 'rgba(160,190,240,0.5)';
-    ctx.fillText('Ekvator', 8, Y(0) - 6);
-    // Reachable-inclination band: a site at latitude φ reaches every orbit with i ≥ |φ|.
-    ctx.fillStyle = 'rgba(122,167,255,0.06)';
-    const band = Math.abs(site.lat);
-    ctx.fillRect(0, Y(band), W, Y(-band) - Y(band));
-    const all = [...sites, ...(site.id === 'custom' ? [site] : [])];
-    for (const s of all) {
-      const sel = s.id === site.id;
-      ctx.beginPath();
-      ctx.arc(X(s.lon), Y(s.lat), sel ? 9 : 5, 0, Math.PI * 2);
-      ctx.fillStyle = sel ? '#ffd27a' : 'rgba(220,230,250,0.7)';
-      ctx.fill();
-    }
-    if (az) {
-      // Launch direction: short arrow along the ground azimuth (map-local, not a great circle).
-      const a = (az.groundDeg * Math.PI) / 180, L = 70;
-      const x0 = X(site.lon), y0 = Y(site.lat);
-      const x1 = x0 + (L * Math.sin(a)) / Math.max(Math.cos((site.lat * Math.PI) / 180), 0.3), y1 = y0 - L * Math.cos(a);
-      ctx.strokeStyle = '#ffd27a';
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
-      const h = Math.atan2(y1 - y0, x1 - x0);
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x1 - 14 * Math.cos(h - 0.45), y1 - 14 * Math.sin(h - 0.45));
-      ctx.lineTo(x1 - 14 * Math.cos(h + 0.45), y1 - 14 * Math.sin(h + 0.45));
-      ctx.closePath();
-      ctx.fillStyle = '#ffd27a';
-      ctx.fill();
-    }
-  }
-
   const dl = (rows) => rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
 
   function update() {
     const m = getMission(), site = siteOf(m), a = getAnalysis();
     const r = assessMission(m, site, a);
     last = r;
-    drawMap(site, r.azimuth);
 
     out('status').innerHTML = `<span class="pill ${r.status}">${STATUS[r.status]}</span>`;
     const launchBtn = $('[data-act=launch]');

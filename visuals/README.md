@@ -1,8 +1,10 @@
 # Mergen · Uzay görsel katmanı (`visuals/`)
 
 Bağımlılıksız 3B uzay sahnesi, **görev kurulumu** (başlangıç ekranı) ve **araç tasarım arayüzü**.
-Açılışta fırlatma yeri, ortam koşulları (rüzgâr, sıcaklık, yerçekimi) ve hedef yörünge seçilir,
-uçuşa hazırlık denetimi yapılır (bkz. [Görev kurulumu](#görev-kurulumu)).
+Açılışta uçacak aracın cinsi, ortam koşulları (rüzgâr, sıcaklık, yerçekimi) ve hedef yörünge seçilir,
+uçuşa hazırlık denetimi yapılır (bkz. [Görev kurulumu](#görev-kurulumu)). Fırlatma yeri sahnede,
+Dünya'nın üstünde seçilir. Dünya gerçek **7 kıta** ve öne çıkan yer şekilleriyle modellenir;
+uçuş koşulları fırlatma yerinin iklimine göre gelir (bkz. [Kıtalar ve iklim](#kıtalar-ve-iklim)).
 Araç tasarımı Girilen değerlerden bir roket
 oluşturulur. Ham madde, boyut ve kütle analizi canlı olarak hesaplanır. Açılışta kamera bu aracı
 Dünya yörüngesinde takip eder (bkz. [Araç tasarımı](#araç-tasarımı)). `C` ile **serbest uçuş
@@ -85,11 +87,13 @@ visuals/
 │   │   └── models.js           kutulardan uydu modelleri
 │   ├── core/                   math.js (vektör/matris/kuaterniyon), geometry.js (küre, kutu, çember)
 │   ├── textures/               noise.js (tohumlu gürültü), procedural.js (doku tarifleri)
-│   ├── terrain/                yeryüzü: earthTerrain.js (yükseklik/renk), surfacePatch.js (kamera altı arazi yaması),
+│   ├── terrain/                yeryüzü: continents.js (7 kıta, dağlar, çöller, ormanlar, buz), earthTerrain.js (yükseklik/renk),
+│   │                           surfacePatch.js (kamera altı arazi yaması),
 │   │                           scatter.js (ağaç ve kayalar), pick.js (tıklanan nokta)
 │   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş, yerde duruş), starfield.js (yıldız katmanları, toz),
 │   │                           placements.js (yerleştirilen araç/rüzgâr verisi, alan tanımları, windAt),
-│   │                           flightFx.js (fizik uçuşu efektleri: iz, oklar, alev, paraşüt, çarpma, kopma)
+│   │                           flightFx.js (fizik uçuşu efektleri: iz, oklar, alev, paraşüt, çarpma, kopma),
+│   │                           climate.js (fırlatma yerinin iklimi → motorun hava biçimi)
 │   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
 │   ├── bridge/simBridge.js     dışarıdan konum/tutum vermek için giriş noktası
 │   ├── bridge/flightLink.js    fizik motoru bağlantısı (server.py API'si, SSE akışı)
@@ -283,8 +287,15 @@ altına inince kameranın altına bir arazi yaması eklenir:
 | < 2,5 km | ağaçlar ve kayalar (1,4 km çevresinde) |
 | < 2 km | dağlar, kıyılar, 1,6 m'ye kadar zemin ayrıntısı ve kabartma; uçuş kamerası zeminin 2 m üstünde durur |
 
-- `earthTerrain.js`: yükseklik [m] ve renk. Büyük ölçek, doku ile **aynı gürültüdür**
-  (`procedural.js` → `earthFields`, `earthColor`). Yörüngeden görülen kıtalar yerde de aynı yerdedir.
+- `continents.js`: gerçek coğrafya. Kıyı çizgileri elle çizilmiş ~1–3° ayrıntılı çokgenlerdir
+  (7 kıta, büyük adalar; Hudson Körfezi, Karadeniz, Hazar, Büyük Göller su). Açılışta 0,25°'lik
+  kara ve 0,5°'lik yer şekli ızgaralarına bir kez işlenir (~1 s), sonra çift doğrusal okunur.
+  Kara oranı %29, gerçek Dünya gibi. Daha keskin kıyı gerekirse Natural Earth verisi konabilir.
+- `earthTerrain.js`: yükseklik [m] ve renk. Büyük ölçek, doku ile **aynı alanlardır**
+  (`procedural.js` → `earthFields`, `earthColor`): kıtalar ve yer şekilleri biçimi verir, gürültü
+  kıyıyı kırar, tepeleri ve dağ masiflerini ekler. Yörüngeden görülen kıtalar yerde de aynı yerdedir.
+  Ovalar çoğunlukla 600 m'nin altında; dağlar ve platolar metre cinsinden eklenir
+  (Alpler ~3,5–4 km, Tibet ~5 km, Himalaya zirveleri ~9 km).
   Ek oktavlar kıyı çizgisini, sırtları ve ~30 m'ye kadar pürüzü ekler.
 - `surfacePatch.js`: kameranın tam altında merkezli kutupsal ızgara (72 halka × 128 dilim; `low` kalitede 56 × 96).
   Halka aralığı geometrik büyür: ayak altında metreler, ufukta yüzlerce km. Yama en yüksek dağın
@@ -321,6 +332,11 @@ Dünya'nın istediğin yerine araç ve ortam bileşeni (şimdilik rüzgâr) koya
 2. "Ekle" listesinden türü seç: "Araç · mevcut tasarım", bir hazır araç ya da "Rüzgâr".
 3. "Yere koy", sonra herhangi bir görünümde Dünya'ya tıkla (yörüngeden de olur). İmleç artı olur.
    Araç denize konmaz; rüzgâr denize de konur. Boşluğa tıklamak bir şey koymaz.
+   **Rüzgâr fareyle çizilir**: rüzgârın olacağı yere bas, estiği yöne sürükle, bırak. Ok ve
+   "12 m/s · B'den (270°)" yazısı imleci izler, sahnedeki rüzgâr çizgileri anında döner.
+   Çekişin boyu hızdır (8 piksel = 1 m/s, en çok 60 m/s). Sürüklemeden tıklamak varsayılanı koyar
+   (8 m/s, batıdan). Var olan rüzgârı yeniden çizmek için seç ve **Yönünü çiz** (`placements.js` →
+   `windFromDrag`).
 4. Yeni nesne seçilir ve ayarları panelde açılır. Uzaktan konduysa kamera yanına iner.
 
 Seçili nesne:
@@ -381,11 +397,13 @@ Sayfa `server.py` ile açıldıysa, yerdeki bir aracı seçmek (`B` → listeden
 
 1. **Araç**: motorun roket tasarımları (`designs/presets`, `designs/custom`), Türkçe adlarla:
    sonda roketi, lise roketi, üniversite roketi, 2 yolculu insanlı roket, ağır yüklü sonda roketi.
+   Varsayılan, başlangıç ekranında seçilen araç cinsidir (`localStorage` → `mergen.flightDesign`).
 2. **Hava**:
-   - **Sahnedeki rüzgâr** (varsayılan): rampanın üstüne yerleştirdiğin rüzgârlar motorun hava
-     biçimine çevrilir (`placements.js` → `windToWeather`): bölgenin içinde sabit hız ve yön,
-     üst sınırın son %20'sinde bir kesme katmanıyla söner, hamle türbülans σ ≈ hamle / 2 olur.
-     Rampada rüzgâr yoksa sakin hava. Panel rampadaki rüzgârı yazar.
+   - **Konuma göre** (varsayılan): rampanın bulunduğu yerin iklimi (`scene/climate.js`, bkz.
+     [Kıtalar ve iklim](#kıtalar-ve-iklim)). Panel yeri, kıtayı ve koşulları yazar. Rampanın
+     üstüne yerleştirdiğin rüzgârlar iklimin yer rüzgârının yerine geçer (`placements.js` →
+     `windToWeather`): bölgenin içinde sabit hız ve yön, üst sınırın son %20'sinde bir kesme
+     katmanıyla söner, hamle türbülans σ ≈ hamle / 2 olur. Sıcaklık, hava, jet, bulut iklimden kalır.
    - ya da motorun hazır havaları (`designs/weather`, Türkçe adlarla): yan rüzgâr, rüzgâr kesmesi,
      fırtına, buzlanma, sıcak/soğuk gün…
 3. **Fırlat**: motor aracı bulunduğu enlemden uçurur. Süre tasarımın görev süresidir
@@ -458,6 +476,39 @@ Sınırlar:
 `qualityPresets` (`low` / `medium` / `high`): doku yüksekliği (512/1024/2048 px) ve küre enlem
 dilimleri (48/96/160). Piksel oranı `maxPixelRatio` (1,5) ile sınırlıdır.
 
+## Kıtalar ve iklim
+
+Dünya'nın büyük ölçeği `src/terrain/continents.js`'ten gelir. Gürültü yalnızca ayrıntıyı ekler.
+
+| Kıta | Modellenen öne çıkanlar |
+|---|---|
+| Asya | Himalayalar, Karakurum, Tanrı Dağları, Tibet Platosu, Arap, Gobi, Taklamakan, Karakum, Thar çölleri, Sibirya taygası, muson kuşağı, Japonya, Endonezya adaları |
+| Afrika | Sahra, Kalahari/Namib, Kongo yağmur ormanı, Atlas, Etiyopya Yaylası, Kilimanjaro, Drakensberg, Madagaskar |
+| Kuzey Amerika | Kayalık Dağlar, Sierra Nevada/Kaskadlar, Sierra Madre, Appalaşlar, Mojave/Sonora, Grönland buz örtüsü, Hudson Körfezi, Büyük Göller |
+| Güney Amerika | And Dağları, Altiplano, Amazon, Atacama, Patagonya |
+| Avrupa | Alpler, Pireneler, Karpatlar, Kafkaslar, İskandinav Dağları, Urallar, Britanya, İzlanda |
+| Okyanusya | Avustralya çölü, Uluru, Büyük Set Dağları, Yeni Gine, Yeni Zelanda Güney Alpleri, Tazmanya |
+| Antarktika | ~3–4 km buz örtüsü, Transantarktik Dağlar |
+
+Çöller kum rengi ve kuru, yağmur ormanları koyu yeşil, buz örtüleri beyazdır. Sınırlar gürültüyle
+bozulur, düz elips görünmez. `continentAt(lat, lon)` ve `featuresAt(lat, lon)` bir noktanın
+kıtasını ve yer şekillerini verir.
+
+**İklim** (`src/scene/climate.js` → `climateAt(lat, lon, yükseklik)`): fırlatma yerinden motorun
+hava biçimi (`mergen.weather/1`) çıkar. Kaba kurallar, tahmin değil:
+
+| Etken | Kural |
+|---|---|
+| Sıcaklık | ekvatorda ~28 °C, kutuplara doğru düşer; çölde +8, buz örtüsünde −12…−22, yükseklikle −6,5 °C/km → `delta_T` |
+| İnce hava | motorun rampası deniz seviyesindedir: yüksek yerde `pressure_scale × density_scale = exp(−h / 8,4 km)` (motor sınırları 0,8–1,2 ve 0,5–1,5) |
+| Yer rüzgârı | 25°'nin altında alize (doğudan), 35–62° arası batı rüzgârları, Güney Okyanusu/Patagonya'da 13 m/s, kutup doğu rüzgârları, Antarktika'da katabatik; dağda güçlü, ormanda sakin |
+| Hamle | dağda ve çölde (tozlu, ısıl) daha çok |
+| Jet akımı | orta enlemlerde ~11 km'de 45 m/s'ye kadar |
+| Bulut, yağış | yağmur ormanında sağanak (0,6–9 km), nemli orta enlemlerde kapalı hava ve çisenti; bulut tabanı donma altındaysa buzlanma |
+
+Örnek: Sahra 24 °C, kuru, hamleli; Amazon 26 °C, sağanak; Vostok −61 °C; Atacama 2,4 km'de
+hava yoğunluğu %75. Testler motorun sınırları içinde kaldığını denetler.
+
 ## Görev kurulumu
 
 Sayfa açılınca **Görev kurulumu** ekranı gelir (`M` ya da HUD'daki **Görev** düğmesi yeniden açar).
@@ -468,7 +519,7 @@ Ekran üç bölümdür. Az kullanılan ayarlar **Gelişmiş ayarlar** altında k
 
 | Bölüm | Girdiler |
 |---|---|
-| 1 · Nereden? | 8 üs ya da özel konum (haritaya tıkla; enlem, boylam, rakım) |
+| 1 · Araç cinsi | fizik motorunun roketleri (lise, üniversite, sonda, ağır yüklü sonda, 2 yolculu insanlı), kısa açıklamayla. Seçim "Fizik uçuşu" panelinin varsayılanı olur. Sunucu yoksa aynı liste yerleşik gelir |
 | 2 · Hava ve yörünge | sıcaklık, rüzgâr, rüzgâr yönü, hedef yörünge (LEO, ISS, SSO, GTO, alt yörünge ya da özel), irtifa, eğim. Gelişmiş: rüzgâr hamlesi, üst rüzgâr (~12 km), yağış, yeröte, pitch kick, yerçekimi modeli, Dünya'nın dönüşü |
 | 3 · Araç ve hazırlık | araç özeti, gerekli ve mevcut Δv çubukları, yalnızca sorunlu denetimler |
 

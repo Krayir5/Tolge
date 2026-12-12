@@ -7,7 +7,8 @@
 // deps: {
 //   target(): { id, name, design, analysis } | null   the vehicle to show (selected, or flying)
 //   placement(id): placement | undefined, nodeOf(id): scene node | undefined
-//   sceneWeather(placement): weather mapping | null (placements.js windToWeather)
+//   siteWeather(placement): { weather, lines, place, continent, placed } — the launch site's
+//                           climate (scene/climate.js) with the placed winds over the pad
 //   onStart(id), onReset(id)                            focus / redraw around a flight
 //   setLostFins(id, Set)                                rebuild the mesh without fins that came off
 //   lowPower: boolean
@@ -20,7 +21,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const tr = (v, d = 0) => (Number.isFinite(v) ? v.toLocaleString('tr-TR', { maximumFractionDigits: d, minimumFractionDigits: d }) : '–');
 
 // Turkish names for the engine's preset designs and weathers (others keep the file's label).
-const DESIGN_NAMES = {
+export const DESIGN_NAMES = {
   sounding_rocket: 'Sonda roketi (2,9 t)', crewed_hop: 'İnsanlı roket (2 yolcu)', high_school_rocket: 'Lise roketi (3,2 kg)',
   university_rocket: 'Üniversite roketi (25 kg)', sounding_rocket_heavy_payload: 'Sonda roketi + ağır yük',
 };
@@ -42,9 +43,19 @@ const EVENTS = {
   detach: { label: 'Parça kopması', fins: true, fields: [] },
 };
 
+// The vehicle type picked on the start screen (startScreen.js) or here, kept across visits.
+export const DESIGN_KEY = 'mergen.flightDesign';
+function storedDesign() {
+  try {
+    return localStorage.getItem(DESIGN_KEY) || 'sounding_rocket';
+  } catch {
+    return 'sounding_rocket';
+  }
+}
+
 export function createFlightPanel(root, deps) {
   const st = {
-    config: null, designs: [], weathers: [], design: 'sounding_rocket', weather: 'scene',
+    config: null, designs: [], weathers: [], design: storedDesign(), weather: 'scene',
     id: null, fx: null, last: null, events: [], status: '', report: '', landed: '', partAngles: {}, parts: [],
     evType: 'bird', evPart: null, hidden: false, shownId: null,
   };
@@ -106,7 +117,7 @@ export function createFlightPanel(root, deps) {
   }
 
   function weatherFor(p) {
-    return st.weather === 'scene' ? deps.sceneWeather(p) || 'calm' : st.weather;
+    return st.weather === 'scene' ? deps.siteWeather(p).weather : st.weather;
   }
 
   async function launch(t) {
@@ -180,14 +191,14 @@ export function createFlightPanel(root, deps) {
     const opt = (items, cur) => items.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
     let html = head(t);
     if (!live()) {
-      const w = weatherFor(deps.placement(t.id) || { dir: [0, 1, 0] });
-      const note = st.weather !== 'scene' ? ''
-        : w === 'calm' ? 'Rampanın üstünde rüzgâr yok: sakin hava. Rüzgâr eklemek için Yerleştir (B).'
-          : `Rampada ${tr(w.surface_wind_mps, 1)} m/s, ${Math.round(w.wind_from_deg)}° yönünden esiyor.`;
+      const site = st.weather === 'scene' ? deps.siteWeather(deps.placement(t.id) || { dir: [0, 1, 0] }) : null;
+      const note = site ? `<div class="site"><b>${esc(site.place)}</b>${site.continent && site.place !== site.continent.name ? ` · ${esc(site.continent.name)}` : ''}
+        <ul>${site.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+        <small>${site.placed ? 'Yerleştirdiğin rüzgâr iklim rüzgârının yerine geçti.' : 'Kendi rüzgârını çizmek için Yerleştir → Rüzgâr, sonra zeminde sürükle.'}</small></div>` : '';
       html += `<div class="setup">
         <label>Araç <select data-k="design">${opt(st.designs.map((d) => [d.name, DESIGN_NAMES[d.name] || d.label]), st.design)}</select></label>
-        <label>Hava <select data-k="weather">${opt([['scene', 'Sahnedeki rüzgâr'], ...st.weathers.map((x) => [x.name, WEATHER_NAMES[x.name] || x.label])], st.weather)}</select></label>
-        ${note ? `<p class="muted">${esc(note)}</p>` : ''}
+        <label>Hava <select data-k="weather">${opt([['scene', 'Konuma göre'], ...st.weathers.map((x) => [x.name, WEATHER_NAMES[x.name] || x.label])], st.weather)}</select></label>
+        ${note}
         <div class="cmds"><button type="button" class="primary" data-act="launch">${mine && st.fx ? 'Yeniden fırlat' : 'Fırlat'}</button>
         ${mine && st.fx ? '<button type="button" data-act="reset">Rampaya al</button>' : ''}</div></div>`;
     }
@@ -299,6 +310,7 @@ export function createFlightPanel(root, deps) {
     const k = e.target.dataset && e.target.dataset.k;
     if (!k) return;
     st[k] = e.target.value;
+    if (k === 'design') saveDesign(st.design);
     render();
   });
   root.addEventListener('click', (e) => {
@@ -317,8 +329,20 @@ export function createFlightPanel(root, deps) {
     }
   });
 
+  function saveDesign(name) {
+    try {
+      localStorage.setItem(DESIGN_KEY, name);
+    } catch { /* private mode: keep it for this visit only */ }
+  }
+
   return {
     render,
+    // Vehicle type chosen elsewhere (start screen).
+    setDesign(name) {
+      st.design = name;
+      saveDesign(name);
+      render();
+    },
     show() {
       st.hidden = false;
       render();

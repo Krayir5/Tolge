@@ -6,12 +6,15 @@
 // panel (its state shows as body.design-open). hud.flightRoot: for ui/flightPanel.js.
 export function createHud(root, { views, state, onView, onToggleMode, onMission, onDesign, place }) {
   root.innerHTML = `
+    <div class="stack">
     <div class="bar top" role="toolbar" aria-label="Sahne">
       <label class="view">Görünüm <select data-act="view" aria-label="Kamera görünümü (1–0)"></select></label>
       <button type="button" data-act="mission" title="Görev kurulumu (M)">Görev</button>
       <button type="button" data-act="design" title="Araç tasarımı (T)">Tasarım</button>
       <button type="button" data-act="place" aria-pressed="false" title="Araç ve rüzgâr yerleştir, fizikle uçur (B)">Yerleştir</button>
       <button type="button" data-act="mode" aria-pressed="false" title="Kamera modu (C)">Serbest uçuş</button>
+    </div>
+    <div class="info" aria-live="polite"></div>
     </div>
     <div class="bar time" role="toolbar" aria-label="Zaman">
       <button type="button" data-act="pause" class="icon" aria-pressed="false"></button>
@@ -24,7 +27,6 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
     </div>
     <section class="place" aria-label="Yerleştir" hidden></section>
     <section class="flight" aria-label="Fizik uçuşu" hidden></section>
-    <div class="info" aria-live="polite"></div>
     <div class="labels" aria-hidden="true"></div>`;
   const $ = (sel) => root.querySelector(sel);
   const viewSel = $('[data-act=view]');

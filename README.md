@@ -625,13 +625,13 @@ print(diagnose_station(nominal, gercek).text())
 
 ## Uzay sahnesi (görsel katman)
 
-3B uzay sahnesi, görev kurulumu (fırlatma üssü, rüzgâr/sıcaklık/yerçekimi, hedef yörünge, uçuşa
+3B uzay sahnesi, görev kurulumu (araç cinsi, rüzgâr/sıcaklık/yerçekimi, hedef yörünge, uçuşa
 hazırlık denetimi) ve araç tasarım arayüzü `visuals/` klasöründedir. Roket bileşenleri girilir;
 ham madde, boyut, kütle/ağırlık merkezi ve kademe Δv analizi canlı hesaplanır. Kamera aracı
-Dünya yörüngesinde takip eder. Dünya yörüngeden yeryüzüne kesintisiz yakınlaşır (dağlar, kıyılar, ormanlar, mavi gökyüzü). "Yerleştir" ile araçlar ve rüzgâr (yön, hız, dikey açı, hamle) Dünya'nın istenen yerine elle konur. Sahnede serbest uçuş kamerası; Dünya, Ay, Mars ve uyduları, yıldız alanı da var. Fizik motoruna
+Dünya yörüngesinde takip eder. Dünya gerçek 7 kıta ve öne çıkan yer şekilleriyle (Himalayalar, And Dağları, Sahra, Amazon, buz örtüleri…) modellenir ve yörüngeden yeryüzüne kesintisiz yakınlaşır. "Yerleştir" ile araçlar ve rüzgâr Dünya'nın istenen yerine konur; rüzgârın yönü ve hızı zeminde fareyle sürüklenerek çizilir. Sahnede serbest uçuş kamerası; Dünya, Ay, Mars ve uyduları, yıldız alanı da var. Fizik motoruna
 bağlıdır: `.venv/bin/python visuals/server.py` ile açılınca yere konan araç seçilir ve "Fizik uçuşu"
 panelinden "Fırlat" ile bu motorla uçar. Fizik aracı (`designs/` roket tasarımları) ve hava (sahneye
-konan rüzgâr ya da `designs/weather` dosyaları) panelden seçilir. Panel göstergeleri ve pusula (gidiş,
+konan rüzgâr ya da `designs/weather` dosyaları) panelden seçilir; varsayılan hava fırlatma yerinin iklimidir (sıcaklık, yükseklikte ince hava, alize/batı rüzgârları, jet, yağış, buzlanma). Panel göstergeleri ve pusula (gidiş,
 burun, rüzgâr yönü) gösterir; uçarken istenen parçaya kuş, enkaz (kütle, hız, açı) ya da kopma
 eklenir. Sahnede iz, nominal yol, hız ve rüzgâr okları, alev, paraşüt, çarpma parlaması ve kopan
 kanatçık görünür; teşhis raporu panelde yazar. `physics/`, `diagnostics/` ve `ui/` değiştirilmez. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.

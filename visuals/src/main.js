@@ -4,7 +4,7 @@
 import { bodies } from './config/bodies.js';
 import { sceneConfig, qualityPresets, cameraViews } from './config/scene.js';
 import { createScene, updateScene, addNode, removeNode } from './scene/scene.js';
-import { PLACEMENTS_KEY, placementTypes, newPlacement, setField, sanitizePlacements, windAt, windToWeather } from './scene/placements.js';
+import { PLACEMENTS_KEY, placementTypes, newPlacement, setField, sanitizePlacements, windAt, windToWeather, windFromDrag } from './scene/placements.js';
 import { SimBridge } from './bridge/simBridge.js';
 import { createContext } from './render/gl.js';
 import { Renderer } from './render/renderer.js';
@@ -21,6 +21,8 @@ import { analyzeDesign } from './design/analysis.js';
 import { buildRocketMesh } from './design/rocketMesh.js';
 import { startFallback2d } from './fallback2d.js';
 import { pickTerrain } from './terrain/pick.js';
+import { climateAt, siteWeather } from './scene/climate.js';
+import { dirToLatLon } from './terrain/continents.js';
 import { add, sub, scale, dot, cross, normalize, length, quatRotate, quatConjugate, quatMultiply, quatFromAxisAngle, DEG } from './core/math.js';
 
 const params = new URLSearchParams(location.search);
@@ -153,6 +155,7 @@ const start = createStartScreen(document.getElementById('start'), {
     applyMission();
     panel.setCollapsed(false);
   },
+  onVehicle: (name) => flightPanel && flightPanel.setDesign(name),
 });
 
 const qualityName = pickQuality();
@@ -462,12 +465,16 @@ function setPlaceOpen(open) {
   placePanel.render();
 }
 
-function arm(value, moveId = null) {
-  place.armed = value ? { add: value } : moveId ? { move: moveId } : null;
+// value: add that type on the next ground click; moveId: move it there; aimId: redraw that
+// wind's direction and speed with a drag.
+function arm(value, moveId = null, aimId = null) {
+  place.armed = value ? { add: value } : moveId ? { move: moveId } : aimId ? { aim: aimId } : null;
   placePanel.setArmed(value);
   document.body.classList.toggle('placing', Boolean(place.armed));
-  if (value) placePanel.setHint('Koymak için Dünya\'da bir yere tıkla');
+  if (value === 'wind') placePanel.setHint('Rüzgârın başlayacağı yere bas, estiği yöne sürükle: uzun çekiş = hızlı rüzgâr');
+  else if (value) placePanel.setHint('Koymak için Dünya\'da bir yere tıkla');
   if (moveId) placePanel.setHint('Yeni yeri için Dünya\'da bir yere tıkla');
+  if (aimId) placePanel.setHint('Rüzgârın üstüne bas, estiği yöne sürükle');
 }
 
 function select(id) {
@@ -581,6 +588,71 @@ canvas.addEventListener('pointerup', (e) => {
   downAt = null;
 });
 
+// Draw a wind with the mouse: press on the ground where it blows, drag the way it blows; the
+// drag length sets the speed (placements.js windFromDrag). Adding ('wind' armed) puts it at the
+// press point; re-aiming (aim armed) keeps it where it is. An arrow and the numbers follow the
+// cursor; the 3D streaks update live. A press without a drag keeps the default wind.
+const windTip = document.createElement('div');
+windTip.className = 'wind-draw';
+windTip.hidden = true;
+windTip.innerHTML = '<svg aria-hidden="true"><defs><marker id="wd-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs><line marker-end="url(#wd-head)"/><circle r="5"/></svg><output></output>';
+document.body.appendChild(windTip);
+const COMPASS8 = ['K', 'KD', 'D', 'GD', 'G', 'GB', 'B', 'KB'];
+let aim = null;
+window.addEventListener('pointerdown', (e) => {
+  const a = place.open && place.armed;
+  if (!a || !(a.add === 'wind' || a.aim) || e.target !== canvas || e.button !== 0) return;
+  const hit = pickGround(e.clientX, e.clientY);
+  if (!hit) return; // sky: let the camera have it
+  e.stopPropagation();
+  let p = a.aim && placements.find((q) => q.id === a.aim);
+  if (!p) {
+    p = newPlacement('wind', hit);
+    placements.push(p);
+  }
+  aim = { p, x: e.clientX, y: e.clientY, moved: false };
+  place.selectedId = p.id;
+  syncPlacements();
+  document.body.classList.add('dragging');
+  showWindTip(e.clientX, e.clientY);
+}, true);
+window.addEventListener('pointermove', (e) => {
+  if (!aim) return;
+  const px = Math.hypot(e.clientX - aim.x, e.clientY - aim.y), hit = px > 6 && pickGround(e.clientX, e.clientY);
+  if (hit) {
+    const w = windFromDrag(aim.p.dir, hit.dir, px);
+    setField(aim.p, 'fromDeg', w.fromDeg);
+    setField(aim.p, 'speedMs', w.speedMs);
+    aim.moved = true;
+    syncPlacements();
+  }
+  showWindTip(e.clientX, e.clientY);
+}, true);
+window.addEventListener('pointerup', () => {
+  if (!aim) return;
+  const p = aim.p;
+  aim = null;
+  windTip.hidden = true;
+  document.body.classList.remove('dragging');
+  arm(null);
+  commit();
+  placePanel.setHint(`Rüzgâr: ${p.speedMs} m/s, ${COMPASS8[Math.round(p.fromDeg / 45) % 8]}'den (${p.fromDeg}°). "Yönünü çiz" ile yeniden çizebilirsin.`);
+}, true);
+function showWindTip(x, y) {
+  windTip.hidden = false;
+  const line = windTip.querySelector('line'), dot = windTip.querySelector('circle');
+  line.setAttribute('x1', aim.x);
+  line.setAttribute('y1', aim.y);
+  line.setAttribute('x2', x);
+  line.setAttribute('y2', y);
+  dot.setAttribute('cx', aim.x);
+  dot.setAttribute('cy', aim.y);
+  const p = aim.p, o = windTip.querySelector('output');
+  o.textContent = aim.moved ? `${p.speedMs.toLocaleString('tr-TR')} m/s · ${COMPASS8[Math.round(p.fromDeg / 45) % 8]}'den (${p.fromDeg}°)` : 'Estiği yöne sürükle';
+  o.style.left = `${x + 14}px`;
+  o.style.top = `${y + 14}px`;
+}
+
 // Drag a placed object along the ground. Capture phase on window: runs before the cameras'
 // canvas listeners, and stopping it there keeps the camera still while dragging.
 let drag = null;
@@ -644,6 +716,7 @@ const placePanel = createPlacePanel(hud.placeRoot, {
     placeSaveTimer = setTimeout(commit, 250); // save and refresh once the slider settles
   },
   onMove: (id) => arm(null, id),
+  onAim: (id) => arm(null, null, id),
   onFocus: focusPlacement,
   onRemove: (id) => {
     const p = placements.find((q) => q.id === id);
@@ -679,7 +752,10 @@ flightPanel = createFlightPanel(hud.flightRoot, {
     const p = placements.find((q) => q.id === id);
     return p && scene.byId.get(nodeIdOf(p));
   },
-  sceneWeather: (p) => windToWeather(placements, p.dir, earthCfg.realRadiusKm * 1000),
+  siteWeather(p) {
+    const [lon, lat] = dirToLatLon(...p.dir);
+    return siteWeather(climateAt(lat, lon, p.heightM || 0), windToWeather(placements, p.dir, earthCfg.realRadiusKm * 1000));
+  },
   onStart(id) {
     commit();
     hud.setPaused(true); // a real-time flight: hold the sun and Earth's spin still meanwhile
@@ -812,6 +888,10 @@ async function boot() {
       status.textContent = label ? `Doku hazırlanıyor: ${label}` : 'Hazır';
     });
     applyDesign();
+    // Ground height under each placement from today's terrain (saved ones may come from an
+    // older map: the continents replaced the noise world).
+    const terrain = renderer.terrains.get('earth');
+    if (terrain) for (const p of placements) p.heightM = terrain.sample(...p.dir).heightM;
     syncPlacements(); // preset vehicles placed earlier need their meshes now
   } else {
     fallbackDraw = startFallback2d(canvas, scene, () => ({

@@ -6,7 +6,8 @@
 //   addOptions: [{ value, label }]          what "Ekle" offers ('vehicle:<key>' or a type name)
 //   getList(): placements, getSelected(): id | null, describe(p): { name, where }
 //   onArm(value | null)                      next ground click adds `value`
-//   onSelect(id), onField(id, key, value), onMove(id), onFocus(id), onRemove(id), onClose()
+//   onSelect(id), onField(id, key, value), onMove(id), onAim(id) (redraw a wind with the mouse),
+//   onFocus(id), onRemove(id), onClose()
 // }
 
 import { placementTypes } from '../scene/placements.js';
@@ -49,7 +50,7 @@ export function createPlacePanel(root, opts) {
     const b = e.target.closest('button[data-cmd]');
     if (!b) return;
     const id = opts.getSelected();
-    ({ move: opts.onMove, focus: opts.onFocus, remove: opts.onRemove })[b.dataset.cmd](id);
+    ({ move: opts.onMove, aim: opts.onAim, focus: opts.onFocus, remove: opts.onRemove })[b.dataset.cmd](id);
   });
 
   function renderEditor() {
@@ -68,6 +69,7 @@ export function createPlacePanel(root, opts) {
           <input type="number" min="${f.min}" max="${f.max}" step="${f.step}" value="${p[f.key]}" data-key="${f.key}" aria-label="${esc(f.label)} (${esc(f.unit)})">
           <em>${esc(f.unit)}</em></label>`).join('')}
       <div class="cmds">
+        ${p.type === 'wind' ? '<button type="button" data-cmd="aim" class="primary" title="Rüzgârın üstüne bas, estiği yöne sürükle">Yönünü çiz</button>' : ''}
         <button type="button" data-cmd="move" title="Sonraki tıklama taşır; nesneyi sürükleyerek de taşıyabilirsin">Taşı</button>
         <button type="button" data-cmd="focus">Kameraya al</button>
         <button type="button" data-cmd="remove">Sil</button>

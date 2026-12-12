@@ -9,7 +9,7 @@
 // "Ekle" list, gets an editor, is saved, and appears as a marker on the ground. Give it a
 // drawing in render/renderer.js (see _drawWinds) if it needs more than a label.
 
-import { DEG, dot, normalize } from '../core/math.js';
+import { DEG, cross, dot, normalize, sub } from '../core/math.js';
 
 export const PLACEMENTS_KEY = 'mergen.placements.v1';
 
@@ -73,6 +73,22 @@ export function windVectorENU(w) {
   const to = (w.fromDeg + 180) * DEG, el = w.elevationDeg * DEG;
   const h = w.speedMs * Math.cos(el);
   return [h * Math.sin(to), h * Math.cos(to), w.speedMs * Math.sin(el)];
+}
+
+// Wind drawn with the mouse: pressed on the ground at `center`, dragged to the ground point
+// `target` (unit directions, Earth body frame), `px` screen pixels long. The wind blows toward
+// the drag; 8 px per m/s, up to the field's 60 m/s. -> { fromDeg, speedMs }
+export const WIND_PX_PER_MS = 8;
+export function windFromDrag(center, target, px) {
+  const c = normalize(center);
+  let east = cross([0, 1, 0], c);
+  east = Math.hypot(...east) < 1e-9 ? [1, 0, 0] : normalize(east); // at a pole: any east
+  const north = cross(c, east), d = sub(normalize(target), c);
+  const toward = Math.atan2(dot(d, east), dot(d, north)) / DEG;
+  return {
+    fromDeg: Math.round((((toward + 180) % 360) + 360) % 360) % 360,
+    speedMs: Math.min(Math.round((px / WIND_PX_PER_MS) * 2) / 2, 60),
+  };
 }
 
 const smooth = (a, b, x) => {
