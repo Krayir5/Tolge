@@ -230,9 +230,9 @@ body.design-open #hud .flight { right: 424px; top: 56px; max-height: calc(100% -
 #hud .flight .gauges small { font-size: 11px; color: #8a90a0; font-weight: 400; }
 #hud .flight .gauges .hot b { color: #ffb36b; }
 /* post-flight damage report (flightPanel.js damageCard) */
-#hud .flight .damage { margin: 10px 0 6px; padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); border-left: 3px solid #6fe08f; }
-#hud .flight .damage.warn { border-left-color: #ffc861; }
-#hud .flight .damage.bad { border-left-color: #ff6b5e; background: rgba(255, 80, 60, 0.07); }
+#hud .flight .damage { margin: 10px 0 6px; padding: 8px 10px; border-radius: 8px; background: rgba(111, 224, 143, 0.06); border: 1px solid rgba(111, 224, 143, 0.35); }
+#hud .flight .damage.warn { border-color: rgba(255, 200, 97, 0.4); background: rgba(255, 200, 97, 0.06); }
+#hud .flight .damage.bad { border-color: rgba(255, 107, 94, 0.45); background: rgba(255, 80, 60, 0.07); }
 #hud .flight .damage h4 { margin: 0 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #8a90a0; }
 #hud .flight .damage .verdict { margin: 0 0 2px; font-size: 15px; font-weight: 650; color: #e6ebf5; }
 #hud .flight .damage.bad .verdict { color: #ffb0a6; }
