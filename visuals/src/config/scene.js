@@ -12,6 +12,7 @@ export const sceneConfig = {
   initialView: 'vehicle', // camera follows the designed vehicle by default
   showLabels: true,
   showOrbits: true,
+  showAtmoLayers: true, // atmosphere layer rings and labels (scene/atmosphereLayers.js)
   maxPixelRatio: 1.5,
 };
 

@@ -23,6 +23,7 @@ import { startFallback2d } from './fallback2d.js';
 import { pickTerrain } from './terrain/pick.js';
 import { climateAt, siteWeather } from './scene/climate.js';
 import { dirToLatLon } from './terrain/continents.js';
+import { LAYERS, MARKS, limbCircle, describeHeight } from './scene/atmosphereLayers.js';
 import { add, sub, scale, dot, cross, normalize, length, quatRotate, quatConjugate, quatMultiply, quatFromAxisAngle, DEG } from './core/math.js';
 
 const params = new URLSearchParams(location.search);
@@ -47,6 +48,7 @@ const state = {
   timeScale: sceneConfig.timeScaleDaysPerSecond,
   showLabels: sceneConfig.showLabels,
   showOrbits: sceneConfig.showOrbits,
+  showAtmoLayers: sceneConfig.showAtmoLayers,
   showDust: false,
   mode: 'orbit',
   tDays: Number(params.get('day')) || sceneConfig.startDay,
@@ -584,9 +586,95 @@ function onGroundClick(x, y) {
 let downAt = null;
 canvas.addEventListener('pointerdown', (e) => (downAt = [e.clientX, e.clientY]));
 canvas.addEventListener('pointerup', (e) => {
-  if (place.open && downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 5) onGroundClick(e.clientX, e.clientY);
+  const click = downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 5;
+  if (click && place.open) onGroundClick(e.clientX, e.clientY);
+  else if (click) showSiteCard(e.clientX, e.clientY); // panel closed: what is here, fly from here
   downAt = null;
 });
+
+// Site card: a click on Earth (from space or anywhere, with the place panel closed) shows the
+// spot (landform, continent, height, climate) and "Buradan fırlat": the designed vehicle is put
+// there and flown at once with the physics engine (the vehicle type set in the flight panel).
+const siteCard = document.createElement('div');
+siteCard.className = 'site-card';
+siteCard.hidden = true;
+siteCard.setAttribute('role', 'dialog');
+siteCard.setAttribute('aria-label', 'Seçilen yer');
+document.body.appendChild(siteCard);
+let siteHit = null;
+function showSiteCard(x, y) {
+  const hit = pickGround(x, y);
+  siteHit = hit;
+  if (!hit) {
+    siteCard.hidden = true;
+    return;
+  }
+  const [lon, lat] = dirToLatLon(...hit.dir), c = climateAt(lat, lon, hit.heightM);
+  const deg = (v, pos, neg) => `${Math.abs(v).toLocaleString('tr-TR', { maximumFractionDigits: 1 })}° ${v >= 0 ? pos : neg}`;
+  const ok = !hit.water && analysis.ok;
+  siteCard.innerHTML = `<header><b>${esc(hit.water ? 'Deniz' : c.place)}</b><button type="button" data-act="close" aria-label="Kapat">×</button></header>
+    <p class="muted">${c.continent ? `${esc(c.continent.name)} · ` : ''}${deg(lat, 'K', 'G')}, ${deg(lon, 'D', 'B')}${hit.water ? '' : ` · ${Math.round(hit.heightM).toLocaleString('tr-TR')} m`}</p>
+    <ul>${c.lines.slice(0, 3).map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+    ${hit.water ? '<p class="muted">Araç denize konmaz: karada bir yer seç.</p>'
+      : !analysis.ok ? '<p class="muted">Tasarımda hata var: önce Tasarım panelinden düzelt.</p>' : ''}
+    <button type="button" class="primary" data-act="fly"${ok ? '' : ' disabled'}>Buradan fırlat</button>
+    <small>${esc(flightPanel ? flightPanel.designName() : '')} · hava: konuma göre</small>`;
+  siteCard.hidden = false;
+  const r = siteCard.getBoundingClientRect();
+  siteCard.style.left = `${Math.min(x + 12, innerWidth - r.width - 8)}px`;
+  siteCard.style.top = `${Math.min(y + 12, innerHeight - r.height - 8)}px`;
+}
+siteCard.addEventListener('click', (e) => {
+  const act = e.target.closest('button') && e.target.closest('button').dataset.act;
+  if (act === 'close') siteCard.hidden = true;
+  if (act !== 'fly' || !siteHit) return;
+  siteCard.hidden = true;
+  addAt('vehicle:current', siteHit);
+  if (!flightPanel.launchTarget()) hud.setInfo('<strong>Fırlatılamadı</strong><br>Fizik motoru için sayfayı <code>visuals/server.py</code> ile aç.');
+});
+const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
+
+// Atmosphere layer labels along the upper-right limb of Earth (rings: renderer._drawAtmoLayers),
+// stacked so they never overlap, with a leader line to their height; plus the layer the camera
+// is in. Hidden with the "Atmosfer katmanları" layer (K).
+const atmoBox = document.createElement('div');
+atmoBox.className = 'atmo-labels';
+atmoBox.setAttribute('aria-hidden', 'true');
+atmoBox.innerHTML = '<svg></svg><div class="items"></div><p class="here"></p>';
+document.body.appendChild(atmoBox);
+const atmoItems = [...LAYERS.map((l) => ({ name: l.name, alt: (l.base + Math.min(l.top, 2000000)) / 2, color: l.color, range: [l.base, l.top] })),
+  ...MARKS.map((m) => ({ name: m.name, alt: m.alt, color: m.color }))].sort((a, b) => a.alt - b.alt);
+function updateAtmoLabels(cam) {
+  const earth = scene.byId.get('earth');
+  atmoBox.hidden = !state.showAtmoLayers || !renderer || !earth;
+  if (atmoBox.hidden) return;
+  const R = earth.cfg.radius, upm = unitsPerMetre;
+  const altM = (length(sub(cam.eye, earth.position)) / R - 1) * earth.cfg.realRadiusKm * 1000;
+  const [lon, lat] = dirToLatLon(...quatRotate(quatConjugate(earth.rotation), normalize(sub(cam.eye, earth.position))));
+  atmoBox.querySelector('.here').textContent = altM < 2e6 ? `Kamera: ${describeHeight(altM, lat)}` : '';
+  const svg = [], html = [];
+  let lastY = Infinity;
+  // Labels only while Earth is big on screen (else they pile up on a dot).
+  const c0 = renderer.project(earth.position), L0 = limbCircle(earth.position, R, cam.eye);
+  const edge = L0 && renderer.project(add(L0.center, scale(normalize(sub(cam.up, scale(L0.normal, dot(cam.up, L0.normal)))), L0.radius)));
+  const big = c0 && edge ? Math.hypot(edge[0] - c0[0], edge[1] - c0[1]) > 120 : L0 && !c0;
+  for (const it of big ? atmoItems : []) {
+    const L = limbCircle(earth.position, R + it.alt * upm, cam.eye);
+    if (!L) continue;
+    let u = normalize(sub(cam.up, scale(L.normal, dot(cam.up, L.normal))));
+    const right = cross(u, L.normal), a = 40 * DEG;
+    const p = renderer.project(add(L.center, scale(add(scale(u, Math.cos(a)), scale(right, Math.sin(a))), L.radius)));
+    if (!p) continue;
+    const y = Math.min(p[1], lastY - 18), x = p[0] + 40;
+    lastY = y;
+    const col = `rgb(${it.color.map((v) => Math.round(v * 255)).join(',')})`;
+    svg.push(`<line x1="${p[0]}" y1="${p[1]}" x2="${x - 4}" y2="${y}" stroke="${col}"/><circle cx="${p[0]}" cy="${p[1]}" r="2" fill="${col}"/>`);
+    const km = (m) => (m / 1000).toLocaleString('tr-TR', { maximumFractionDigits: 0 });
+    html.push(`<span style="transform:translate(${x}px,${y - 8}px);color:${col}">${esc(it.name)}${it.range ? ` <small>${km(it.range[0])}–${km(it.range[1])} km</small>` : ` <small>${km(it.alt)} km</small>`}</span>`);
+  }
+  atmoBox.querySelector('svg').innerHTML = svg.join('');
+  atmoBox.querySelector('.items').innerHTML = html.join('');
+}
 
 // Draw a wind with the mouse: press on the ground where it blows, drag the way it blows; the
 // drag length sets the speed (placements.js windFromDrag). Adding ('wind' armed) puts it at the
@@ -872,6 +960,7 @@ function frame(now) {
   }
   if (renderer) {
     renderer.render(scene, cam, state.tDays, state);
+    updateAtmoLabels(cam);
     const hideId = cam === orbit ? orbit.followId : null;
     hud.updateLabels(scene.nodes.map((n) => ({ id: n.cfg.id, name: n.cfg.name, screen: n.cfg.id === hideId ? null : renderer.project(n.position) })));
   } else fallbackDraw();

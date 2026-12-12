@@ -276,3 +276,24 @@ body.design-open #hud .flight { right: 424px; top: 56px; max-height: calc(100% -
 .wind-draw line { stroke: #7fd4ff; stroke-width: 3; stroke-linecap: round; }
 .wind-draw marker path, .wind-draw circle { fill: #7fd4ff; }
 .wind-draw output { position: absolute; padding: 3px 8px; border-radius: 6px; background: rgba(10, 12, 18, 0.85); color: #e6ebf5; font: 600 12px system-ui, sans-serif; white-space: nowrap; }
+
+/* Click on Earth: the site card with "Buradan fırlat" (main.js showSiteCard). */
+.site-card { position: fixed; z-index: 25; width: 260px; padding: 10px 12px; border-radius: 10px; background: rgba(10, 12, 18, 0.9); border: 1px solid rgba(255, 255, 255, 0.1); color: #e6ebf5; font: 13px system-ui, sans-serif; backdrop-filter: blur(6px); }
+.site-card[hidden] { display: none; }
+.site-card header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.site-card header button { background: none; border: 0; color: #8a90a0; font-size: 18px; cursor: pointer; }
+.site-card .muted, .site-card small { color: #8a90a0; font-size: 12px; margin: 4px 0; display: block; }
+.site-card ul { margin: 6px 0 8px; padding-left: 16px; color: #b9c2d6; font-size: 12px; }
+.site-card button.primary { width: 100%; padding: 7px; border-radius: 6px; border: 0; background: #ffd27a; color: #1a1406; font-weight: 650; cursor: pointer; }
+.site-card button.primary:disabled { background: #3a3f4c; color: #8a90a0; cursor: not-allowed; }
+body.start-open .site-card, body.start-open .atmo-labels { display: none; }
+
+/* Atmosphere layer labels along the limb (main.js updateAtmoLabels). */
+.atmo-labels { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+.atmo-labels[hidden] { display: none; }
+.atmo-labels svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.atmo-labels svg line { stroke-width: 1; opacity: 0.7; }
+.atmo-labels .items span { position: absolute; left: 0; top: 0; white-space: nowrap; font: 600 12px system-ui, sans-serif; text-shadow: 0 1px 3px #000; }
+.atmo-labels .items small { color: #b9c2d6; font-weight: 400; }
+.atmo-labels .here { position: absolute; left: 12px; bottom: 60px; margin: 0; padding: 4px 8px; border-radius: 6px; background: rgba(10, 12, 18, 0.7); color: #e6ebf5; font: 12px system-ui, sans-serif; }
+.atmo-labels .here:empty { display: none; }

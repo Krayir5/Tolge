@@ -20,6 +20,7 @@ import { buildPatch, patchIsStale } from '../terrain/surfacePatch.js';
 import { buildScatter, scatterIsStale } from '../terrain/scatter.js';
 import { windVectorENU } from '../scene/placements.js';
 import { fxPrimitives } from '../scene/flightFx.js';
+import { LAYERS, MARKS, limbCircle } from '../scene/atmosphereLayers.js';
 
 const smoothstep = (a, b, x) => {
   const t = Math.min(Math.max((x - a) / (b - a), 0), 1);
@@ -290,6 +291,36 @@ export class Renderer {
         if (p.additive) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       }
     }
+  }
+
+  // Atmosphere layers (scene/atmosphereLayers.js) of terrain bodies: each layer's top and the
+  // marked heights (ozone, Kármán line) as rings along the limb, at their real height. Rings of
+  // shells the eye is inside are skipped. Expects the line program in use.
+  _drawAtmoLayers(scene, rel, cam) {
+    const gl = this.gl;
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    for (const node of scene.nodes) {
+      const b = node.cfg;
+      if (!b.terrain || !b.realRadiusKm) continue;
+      const upm = b.radius / (b.realRadiusKm * 1000), c = rel(node.position);
+      const rings = [...LAYERS.map((l) => [l.top, l.color, 0.55]), ...MARKS.map((m) => [m.alt, m.color, 0.8])];
+      for (const [alt, color, a] of rings) {
+        const L = limbCircle(c, b.radius + alt * upm, [0, 0, 0]);
+        if (!L) continue;
+        let u = cross(L.normal, cam.up);
+        if (Math.hypot(...u) < 1e-9) u = cross(L.normal, [1, 0, 0]);
+        u = normalize(u);
+        const v = cross(L.normal, u), n = 192, w = new Float32Array(n * 6);
+        for (let k = 0; k < n; k++) {
+          for (let j = 0; j < 2; j++) {
+            const t = ((k + j) / n) * Math.PI * 2, cs = Math.cos(t) * L.radius, sn = Math.sin(t) * L.radius;
+            for (let i = 0; i < 3; i++) w[k * 6 + j * 3 + i] = L.center[i] + u[i] * cs + v[i] * sn;
+          }
+        }
+        this._lines(w, [...color, a]);
+      }
+    }
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
 
   // Wind components (cfg.kind 'wind', cfg.wind = placement): streaks drifting downwind inside the
@@ -569,6 +600,7 @@ export class Renderer {
     this.prog.line.set('uModel', mat4Compose([0, 0, 0], [0, 0, 0, 1], 1));
     this._drawPlaced(scene, eye, rel, performance.now() / 1000);
     this._drawFx(scene, rel, performance.now() / 1000);
+    if (options.showAtmoLayers) this._drawAtmoLayers(scene, rel, camera);
 
     // Clouds (alpha blended) use the body program again.
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);

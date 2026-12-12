@@ -23,6 +23,7 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
       <details class="layers"><summary>Katmanlar</summary>
         <label><input type="checkbox" data-act="labels"> Etiketler <kbd>L</kbd></label>
         <label><input type="checkbox" data-act="orbits"> Yörüngeler <kbd>O</kbd></label>
+        <label><input type="checkbox" data-act="atmo"> Atmosfer katmanları <kbd>K</kbd></label>
       </details>
     </div>
     <section class="place" aria-label="Yerleştir" hidden></section>
@@ -50,6 +51,9 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
   const info = $('.info');
   labelsBox.checked = state.showLabels;
   orbitsBox.checked = state.showOrbits;
+  const atmoBox = $('[data-act=atmo]');
+  atmoBox.checked = state.showAtmoLayers;
+  atmoBox.addEventListener('change', () => (state.showAtmoLayers = atmoBox.checked));
 
   const baseSpeed = state.timeScale;
   const syncSpeed = () => {
@@ -83,6 +87,7 @@ export function createHud(root, { views, state, onView, onToggleMode, onMission,
       syncPause();
     } else if (e.key === 'l' || e.key === 'L') labelsBox.click();
     else if (e.key === 'o' || e.key === 'O') orbitsBox.click();
+    else if (e.code === 'KeyK') atmoBox.click();
     else if (e.code === 'KeyC') onToggleMode();
     else if (e.code === 'KeyM') onMission();
     else if (e.code === 'KeyB') place.onToggle(placeRoot.hidden);

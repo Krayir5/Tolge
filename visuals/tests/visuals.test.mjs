@@ -615,3 +615,31 @@ test('wind drawn with the mouse: blows toward the drag, speed from its length', 
   assert.equal(windFromDrag(c, east, 5000).speedMs, 60);
   assert.ok(Number.isFinite(windFromDrag([0, 1, 0], [0.01, 0.9999, 0], 20).fromDeg)); // at the pole
 });
+
+// --- Atmosphere layers ---
+import { layerAt, airAt, limbCircle, tropopauseM, describeHeight } from '../src/scene/atmosphereLayers.js';
+
+test('atmosphere layers: boundaries, tropopause by latitude, standard air', () => {
+  assert.equal(layerAt(5000).id, 'troposphere');
+  assert.equal(layerAt(14000, 0).id, 'troposphere'); // tropopause ~17 km at the equator
+  assert.equal(layerAt(14000, 80).id, 'stratosphere'); // ~8 km near the poles
+  assert.equal(layerAt(60000).id, 'mesosphere');
+  assert.equal(layerAt(400000).id, 'thermosphere');
+  assert.equal(layerAt(2e6).id, 'exosphere');
+  assert.ok(tropopauseM(0) > 16000 && tropopauseM(90) < 9000);
+  // US76 checkpoints and a falling density all the way up.
+  assert.ok(Math.abs(airAt(0).p - 101325) < 1 && Math.abs(airAt(11019).T - 216.65) < 0.01); // 11 km geopotential
+  assert.ok(Math.abs(airAt(50000).p - 79.78) / 79.78 < 0.02);
+  assert.ok(airAt(80000).T < 200 && airAt(300000).T > 900); // cold mesosphere, hot thermosphere
+  let prev = Infinity;
+  for (let h = 0; h <= 1e6; h += 5000) {
+    const a = airAt(h);
+    assert.ok(Number.isFinite(a.rho) && a.rho > 0 && a.rho < prev, `rho at ${h}`);
+    prev = a.rho;
+  }
+  assert.match(describeHeight(24000), /^Stratosfer · 24 km · −?-?\d+ °C/);
+  // Limb circle: tangent points are on the sphere and perpendicular to the line of sight.
+  const L = limbCircle([0, 0, 0], 1, [0, 0, 3]);
+  assert.ok(Math.abs(L.center[2] - 1 / 3) < 1e-12 && Math.abs(L.radius - Math.sqrt(8) / 3) < 1e-12);
+  assert.equal(limbCircle([0, 0, 0], 1, [0, 0, 0.5]), null);
+});

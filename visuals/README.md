@@ -50,7 +50,8 @@ URL parametreleri:
 
 Genel kısayollar: `1`–`9`, `0` görünümler · `C` kamera modu (serbest uçuş ↔ yörünge) ·
 `boşluk` duraklat · `L` etiketler · `O` yörüngeler · `T` tasarım panelini aç/kapat ·
-`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır) · `B` yerleştir: araç ve rüzgâr (aşağıya bakın).
+`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır) · `B` yerleştir: araç ve rüzgâr (aşağıya bakın) ·
+`K` atmosfer katmanları. Yerleştir paneli kapalıyken Dünya'ya tıklamak yer kartını açar (aşağıya bakın).
 Bir form alanına yazarken kısayollar çalışmaz.
 
 | Serbest uçuş | |
@@ -93,7 +94,8 @@ visuals/
 │   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş, yerde duruş), starfield.js (yıldız katmanları, toz),
 │   │                           placements.js (yerleştirilen araç/rüzgâr verisi, alan tanımları, windAt),
 │   │                           flightFx.js (fizik uçuşu efektleri: iz, oklar, alev, paraşüt, çarpma, kopma),
-│   │                           climate.js (fırlatma yerinin iklimi → motorun hava biçimi)
+│   │                           climate.js (fırlatma yerinin iklimi → motorun hava biçimi),
+│   │                           atmosphereLayers.js (atmosfer katmanları, US76 standart hava)
 │   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
 │   ├── bridge/simBridge.js     dışarıdan konum/tutum vermek için giriş noktası
 │   ├── bridge/flightLink.js    fizik motoru bağlantısı (server.py API'si, SSE akışı)
@@ -508,6 +510,37 @@ hava biçimi (`mergen.weather/1`) çıkar. Kaba kurallar, tahmin değil:
 
 Örnek: Sahra 24 °C, kuru, hamleli; Amazon 26 °C, sağanak; Vostok −61 °C; Atacama 2,4 km'de
 hava yoğunluğu %75. Testler motorun sınırları içinde kaldığını denetler.
+
+## Dünya'ya tıkla, buradan fırlat
+
+Yerleştir paneli kapalıyken Dünya'nın herhangi bir yerine tıkla (uzaydan da olur): küçük bir kart
+açılır. Kartta yer şekli ya da kıta, enlem/boylam, yükseklik ve iklimin ilk satırları yazar.
+**Buradan fırlat** tasarlanan aracı oraya koyar, kamerayı yanına indirir ve "Fizik uçuşu"
+panelindeki araç cinsiyle, konuma göre havayla hemen uçurur. Denizde ya da tasarım hatalıyken
+düğme kapalıdır. Fizik motoru için sayfa `visuals/server.py` ile açılmalıdır.
+
+## Atmosfer katmanları
+
+`src/scene/atmosphereLayers.js`. Katmanlar menüsünde "Atmosfer katmanları" (`K`) açık gelir.
+
+| Katman | Yükseklik | Öne çıkan |
+|---|---|---|
+| Troposfer | 0 → tropopoz (ekvatorda ~17 km, kutupta ~8 km) | hava olayları, bulutlar, 6,5 °C/km soğuma |
+| Stratosfer | → 50 km | ozon tabakası (15–35 km, ~25 km'de işaretli), sıcaklık yeniden artar |
+| Mezosfer | → 85 km | en soğuk hava (~−90 °C), meteorlar yanar |
+| Termosfer | → ~600 km | Kármán hattı (100 km, uzayın sınırı, işaretli), ~1000 °C seyrek hava, ISS |
+| Ekzosfer | → ~10 000 km | atomlar uzaya kaçar |
+
+- **Sahnede**: her katmanın üst sınırı, ozon ve Kármán hattı Dünya'nın kenarında gerçek
+  yükseklikte birer halka olarak çizilir (`renderer.js` → `_drawAtmoLayers`). Uzaydan bakınca
+  alt katmanlar birkaç piksellik incelikte kalır: bu doğru ölçektir. Etiketler sağ üst kenarda
+  üst üste binmeden dizilir, ince çizgiyle yüksekliklerine bağlanır. Dünya ekranda küçükken
+  etiketler gizlenir.
+- **Kamera satırı** (sol alt): kameranın bulunduğu katman, yükseklik, sıcaklık, basınç.
+- **Fizik uçuşu**: göstergelerde aracın içinde bulunduğu **katman** ve **dış hava** sıcaklığı.
+- Standart hava: 86 km'ye kadar US Standard Atmosphere 1976 (geopotansiyel yükseklikle), üstünde
+  ortalama güneş etkinliği için tipik sıcaklık ve yoğunluk tablosu. Yalnızca gösterim içindir;
+  fizik motoru kendi atmosfer modelini kullanır.
 
 ## Görev kurulumu
 

@@ -16,6 +16,7 @@
 
 import { createFlightLink } from '../bridge/flightLink.js';
 import { createFlightFx, fxFrame, fxEvent, fxPose, heading, vehicleGeom } from '../scene/flightFx.js';
+import { layerAt, airAt } from '../scene/atmosphereLayers.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const tr = (v, d = 0) => (Number.isFinite(v) ? v.toLocaleString('tr-TR', { maximumFractionDigits: d, minimumFractionDigits: d }) : '–');
@@ -144,6 +145,12 @@ export function createFlightPanel(root, deps) {
     render();
   }
 
+  // Latitude [deg] of a placement (the tropopause height depends on it).
+  function latOf(id) {
+    const p = deps.placement(id);
+    return p ? (Math.asin(Math.max(-1, Math.min(1, p.dir[1]))) * 180) / Math.PI : 45;
+  }
+
   function reset() {
     if (link.running) link.stop();
     const id = st.id;
@@ -248,6 +255,7 @@ export function createFlightPanel(root, deps) {
       cell('İtki', `${tr(f.thrust_kn, 1)} <small>kN</small>`, f.thrust_kn > 0 ? 'hot' : '') +
       cell('Kütle', `${tr(f.mass, f.mass < 100 ? 1 : 0)} <small>kg</small>`) +
       cell('Hücum açısı', `${tr(f.aoa_deg, 1)}°`, f.aoa_deg > 15 ? 'bad' : '') +
+      cell('Katman', layerAt(f.alt, latOf(st.id)).name) + cell('Dış hava', `${tr(airAt(f.alt).T - 273.15, 0)} <small>°C</small>`) +
       (f.wind != null ? cell('Rüzgâr', `${tr(f.wind, 1)} <small>m/s</small>`) : '') +
       (c ? cell('Yolcu yükü', `${tr(c.g, 1)} <small>g</small>`, c.worst !== 'ok' ? 'bad' : '') +
         cell('Paraşüt', c.chute > 0 ? 'açık' : 'kapalı', c.chute > 0 ? 'ok' : '') : '');
@@ -337,6 +345,15 @@ export function createFlightPanel(root, deps) {
 
   return {
     render,
+    // Fly the current target (the selected vehicle) now. false: nothing flyable selected.
+    launchTarget() {
+      const t = deps.target();
+      if (!t || !st.config) return false;
+      st.hidden = false;
+      launch(t);
+      return true;
+    },
+    designName: () => DESIGN_NAMES[st.design] || st.design,
     // Vehicle type chosen elsewhere (start screen).
     setDesign(name) {
       st.design = name;
