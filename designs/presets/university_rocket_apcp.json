@@ -1,0 +1,24 @@
+{
+  "schema": "mergen.design/1",
+  "kind": "rocket",
+  "name": "university_rocket_apcp",
+  "extends": "university_rocket",
+  "label": "University rocket, APCP grain model (25 kg)",
+  "description": "The university rocket with its motor modelled as a burning APCP grain: bore grows (inertia changes, CM fixed), progressive thrust, sea-level→vacuum Isp. Everything else is the preset.",
+  "propulsion": {
+    "propellant": "apcp",
+    "isp_sl": 210.0,
+    "isp_vac": 232.0,
+    "exit_pressure_kpa": 90.0,
+    "grain": {
+      "shape": "progressive",
+      "bore_fraction": 0.35
+    },
+    "tanks": [
+      {
+        "component": "prop",
+        "role": "propellant"
+      }
+    ]
+  }
+}

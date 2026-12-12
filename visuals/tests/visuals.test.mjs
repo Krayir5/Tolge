@@ -1,0 +1,520 @@
+// Run: cd visuals && node --test tests/
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as M from '../src/core/math.js';
+import { createSphere, createBoxes } from '../src/core/geometry.js';
+import { bakeTexture } from '../src/textures/procedural.js';
+import { createScene, updateScene, orbitPosition, sortByParent } from '../src/scene/scene.js';
+import { SimBridge } from '../src/bridge/simBridge.js';
+import { bodies } from '../src/config/bodies.js';
+import { cameraViews } from '../src/config/scene.js';
+
+const close = (a, b, eps = 1e-5) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < eps, `${a} vs ${b}`));
+
+test('quaternion rotates +x to +y about z by 90 deg', () => {
+  close(M.quatRotate(M.quatFromAxisAngle([0, 0, 1], Math.PI / 2), [1, 0, 0]), [0, 1, 0]);
+});
+
+test('lookAt + perspective puts the target at screen centre', () => {
+  const vp = M.mat4Multiply(M.mat4Perspective(1, 1.5, 0.1, 100), M.mat4LookAt([3, 2, 5], [1, 0, -1], [0, 1, 0]));
+  const p = M.transformPoint(vp, [1, 0, -1]);
+  close([p[0], p[1]], [0, 0]);
+  assert.ok(p[3] > 0);
+});
+
+test('normal matrix keeps normals perpendicular on a stretched ellipsoid', () => {
+  const m = M.mat4Compose([0, 0, 0], M.quatFromAxisAngle([0, 1, 0], 0.7), [2, 1, 0.5]);
+  const n = M.mat3Normal(m);
+  // Tangent (1,-1,0) of the unit sphere at (1,1,0)/sqrt2, transformed like positions.
+  const t = M.transformPoint(m, [1, -1, 0]).slice(0, 3);
+  const nn = [0, 1, 2].map((r) => n[r] + n[3 + r]); // column-major mat3 times (1,1,0)
+  assert.ok(Math.abs(M.dot(t, nn)) < 1e-5);
+});
+
+test('sphere mesh: unit normals, uv in range, indices in bounds', () => {
+  const s = createSphere(24, 48);
+  for (let i = 0; i < s.normals.length; i += 3) assert.ok(Math.abs(M.length([...s.normals.slice(i, i + 3)]) - 1) < 1e-5);
+  assert.ok(s.uvs.every((v) => v >= 0 && v <= 1));
+  assert.ok(s.indices.every((i) => i < s.positions.length / 3));
+});
+
+test('box faces wind counter-clockwise when seen from outside', () => {
+  const b = createBoxes([{ size: [1, 2, 3] }]);
+  for (let f = 0; f < b.indices.length; f += 3) {
+    const [a, c, d] = [0, 1, 2].map((k) => [...b.positions.slice(b.indices[f + k] * 3, b.indices[f + k] * 3 + 3)]);
+    const n = M.cross(M.sub(c, a), M.sub(d, a));
+    const centre = M.scale(M.add(M.add(a, c), d), 1 / 3);
+    assert.ok(M.dot(n, centre) > 0);
+  }
+});
+
+test('procedural textures are deterministic and fill alpha', () => {
+  for (const type of ['moon', 'earth', 'clouds', 'mars', 'venus', 'rocky']) {
+    const a = bakeTexture({ type, seed: 4 }, 64), b = bakeTexture({ type, seed: 4 }, 64);
+    assert.equal(a.width, 128);
+    assert.deepEqual(a.data, b.data);
+  }
+  const moon = bakeTexture({ type: 'moon' }, 64);
+  let lo = 255, hi = 0;
+  for (let i = 3; i < moon.data.length; i += 4) {
+    lo = Math.min(lo, moon.data[i]);
+    hi = Math.max(hi, moon.data[i]);
+  }
+  assert.equal(lo, 0);
+  assert.equal(hi, 255);
+});
+
+test('orbit closes after one period', () => {
+  const o = { radius: 5, periodDays: 2, inclinationDeg: 30, phaseDeg: 10 };
+  close(orbitPosition(o, 0.3), orbitPosition(o, 2.3), 1e-5);
+  assert.ok(Math.abs(M.length(orbitPosition(o, 0.7)) - 5) < 1e-5);
+});
+
+test('config: parents first, unique ids, every view targets a real body', () => {
+  const sorted = sortByParent(bodies);
+  const seen = new Set();
+  for (const b of sorted) {
+    assert.ok(!seen.has(b.id), `duplicate id ${b.id}`);
+    if (b.parent) assert.ok(seen.has(b.parent));
+    seen.add(b.id);
+  }
+  for (const v of cameraViews) {
+    const ids = v.ground ? [v.ground] : v.mode === 'fly' ? [v.anchor, v.lookAt] : [v.target];
+    for (const id of ids) assert.ok(seen.has(id), `${v.id} -> ${id}`);
+  }
+  assert.ok(cameraViews.length <= 10, 'keys 1..9 and 0 reach at most 10 views');
+});
+
+test('tidally locked Moon keeps local +z pointed at Earth', () => {
+  const scene = createScene(bodies);
+  for (const t of [0, 3.1, 11.7]) {
+    updateScene(scene, t);
+    const moon = scene.byId.get('moon'), earth = scene.byId.get('earth');
+    const facing = M.quatRotate(moon.rotation, [0, 0, 1]);
+    const toEarth = M.normalize(M.sub(earth.position, moon.position));
+    // Lock is about the spin axis only, so compare in the orbital (x-z) plane.
+    const flat = M.normalize([toEarth[0], 0, toEarth[2]]);
+    assert.ok(M.dot(facing, flat) > 0.999);
+  }
+});
+
+test('bridge override places a craft in metres relative to the Moon', () => {
+  const scene = createScene(bodies);
+  const bridge = new SimBridge(bodies);
+  updateScene(scene, 1);
+  bridge.setState('lunar-orbiter', { positionM: [1737400 * 2, 0, 0], relativeTo: 'moon' });
+  updateScene(scene, 1, bridge.resolve(scene));
+  const rel = M.sub(scene.byId.get('lunar-orbiter').position, scene.byId.get('moon').position);
+  close(rel, [2, 0, 0], 1e-9);
+  assert.throws(() => bridge.setState('nope', {}));
+});
+
+import { FlyCamera, nearestBody } from '../src/render/flyCamera.js';
+import { bakeDetailTile } from '../src/textures/procedural.js';
+import { createDust, createStarfield } from '../src/scene/starfield.js';
+
+test('quatLookRotation points local -z along forward and keeps up hint', () => {
+  for (const fwd of [[1, 0, 0], [0.3, -0.5, -0.8], [0, 0, 1]]) {
+    const q = M.quatLookRotation(fwd, [0, 1, 0]);
+    close(M.quatRotate(q, [0, 0, -1]), M.normalize(fwd));
+    assert.ok(M.quatRotate(q, [0, 1, 0])[1] > 0);
+  }
+  // Degenerate: forward parallel to the up hint must still give a valid rotation.
+  const q = M.quatLookRotation([0, 1, 0], [0, 1, 0]);
+  close(M.quatRotate(q, [0, 0, -1]), [0, 1, 0]);
+});
+
+test('fly camera moves forward with damping, rides its anchor and never enters a body', () => {
+  const scene = createScene(bodies);
+  updateScene(scene, 0);
+  const cam = new FlyCamera(null);
+  const moon = scene.byId.get('moon');
+  cam.setPose(scene, M.add(moon.position, [0, 0, 3]), moon.position);
+  assert.equal(cam.anchorId, 'moon');
+  cam.keys.add('KeyW');
+  let prevSpeed = 0;
+  for (let i = 0; i < 600; i++) {
+    cam.update(1 / 60, scene);
+    if (i === 2) assert.ok(cam.speed > 0 && M.length(cam.velocity) > prevSpeed);
+    prevSpeed = M.length(cam.velocity);
+  }
+  const d = M.length(M.sub(cam.eye, moon.position));
+  assert.ok(d >= 1 && d < 1.01, `distance ${d}`);
+  // Anchor follows the Moon's motion: same relative offset after time passes.
+  cam.keys.clear();
+  for (let i = 0; i < 120; i++) cam.update(1 / 60, scene); // let velocity decay
+  const rel = M.sub(cam.eye, moon.position);
+  updateScene(scene, 2);
+  cam.update(0, scene);
+  close(M.sub(cam.eye, scene.byId.get('moon').position), rel, 1e-6);
+  assert.ok(cam.eye.every(Number.isFinite));
+});
+
+test('nearestBody ignores craft and measures from the surface', () => {
+  const scene = createScene(bodies);
+  updateScene(scene, 0);
+  const earth = scene.byId.get('earth');
+  const { node, surfaceDistance } = nearestBody(scene, M.add(earth.position, [0, 5, 0]));
+  assert.equal(node.cfg.id, 'earth');
+  assert.ok(Math.abs(surfaceDistance - (5 - 3.67)) < 1e-6);
+});
+
+test('detail tile wraps seamlessly and point layers are well formed', () => {
+  const t = bakeDetailTile(64, 3);
+  const h = (i, j) => t.data[(j * 64 + i) * 4 + 3];
+  let edge = 0, inner = 0;
+  for (let j = 0; j < 64; j++) {
+    edge += Math.abs(h(0, j) - h(63, j));
+    inner += Math.abs(h(31, j) - h(32, j));
+  }
+  assert.ok(edge < inner * 3 + 64, `edge jump ${edge} vs inner ${inner}`);
+  const dust = createDust({ count: 100, seed: 1 });
+  assert.ok(dust.positions.every((v) => v >= 0 && v < 1));
+  const shell = createStarfield({ count: 100, seed: 2, shell: [10, 20] });
+  for (let i = 0; i < 100; i++) {
+    const r = M.length([...shell.positions.slice(i * 3, i * 3 + 3)]);
+    assert.ok(r >= 10 - 1e-3 && r <= 20 + 1e-3);
+  }
+});
+
+// --- Vehicle design: analysis, mesh, prograde attitude ---
+import { analyzeDesign, layoutStack, G0 } from '../src/design/analysis.js';
+import { buildRocketMesh } from '../src/design/rocketMesh.js';
+import { presets } from '../src/design/presets.js';
+import { materials, propellants } from '../src/design/materials.js';
+import { spinRotation } from '../src/scene/scene.js';
+
+const near = (a, b, rel = 1e-9) => assert.ok(Math.abs(a - b) <= rel * Math.max(1, Math.abs(b)), `${a} != ${b}`);
+
+test('tank analysis: shell + bulkhead mass, propellant, hoop stress, CM and Tsiolkovsky dv', () => {
+  const d = { name: 't', components: [
+    { type: 'tank', name: 'T', stage: 1, length: 10, diameter: 2, wall: 5, material: 'al2219', propellant: 'lox-rp1', fill: 50, pressureBar: 4 },
+    { type: 'engine', name: 'E', stage: 1, length: 1, diameter: 1, mass: 500, material: 'inconel718', thrust: 400, isp: 300 },
+  ] };
+  const a = analyzeDesign(d);
+  assert.ok(a.ok, a.errors.join());
+  const r = 1, t = 0.005, rho = materials.al2219.density;
+  const shell = (Math.PI * 2 * 10 + 2 * Math.PI * r * r) * t * rho;
+  near(a.components[0].structMass, shell);
+  const prop = Math.PI * (r - t) ** 2 * 10 * 0.5 * propellants['lox-rp1'].density;
+  near(a.totals.propMass, prop);
+  near(a.components[0].hoop.stressMPa, (4e5 * r) / t / 1e6); // 80 MPa
+  // layout: engine at the base (x 0..1), tank above it (x 1..11); settled propellant fills x 1..6
+  assert.deepEqual(layoutStack(d.components).map((p) => [p.xBase, p.xTop]), [[1, 11], [0, 1]]);
+  const m = [shell, prop, 500], x = [6, 3.5, 0.6];
+  near(a.totals.cmX, m.reduce((s, v, i) => s + v * x[i], 0) / (shell + prop + 500));
+  const m0 = shell + prop + 500, mf = shell + 500;
+  near(a.stages[0].dv, 300 * G0 * Math.log(m0 / mf));
+  near(a.stages[0].tw, 400e3 / (m0 * G0));
+  near(a.totals.rawCost, shell * materials.al2219.pricePerKg + 500 * materials.inconel718.pricePerKg);
+  // physics export: masses add up, engine nozzle at the base, thrust in newtons
+  near(a.physics.parts.reduce((s, p) => s + p.mass, 0), a.totals.totalMass);
+  assert.deepEqual(a.physics.engines[0].nozzle, [0, 0, 0]);
+  assert.equal(a.physics.engines[0].thrust, 400e3);
+});
+
+test('presets analyse cleanly; staging, overlap and invalid input are handled', () => {
+  for (const [id, p] of Object.entries(presets)) {
+    const a = analyzeDesign(p);
+    assert.ok(a.ok, `${id}: ${a.errors.join()}`);
+    assert.ok(a.totals.totalMass > a.totals.dryMass && a.totals.Iyy > a.totals.Ixx && a.totals.dvTotal > 0, id);
+    near(a.materials.reduce((s, m) => s + m.share, 0), 1);
+  }
+  const a = analyzeDesign(presets['iki-kademe']);
+  assert.equal(a.stages.length, 2);
+  assert.ok(a.stages[1].m0 < a.stages[0].mf, 'upper stage starts lighter than the spent lower stage');
+  const inter = presets['iki-kademe'].components.findIndex((c) => c.overlap);
+  assert.equal(a.layout[inter - 1].xBase, a.layout[inter].xTop - presets['iki-kademe'].components[inter].overlap);
+  const bad = analyzeDesign({ name: 'x', components: [{ type: 'tank', name: 'T', stage: 1, length: -1, diameter: 1, wall: 900, material: 'nope', propellant: 'lox-rp1', fill: 120, pressureBar: 1 }] });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.length >= 3);
+});
+
+test('rocket mesh: indices in range, winding matches normals, centred on the CM', () => {
+  const d = presets['iki-kademe'], a = analyzeDesign(d);
+  const parts = buildRocketMesh(d, a);
+  assert.equal(parts.length, d.components.length);
+  let minX = Infinity, maxX = -Infinity;
+  for (const { mesh } of parts) {
+    const P = mesh.positions, N = mesh.normals, I = mesh.indices;
+    assert.ok(I.every((i) => i < P.length / 3));
+    for (let k = 0; k < I.length; k += 3) {
+      const v = [0, 1, 2].map((j) => [P[I[k + j] * 3], P[I[k + j] * 3 + 1], P[I[k + j] * 3 + 2]]);
+      const n = M.cross(M.sub(v[1], v[0]), M.sub(v[2], v[0]));
+      if (M.length(n) < 1e-9) continue;
+      assert.ok(M.dot(n, [N[I[k] * 3], N[I[k] * 3 + 1], N[I[k] * 3 + 2]]) > 0, 'triangle wound against its normal');
+    }
+    for (let k = 0; k < P.length; k += 3) { minX = Math.min(minX, P[k]); maxX = Math.max(maxX, P[k]); }
+  }
+  near(minX, -a.totals.cmX, 1e-5);
+  near(maxX, a.totals.length - a.totals.cmX, 1e-5);
+});
+
+test('vehicle flies nose first (body +x along velocity) and is ignored by nearestBody', () => {
+  const cfg = bodies.find((b) => b.id === 'vehicle');
+  const tDays = 0.3, p0 = orbitPosition(cfg.orbit, tDays), p1 = orbitPosition(cfg.orbit, tDays + 1e-5);
+  const q = spinRotation(cfg, tDays, p0, [0, 0, 0]);
+  const nose = M.quatRotate(q, [1, 0, 0]), vel = M.normalize(M.sub(p1, p0));
+  assert.ok(M.dot(nose, vel) > 0.999);
+  assert.ok(Math.abs(M.dot(M.quatRotate(q, [0, 1, 0]), M.normalize(p0))) > 0.99, 'body +y radial');
+  const scene = createScene(bodies);
+  updateScene(scene, tDays);
+  const v = scene.byId.get('vehicle');
+  assert.notEqual(nearestBody(scene, v.position).node.cfg.id, 'vehicle');
+});
+
+// --- Mission pre-flight: atmosphere, gravity, orbit, azimuth, go/no-go ---
+import { isa, localGravity, orbitElements, launchAzimuth, windComponents, assessMission } from '../src/mission/environment.js';
+import { sites, defaultMission, siteOf, applyOrbitPreset } from '../src/mission/sites.js';
+
+test('ISA, WGS-84 gravity and orbit elements match reference values', () => {
+  const s = isa(0);
+  near(s.T, 288.15); near(s.p, 101325); near(s.rho, 1.225, 1e-4); near(s.a, 340.29, 1e-4);
+  near(isa(11000).T, 216.65); near(isa(11000).p, 22632, 1e-3);
+  near(isa(0, 10).rho, 101325 / (287.05287 * 298.15)); // ISA+10: same pressure, warmer, thinner
+  near(localGravity(0), 9.7803253359); near(localGravity(90), 9.8321849, 1e-6);
+  near(localGravity(45, 1000), localGravity(45) - 3.086e-3);
+  const o = orbitElements(400, 400);
+  near(o.period / 60, 92.56, 1e-3); near(o.vPerigee, 7668.6, 1e-3); near(o.e, 0);
+  const gto = orbitElements(200, 35786);
+  assert.ok(gto.e > 0.7 && gto.vPerigee > o.vPerigee);
+});
+
+test('launch azimuth: due east at i = latitude, polar branches, unreachable below latitude', () => {
+  const v = 7800;
+  near(launchAzimuth(28.6, 28.6, v).inertialDeg, 90, 1e-6);
+  assert.equal(launchAzimuth(28.6, 20, v), null);
+  near(launchAzimuth(10, 90, v).inertialDeg, 0, 1e-9); // polar: due north (inertial)
+  const south = launchAzimuth(34.6, 97.8, v, [140, 210]);
+  assert.ok(south.groundDeg > 180 && south.groundDeg < 200, `${south.groundDeg}`);
+  const w = windComponents(10, 90, 90); // wind from the east while flying east: pure headwind
+  near(w.head, 10); near(w.cross, 0, 1e-9);
+});
+
+test('mission assessment: default is go; gusts, low perigee and site corridor give no-go', () => {
+  const v = analyzeDesign(presets['iki-kademe']);
+  const m = structuredClone(defaultMission);
+  const ok = assessMission(m, siteOf(m), v);
+  assert.equal(ok.status, 'go', ok.checks.filter((c) => c.status !== 'go').map((c) => c.detail).join('; '));
+  assert.ok(ok.dv.rotationGain > 350 && ok.dv.margin > 0);
+  const gust = structuredClone(m); gust.environment.gustSpeed = 20;
+  assert.equal(assessMission(gust, siteOf(gust), v).status, 'nogo');
+  const low = structuredClone(m); low.orbit.perigeeKm = 120;
+  assert.equal(assessMission(low, siteOf(low), v).status, 'nogo');
+  const vsfb = applyOrbitPreset({ ...structuredClone(m), siteId: 'vsfb' }, 'iss'); // NE launch from Vandenberg
+  assert.ok(assessMission(vsfb, siteOf(vsfb), v).checks.some((c) => c.label === 'Fırlatma yönü' && c.status === 'nogo'));
+  const sso = applyOrbitPreset({ ...structuredClone(m), siteId: 'vsfb' }, 'sso');
+  assert.equal(assessMission(sso, siteOf(sso), v).checks.find((c) => c.label === 'Fırlatma yönü').status, 'go');
+  for (const s of sites) assert.ok(Math.abs(s.lat) < 90 && Math.abs(s.lon) <= 180, s.id);
+});
+
+// ---- Earth surface (terrain/) ----
+import { createEarthTerrain } from '../src/terrain/earthTerrain.js';
+import { buildPatch, patchIsStale, patchAngle } from '../src/terrain/surfacePatch.js';
+import { cross as vcross, sub as vsub, dot as vdot } from '../src/core/math.js';
+import { sphereDirections } from '../src/textures/procedural.js';
+
+test('terrain matches the baked texture: same land/sea at texel centres, finite heights', () => {
+  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const T = createEarthTerrain({ seed: 7, detailOctaves: 4 }, tex.meta.thresholds);
+  const dirs = sphereDirections(tex.width, tex.height);
+  let agree = 0, n = 0, land = 0, area = 0; // land share weighted by cos(lat): the grid oversamples the poles
+  for (let p = 0; p < tex.width * tex.height; p += 7) {
+    const s = T.sample(dirs[p * 3], dirs[p * 3 + 1], dirs[p * 3 + 2]);
+    assert.ok(Number.isFinite(s.heightM) && s.heightM >= 0 && s.heightM < T.maxHeightM);
+    const texSea = tex.data[p * 4 + 3] / 255 < 0.3 - 1e-3;
+    if (texSea === s.water) agree++;
+    const w = Math.sqrt(1 - dirs[p * 3 + 1] ** 2);
+    if (!s.water && s.heightM > 0) land += w;
+    area += w;
+    n++;
+  }
+  assert.ok(agree / n > 0.9, `land/sea agreement ${agree / n}`);
+  assert.ok(land / area > 0.2 && land / area < 0.45, `land fraction ${land / area}`);
+});
+
+test('surface patch: centred under the camera, outward winding, reaches past the horizon, rebuilds on move', () => {
+  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const T = createEarthTerrain({ seed: 7, detailOctaves: 4 }, tex.meta.thresholds);
+  const R = 6371000, c = [0.3, 0.5, 0.81];
+  const p = buildPatch(T, c, 2000, R, 16, 24);
+  const P = (i) => [p.positions[i * 3], p.positions[i * 3 + 1], p.positions[i * 3 + 2]];
+  for (let k = 0; k < p.indices.length; k += 3) {
+    const [a, b, d] = [P(p.indices[k]), P(p.indices[k + 1]), P(p.indices[k + 2])];
+    const n = vcross(vsub(b, a), vsub(d, a));
+    assert.ok(vdot(n, p.center) > 0, `triangle ${k / 3} faces down`);
+  }
+  assert.ok(p.angle * R > Math.sqrt(2 * R * 2000), 'patch covers the horizon');
+  near(patchAngle(R, 2000, 0) * R, Math.sqrt(2 * R * 2000), 1e-6);
+  assert.equal(patchIsStale(p, c, 2000, R), false);
+  assert.equal(patchIsStale(p, c, 4000, R), true);
+  assert.equal(patchIsStale(p, [0.31, 0.5, 0.81], 2000, R), true);
+});
+
+test('surface patch near the ground on a hill: fine rings, mesh stays below an eye 5 m up', () => {
+  const tex = bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64);
+  const T = createEarthTerrain({ seed: 7 }, tex.meta.thresholds);
+  const R = 6371000;
+  // A hill: first land point above 300 m on a coarse lat/lon scan.
+  let c = null, h = 0;
+  for (let la = -50; la <= 50 && !c; la += 2) {
+    for (let lo = -180; lo < 180 && !c; lo += 2) {
+      const d = [Math.cos(la * Math.PI / 180) * Math.sin(lo * Math.PI / 180), Math.sin(la * Math.PI / 180), Math.cos(la * Math.PI / 180) * Math.cos(lo * Math.PI / 180)];
+      const s = T.sample(...d);
+      if (!s.water && s.heightM > 300) [c, h] = [d, s.heightM];
+    }
+  }
+  assert.ok(c, 'found a hill');
+  const p = buildPatch(T, c, h + 5, R, 56, 96, 5);
+  assert.ok(p.positions[3] !== undefined);
+  // Vertices within 10 m of the centre are below the eye (h + 5 m above sea level).
+  for (let k = 0; k < p.positions.length / 3; k++) {
+    const v = [p.positions[k * 3], p.positions[k * 3 + 1], p.positions[k * 3 + 2]];
+    const up = vdot(v, p.center), side = Math.hypot(v[0] - p.center[0] * up, v[1] - p.center[1] * up, v[2] - p.center[2] * up);
+    if (side < 10) assert.ok(up < h + 5, `vertex ${k} at ${up.toFixed(1)} m is above the eye`);
+  }
+  assert.equal(patchIsStale(p, c, h + 5, R, 5), false);
+  assert.equal(patchIsStale(p, c, h + 5, R, 50), true); // climbed well above the hill: rebuild
+});
+
+// --- Placement: vehicles and wind on the ground, tree scatter, far picking ---
+import { groundPose } from '../src/scene/scene.js';
+import { windVectorENU, windAt, sanitizePlacements, newPlacement, setField } from '../src/scene/placements.js';
+import { buildScatter } from '../src/terrain/scatter.js';
+import { pickTerrain as pickT } from '../src/terrain/pick.js';
+import { createEarthTerrain as makeTerrain } from '../src/terrain/earthTerrain.js';
+
+const earthTerrain = (() => {
+  let t = null;
+  return () => (t ||= makeTerrain({ seed: 7 }, bakeTexture({ type: 'earth', seed: 7, oceanFraction: 0.68 }, 64).meta.thresholds));
+})();
+const latLon = (la, lo) => {
+  const D = Math.PI / 180;
+  return [Math.cos(la * D) * Math.sin(lo * D), Math.sin(la * D), Math.cos(la * D) * Math.cos(lo * D)];
+};
+
+test('wind vector: weather convention (from), vertical angle, sum with fade-out', () => {
+  close(windVectorENU({ fromDeg: 270, speedMs: 10, elevationDeg: 0 }), [10, 0, 0]); // westerly blows east
+  close(windVectorENU({ fromDeg: 0, speedMs: 10, elevationDeg: 0 }), [0, -10, 0]); // northerly blows south
+  close(windVectorENU({ fromDeg: 90, speedMs: 10, elevationDeg: 30 }), [-10 * Math.cos(Math.PI / 6), 0, 5]);
+  const R = 6371000, c = latLon(10, 20);
+  const w = { ...newPlacement('wind', { dir: c, heightM: 0 }), fromDeg: 270, speedMs: 10, elevationDeg: 0, radiusM: 1000, topM: 500 };
+  close(windAt([w], c, 100, R), [10, 0, 0]);
+  close(windAt([w], latLon(10, 20.05), 100, R), [0, 0, 0]); // ~5.5 km away: outside
+  close(windAt([w], c, 600, R), [0, 0, 0]); // above the top
+  close(windAt([w, w], c, 100, R), [20, 0, 0]); // components add up
+});
+
+test('placements: saved list is cleaned, fields are clamped', () => {
+  const ok = newPlacement('vehicle', { dir: [0, 2, 0], heightM: 12 }, { vehicle: 'current' });
+  setField(ok, 'tiltDeg', 200);
+  assert.equal(ok.tiltDeg, 90);
+  close(ok.dir, [0, 1, 0]);
+  const out = sanitizePlacements([ok, { id: 'x', type: 'ufo', dir: [1, 0, 0] }, { id: 'y', type: 'wind', dir: [NaN, 0, 0] },
+    { id: 'z', type: 'wind', dir: [1, 0, 0], speedMs: 'fast' }, null]);
+  assert.deepEqual(out.map((p) => p.id), [ok.id, 'z']);
+  assert.equal(out[1].speedMs, 8); // bad value -> default
+});
+
+test('groundPose: heading and tilt lean the nose from the base, camera frame stays level', () => {
+  const scene = createScene(bodies);
+  updateScene(scene, 0);
+  const earth = scene.byId.get('earth'), upm = earth.cfg.radius / (earth.cfg.realRadiusKm * 1000);
+  const dir = latLon(0, 0), up = M.quatRotate(earth.rotation, dir);
+  const g = { body: 'earth', dir, heightM: 100, liftM: 10, headingDeg: 90, tiltDeg: 30 };
+  const p = groundPose({ ground: g }, earth);
+  const nose = M.quatRotate(p.rotation, [1, 0, 0]);
+  assert.ok(Math.abs(M.dot(nose, up) - Math.cos(Math.PI / 6)) < 1e-6, 'tilted 30 deg from vertical');
+  const axis = M.quatRotate(earth.rotation, [0, 1, 0]);
+  const north = M.normalize(M.sub(axis, M.scale(up, M.dot(axis, up)))), east = M.cross(north, up);
+  assert.ok(M.dot(nose, east) > 0.49 && Math.abs(M.dot(nose, north)) < 1e-6, 'leans east (heading 90)');
+  // Base on the ground: position minus lift along the nose sits 100 m above sea level.
+  const base = M.sub(p.position, M.scale(nose, 10 * upm));
+  assert.ok(Math.abs(M.length(M.sub(base, earth.position)) / upm - 6371000 - 100) < 1e-3);
+  close(M.quatRotate(p.cameraFrame, [0, 1, 0]), up, 1e-6); // chase camera stays level
+});
+
+test('tree scatter: fixed to the ground, nothing in clearings, chunks fit Uint16', () => {
+  const T = earthTerrain(), R = 6371000;
+  const c = latLon(-2, -81); // forest in this seed
+  const a = buildScatter(T, c, R, { radiusM: 400 });
+  assert.ok(a && a.trees > 50, 'forest grows trees');
+  for (const ch of a.chunks) assert.ok(ch.positions.length / 3 < 65536 && ch.indices.every((i) => i < ch.positions.length / 3));
+  // Rebuilt around a point 100 m away: the tree nearest the first centre is still there.
+  const first = a.chunks[0].positions.slice(0, 3), world = M.add(a.origin, Array.from(first));
+  const c2 = M.normalize(M.add(c, M.scale(M.normalize(M.cross([0, 1, 0], c)), 100 / R)));
+  const b = buildScatter(T, c2, R, { radiusM: 400 });
+  let best = Infinity;
+  for (const ch of b.chunks) {
+    for (let k = 0; k < ch.positions.length; k += 3) {
+      best = Math.min(best, M.length(M.sub(M.add(b.origin, [ch.positions[k], ch.positions[k + 1], ch.positions[k + 2]]), world)));
+    }
+  }
+  assert.ok(best < 0.5, `same tree after rebuild (off by ${best} m)`);
+  // A clearing of 60 m around the centre: no vertex closer than ~55 m sideways.
+  const cl = buildScatter(T, c, R, { radiusM: 400, clear: [{ dir: c, radiusM: 60 }] });
+  for (const ch of cl.chunks) {
+    for (let k = 0; k < ch.positions.length; k += 3) {
+      const p = M.add(cl.origin, [ch.positions[k], ch.positions[k + 1], ch.positions[k + 2]]);
+      assert.ok(Math.acos(Math.min(1, M.dot(M.normalize(p), c))) * R > 50);
+    }
+  }
+});
+
+test('pickTerrain hits the ground from far out in space and misses beside the planet', () => {
+  const T = earthTerrain(), R = 6371000;
+  const eye = [0, 0, 20000e3]; // 20 000 km out on +z
+  const hit = pickT(T, eye, [0, 0, -1], R);
+  assert.ok(hit && Math.abs(M.dot(hit.dir, [0, 0, 1]) - 1) < 1e-6);
+  assert.equal(pickT(T, eye, M.normalize([0.5, 0, -1]), R), null);
+});
+
+test('groundPose in flight: physics ENU offset and axes move the vehicle off its pad', () => {
+  const scene = createScene(bodies);
+  updateScene(scene, 0);
+  const earth = scene.byId.get('earth'), upm = earth.cfg.radius / (earth.cfg.realRadiusKm * 1000);
+  const dir = latLon(30, 40), up = M.quatRotate(earth.rotation, dir);
+  const axis = M.quatRotate(earth.rotation, [0, 1, 0]);
+  const north = M.normalize(M.sub(axis, M.scale(up, M.dot(axis, up)))), east = M.cross(north, up);
+  const ground = { body: 'earth', dir, heightM: 0, liftM: 0 };
+  const pad = groundPose({ ground }, earth);
+  const k = 30 * Math.PI / 180;
+  const p = groundPose({ ground: { ...ground, flight: { enuM: [100, -50, 2000], nose: [Math.sin(k), 0, Math.cos(k)], side: [0, 1, 0] } } }, earth);
+  const d = M.scale(M.sub(p.position, pad.position), 1 / upm);
+  assert.ok(Math.abs(M.dot(d, east) - 100) < 1e-3 && Math.abs(M.dot(d, north) + 50) < 1e-3 && Math.abs(M.dot(d, up) - 2000) < 1e-3);
+  const nose = M.quatRotate(p.rotation, [1, 0, 0]), side = M.quatRotate(p.rotation, [0, 1, 0]);
+  assert.ok(Math.abs(M.dot(nose, up) - Math.cos(k)) < 1e-6 && Math.abs(M.dot(nose, east) - Math.sin(k)) < 1e-6);
+  assert.ok(Math.abs(M.dot(side, north) - 1) < 1e-6);
+});
+
+test('windToWeather: placed winds over the pad become a physics weather mapping', async () => {
+  const { windToWeather } = await import('../src/scene/placements.js');
+  const R = 6371000, pad = latLon(10, 20);
+  const w = { ...newPlacement('wind', { dir: pad, heightM: 0 }), fromDeg: 300, speedMs: 12, gustMs: 6, radiusM: 2000, topM: 500 };
+  const doc = windToWeather([w], pad, R);
+  assert.ok(Math.abs(doc.surface_wind_mps - 12) < 1e-6 && Math.abs(doc.wind_from_deg - 300) < 1e-6);
+  assert.equal(doc.gust_sigma_mps, 3);
+  assert.deepEqual(doc.shear_layers, [{ alt_m: 450, thickness_m: 100, delta_mps: -doc.surface_wind_mps, from_deg: doc.wind_from_deg }]);
+  assert.equal(windToWeather([w], latLon(10, 21), R), null); // pad outside the zone
+  assert.equal(windToWeather([], pad, R), null);
+  const north = windToWeather([{ ...w, fromDeg: 0 }], pad, R);
+  assert.ok(north.wind_from_deg < 1e-6 || north.wind_from_deg > 359.999);
+});
+
+test('viewport draws only the active physics vehicle and physics-driven craft', async () => {
+  const { drawnInViewport } = await import('../src/render/visibility.js');
+  const scene = createScene(bodies);
+  const kinds = new Map(scene.nodes.map((n) => [n.cfg.id, n]));
+  assert.equal(drawnInViewport(kinds.get('earth')), true);
+  assert.equal(drawnInViewport(kinds.get('earth-sat')), false);          // decorative craft: hidden
+  const bridge = new SimBridge(bodies);
+  updateScene(scene, 1);
+  assert.equal(drawnInViewport(kinds.get('lunar-orbiter')), false);
+  bridge.setState('lunar-orbiter', { positionM: [1737400 * 2, 0, 0], relativeTo: 'moon' });
+  updateScene(scene, 1, bridge.resolve(scene));
+  assert.equal(drawnInViewport(kinds.get('lunar-orbiter')), true);         // driven by physics: drawn
+  const v = kinds.get('vehicle');
+  assert.equal(drawnInViewport(v), false);                                 // not the active vehicle yet
+  v.cfg.active = true;
+  assert.equal(drawnInViewport(v), true);
+});

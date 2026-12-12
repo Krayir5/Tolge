@@ -1,0 +1,551 @@
+# Mergen · Uzay görsel katmanı (`visuals/`)
+
+Bağımlılıksız 3B uzay sahnesi, **görev kurulumu** (başlangıç ekranı) ve **araç tasarım arayüzü**.
+Açılışta fırlatma yeri, ortam koşulları (rüzgâr, sıcaklık, yerçekimi) ve hedef yörünge seçilir,
+uçuşa hazırlık denetimi yapılır (bkz. [Görev kurulumu](#görev-kurulumu)).
+Araç tasarımı Girilen değerlerden bir roket
+oluşturulur. Ham madde, boyut ve kütle analizi canlı olarak hesaplanır. Açılışta kamera bu aracı
+Dünya yörüngesinde takip eder (bkz. [Araç tasarımı](#araç-tasarımı)). `C` ile **serbest uçuş
+(birinci şahıs)** kamerasına geçilir: 360° bakış, 6 serbestlik dereceli hareket, yumuşak sönümleme. Sahnede Ay (ayrıntılı krater/maria dokusu, kabartma gölgeleme, yakında
+ince yüzey ayrıntısı), Dünya (okyanus parlaması, bulut katmanı, fiziksel atmosfer saçılması), Venüs, Mars, Phobos, Deimos,
+iki uydu modeli, yıldız alanı (Samanyolu bandı) ve Güneş ışığı/halesi.
+
+**Fizik hesabı yapmaz.** Fizik motoru `server.py` üzerinden kullanılır: yerdeki bir aracı
+ya da "Görevi başlat" ile tasarlanan roketi fizik motoru uçurur, sahne onu çizer
+(bkz. [Fizik motoruyla uçuş](#fizik-motoruyla-uçuş)). Tasarlanan roket sunucuda
+`config/visual_design.py` ile fizik tasarımına çevrilir. Geri kalan hareketler süs amaçlıdır
+(dairesel yörünge, sabit dönüş). Dışarıdan konum vermek için `src/bridge/simBridge.js` de durur.
+
+## Çalıştırma
+
+Fizik motoruyla birlikte (depo kökünden; kurulum kök README'de):
+
+```bash
+.venv/bin/python visuals/server.py      # http://127.0.0.1:8060  (--port, --host, --cpu)
+```
+
+Yalnızca görsel (Python gerekmez, "Fırlat" düğmesi çıkmaz):
+
+```bash
+cd visuals
+npm start      # = node serve.mjs 8060, sonra http://localhost:8060
+```
+
+İki sunucu da önbelleği kapatır (`Cache-Control: no-store`). `python3 -m http.server` da çalışır,
+ama tarayıcı eski modülleri tutabilir. Değişiklik görünmezse sayfayı Cmd/Ctrl+Shift+R ile yenileyin.
+
+npm paketi, CDN ya da derleme adımı yoktur. WebGL1 (GLSL ES 1.00) kullanılır; eski tümleşik
+GPU'larda da çalışır. WebGL yoksa otomatik olarak **2B üstten görünüm** (canvas, CPU) açılır.
+
+URL parametreleri:
+
+| Parametre | Örnek | Açıklama |
+|---|---|---|
+| `quality` | `low` / `medium` / `high` | Doku ve küre çözünürlüğü. Verilmezse ≤4 çekirdek veya ≤4 GB bellekte `low` seçilir. |
+| `view` | `vehicle`, `vehicle-earth`, `ground`, `float`, `moon`, `earth`, … | Açılış kamera görünümü (`src/config/scene.js`). Varsayılan `vehicle`. |
+| `day` | `12.5` | Başlangıç zamanı (gün). |
+| `renderer` | `2d` | 2B yedek görünümü zorla. |
+| `start` | `0` | Başlangıç ekranını (görev kurulumu) atla. |
+
+Genel kısayollar: `1`–`9`, `0` görünümler · `C` kamera modu (serbest uçuş ↔ yörünge) ·
+`boşluk` duraklat · `L` etiketler · `O` yörüngeler · `T` tasarım panelini aç/kapat ·
+`M` görev kurulumu (başlangıç ekranı; `Esc` kapatır) · `B` yerleştir: araç ve rüzgâr (aşağıya bakın).
+Bir form alanına yazarken kısayollar çalışmaz.
+
+| Serbest uçuş | |
+|---|---|
+| Sürükle | 360° bakış (imleç gizlenmez) |
+| `W` `S` / `↑` `↓` | İleri / geri |
+| `A` `D` / `←` `→` | Sola / sağa kay |
+| `R` `F` | Yukarı / aşağı |
+| `Q` `E` | Yuvarlanma (roll) |
+| `Shift` | ×6 hız |
+| Tekerlek | Hız çarpanı (×0,02 – ×50) |
+
+| Yörünge kamerası | |
+|---|---|
+| Sürükle | Hedefin çevresinde döndür |
+| Tekerlek / iki parmak | Yakınlaş / uzaklaş |
+
+Testler (Node 18+, ek paket gerekmez):
+
+```bash
+cd visuals && node --test tests/
+```
+
+## Klasör yapısı
+
+```
+visuals/
+├── index.html, style.css       sayfa ve HUD stili
+├── src/
+│   ├── main.js                 açılış: kalite seçimi, döngü, WebGL/2B seçimi
+│   ├── config/                 ← takımın düzenleyeceği yer
+│   │   ├── bodies.js           gök cisimleri ve araçlar
+│   │   ├── scene.js            zaman, ışık, yıldızlar, kalite, kamera görünümleri
+│   │   └── models.js           kutulardan uydu modelleri
+│   ├── core/                   math.js (vektör/matris/kuaterniyon), geometry.js (küre, kutu, çember)
+│   ├── textures/               noise.js (tohumlu gürültü), procedural.js (doku tarifleri)
+│   ├── terrain/                yeryüzü: earthTerrain.js (yükseklik/renk), surfacePatch.js (kamera altı arazi yaması),
+│   │                           scatter.js (ağaç ve kayalar), pick.js (tıklanan nokta)
+│   ├── scene/                  scene.js (sahne grafiği, yörünge/dönüş, yerde duruş), starfield.js (yıldız katmanları, toz),
+│   │                           placements.js (yerleştirilen araç/rüzgâr verisi, alan tanımları, windAt)
+│   ├── render/                 gl.js, shaders.js, renderer.js, camera.js (yörünge), flyCamera.js (serbest uçuş)
+│   ├── bridge/simBridge.js     dışarıdan konum/tutum vermek için giriş noktası
+│   ├── bridge/flightLink.js    fizik motoru bağlantısı (server.py API'si, SSE akışı)
+│   ├── design/                 araç tasarımı (DOM'suz, test edilebilir)
+│   │   ├── materials.js        malzeme ve yakıt kütüphanesi (yoğunluk, akma, fiyat, renk)
+│   │   ├── presets.js          hazır tasarımlar (iki kademeli roket, sonda roketi)
+│   │   ├── analysis.js         boyut / ham madde / kütle / kademe analizi, fizik dışa aktarımı
+│   │   └── rocketMesh.js       tasarımdan 3B model (dönel yüzeyler, lüle, kanatçıklar)
+│   ├── mission/                görev ön analizi (DOM'suz, test edilebilir)
+│   │   ├── sites.js            fırlatma üsleri, hazır yörüngeler, varsayılan görev
+│   │   └── environment.js      ISA atmosfer, WGS-84 yerçekimi, yörünge, fırlatma yönü, uygunluk denetimi
+│   ├── ui/startScreen.js       başlangıç ekranı: üs, ortam, yörünge, araç, uçuşa hazırlık
+│   ├── ui/hud.js               düğmeler, zaman kaydırıcısı, etiketler
+│   ├── ui/designPanel.js       tasarım paneli: bileşen düzenleme, analiz, JSON dışa/içe aktarma
+│   ├── ui/placePanel.js        "Yerleştir" paneli: ekle, listele, seçileni düzenle
+│   └── fallback2d.js           WebGL yoksa 2B canvas görünümü
+├── server.py                   görsel + fizik motoru sunucusu (ui/server.py API'si + duruş eksenleri)
+└── tests/                      visuals.test.mjs (node:test), test_server.py (pytest: eksen dönüşümü)
+```
+
+## Uzayın içinde: kamera ve derinlik
+
+### Serbest uçuş kamerası (`src/render/flyCamera.js`)
+
+- **Yönelim** bir kuaterniyondur. Bakış yerel eksenlerde uygulanır, bu yüzden kutup/gimbal
+  kilidi yoktur, tam 360° döner. Fare hareketi birkaç karede yumuşatılır.
+- **Hareket** hedef hıza üstel sönümle yaklaşır (`damping`, varsayılan 4 1/s). Tuş bırakılınca
+  araç süzülerek durur.
+- **Hız en yakın yüzeye uzaklıkla ölçeklenir** (`speedFactor` × yüzey uzaklığı / s). Ay'a
+  birkaç km kala yavaş, gezegenler arasında hızlı uçulur. Tekerlek ve `Shift` bunu çarpar.
+- **Çapa (anchor)**: kamera konumu en yakın cisme göre tutulur. Ay, Dünya çevresinde dönerken
+  kamera onunla birlikte taşınır ve yanında asılı kalır. Başka cisim yaklaşınca çapa değişir.
+- **Dünya ile dönme**: yere yakın (500 km altı tam, 3000 km üstü hiç) kamera Dünya'nın kendi
+  dönüşüyle birlikte taşınır. Yoksa varsayılan zaman ölçeğinde zemin saniyede yüzlerce km kayar.
+- **Çarpışma**: kamera yüzeye girmez; yarıçap + ince bir kabukta (Ay için ≈3,5 km) durdurulur.
+- HUD: en yakın cisim, gerçek irtifa (km) ve hız (km/s). Birim dönüşümü `realRadiusKm` ile yapılır.
+- Ayarlar `new FlyCamera(canvas, { lookSensitivity, rollSpeed, damping, speedFactor })` ile verilir.
+
+### Yakın / uzak kırpma ve derinlik
+
+Ölçek farkı çok büyüktür: Ay yüzeyinin metreler üstünden Mars'a kadar (≈0,002 → 3000 birim).
+Bu yüzden **logaritmik derinlik tamponu** kullanılır (`shaders.js` → `logDepth`):
+`z = log2(1 + C·w) / log2(1 + C·FAR)`, `C = LOG_C = 1e6`. `C` sayesinde gerçek ölçekli roket
+(26 m ≈ 1,5·10⁻⁵ birim) birkaç metre uzaktan bile doğru derinlikle çizilir. Tek bir 24-bit tampon,
+santimetre ölçeğinden `FAR = 100000` birime kadar z-çakışması olmadan çalışır. Yakın düzlem
+değeri derinlik hassasiyetini etkilemez; ayrı yakın/uzak ayarı gerekmez.
+`logDepth` derinliği `-1` yerine `-0,999`'dan başlatır ve gözün arkasında orada tutar. Böylece
+GPU'nun yakın düzlem kırpması gözün yanından geçen üçgenleri keser. Bu olmadan, yerden birkaç
+metre yukarıdaki kamerada arkadaki köşeler ters izdüşüp tüm ekranı kaplıyordu.
+Kamera-göreli çizim (konumlar CPU'da göz konumundan çıkarılır) Float32 titremesini önler.
+
+### Görsel hiyerarşi (çizim sırası)
+
+1. **Gökyüzü yıldızları** (`stars`): sonsuzda, yalnızca dönerler, paralaks yoktur (skybox).
+2. **Yıldız kabuğu** (`nearStars`): 6 000–30 000 birim uzakta sabit noktalar. Uzun uçuşlarda paralaks verir.
+3. **Opak cisimler**: Güneş (ışıyan), gezegenler, aylar, uydular.
+4. **Uzay tozu** (`dust`, yalnızca serbest uçuşta): göz çevresinde `cell` boyutunda tekrarlayan
+   sönük zerreler. Hareket edince yanınızdan akarlar ve yakın mesafe derinliği hissi verirler.
+5. Yörünge çizgileri → bulutlar → atmosfer kenarı / saçılma kabuğu → Güneş halesi (saydam katmanlar).
+
+Ebeveyn hiyerarşisi `bodies.js` içinde: Güneş → Dünya → Ay → Ay yörünge aracı;
+Dünya → alçak yörünge uydusu; Güneş → Venüs; Güneş → Mars → Phobos, Deimos.
+
+### Uzay ışığı
+
+- Tek güçlü yönlü kaynak Güneş'tir (nokta ışık, uzaklık sönümü yok).
+- `ambient` çok düşüktür ([0,006, 0,006, 0,009]); gece tarafları neredeyse siyahtır.
+- Ay için `wrap: 0` keskin bir gündüz/gece sınırı (terminatör) verir. Kabartma (bump)
+  terminatör yakınında krater gölgelerini belirginleştirir.
+- Başlangıçta Ay yeni-ay konumuna yakındır (`phaseDeg: 45`). Böylece Ay'ın arkasından bakınca
+  Dünya şişkin (gibbous) ve aydınlık görünür.
+- Bilinen sınır: cisimler birbirine gölge düşürmez (tutulma yok). Dünya ışığı (earthshine) yoktur.
+
+## Birimler
+
+1 görsel birim = **Ay yarıçapı**. Yarıçap oranları gerçektir (Dünya 3,67, Mars 1,95). Yörünge
+uzaklıkları ve periyotlar ekrana sığsın diye sıkıştırılmıştır (Dünya–Ay 60 birim, gerçekte
+≈221). Phobos/Deimos görünsün diye büyütülmüştür. Bu değerler fizik motoruna girmez.
+
+## Özelleştirme
+
+### Cisim eklemek / değiştirmek — `src/config/bodies.js`
+
+Her kayıt bir cisimdir; alanlar dosyanın başında açıklanmıştır. Örnek, Ay etrafında yeni bir uydu:
+
+```js
+{
+  id: 'relay', name: 'Röle uydusu', kind: 'craft', parent: 'moon',
+  model: 'probe', size: 0.04,
+  orbit: { radius: 2.2, periodDays: 0.8, inclinationDeg: 30 },
+  spin: { lockedToParent: true },
+}
+```
+
+- `parent` olan cisim ebeveyninin etrafında döner. Sıra önemli değildir, sahne ebeveynleri önce çözer.
+- `spin.lockedToParent`: yerel +z ebeveyne bakar (Ay'ın yakın yüzü, uydunun nadir yüzü).
+- `shape: [x, y, z]` küreyi elipsoide çevirir (Phobos gibi).
+- `detail: 'high' | 'normal' | 'low'` mesh/doku yoğunluğunu kalite ayarına göre ölçekler.
+
+### Dokular
+
+- **Prosedürel** (varsayılan): `texture: { type: 'moon', seed: 3, craters: 1600, mariaAmount: 0.3 }`.
+  Tarifler `src/textures/procedural.js` içindeki `recipes` nesnesindedir (`moon`, `earth`,
+  `clouds`, `mars`, `venus`, `rocky`). Yeni tarif = `(w, h, params) => { data, meta }` döndüren
+  bir fonksiyon. RGB = renk, A = yükseklik (kabartma için). Bulutlarda A = örtü.
+  Gürültü küre yönünde örneklenir, bu yüzden dikiş ve kutup sıkışması olmaz.
+- **Görüntü dosyası**: `texture: { url: 'assets/textures/moon.jpg', type: 'moon' }`.
+  Eşdikdörtgen (2:1) görüntü olmalıdır; 2'nin kuvveti boyuta yeniden ölçeklenir. Yükleme
+  başarısız olursa `type` verilmişse prosedürel dokuya düşer. Görüntünün alfa kanalı yoksa
+  kabartma etkisi kaybolur (`material.bump: 0` verin). Lisansı uygun dokular (ör. NASA SVS
+  CGI Moon Kit, kamu malı) `visuals/assets/textures/` altına konabilir. Depoya eklemeden önce
+  boyutu düşünün.
+
+### Malzeme ve ışık
+
+- `material.detail`: yakın plan yüzey ayrıntısı. Kesintisiz 256² bir karo
+  (`bakeDetailTile`) iki ölçekte tekrarlanır ve kamera yaklaştıkça belirir:
+  `{ scale: 48 (v boyunca karo sayısı, tam sayı), strength: 0.35 (renk), bump: 1.2, fade: 0.6 (yarıçap cinsinden görünme mesafesi) }`.
+  Ay'da açıktır; başka cisme aynı alanla eklenir.
+- `material`: `bump` (kabartma gücü), `wrap` (gölge sınırını yumuşatır; Ay için 0 = keskin
+  terminatör), `spec` / `specPower` (Dünya'da yalnızca okyanusta parlama), `tint`, `emissive`.
+- `atmosphere`: `color`, `scale` (kabuk yarıçapı çarpanı), `intensity`, `power` (kenar keskinliği).
+  Basit kenar halesidir (Venüs, Mars).
+- `atmosphere.scattering` (Dünya): fiziksel **tek saçılma** (Rayleigh + Mie), `scatterFrag`.
+  Her piksel için göz ışını atmosfer kabuğuna ve gezegene analitik olarak kesilir. Işın boyunca
+  10 örnek alınır, her örnekten Güneş'e 4 örnekle optik derinlik hesaplanır. Gezegen gölgesi de
+  hesaba katılır. Sonuç: yörüngeden ince mavi ufuk kenarı, yüzeyde mavi pus, terminatörde
+  kızıllaşma, gece tarafında saçılma yok. Alanlar: `heightKm` (kabuk yüksekliği), `rayleigh`
+  (deniz seviyesi katsayısı, 1/km, R-G-B), `rayleighHeightKm` (ölçek yüksekliği), `mie`,
+  `mieHeightKm`, `mieG` (ileri saçılma), `sunPower` (pozlama). Pus fazlaysa `sunPower`'ı düşürün.
+  Kamera kabuğun dışındayken ön yüzler, içindeyken arka yüzler çizilir.
+- Işık kaynağı `kind: 'star'` olan cisimdir; `light.color`, `light.intensity`. Gece tarafının
+  dolgu ışığı `src/config/scene.js` → `ambient`.
+- Gölgelendiriciler `src/render/shaders.js` içindedir (gövde, atmosfer, yıldız/toz, hale, çizgi).
+- Yıldız ve toz katmanları: `scene.js` → `stars` (sayı, tohum, Samanyolu eğimi, parlaklık),
+  `nearStars` (`shell: [min, max]` uzaklık), `dust` (`count`, `cell` boyutu, `brightness`).
+  Bir katmanı kapatmak için alanı silin.
+
+### Kamera görünümleri
+
+`src/config/scene.js` → `cameraViews`. Sırayla `1`–`9`, `0` tuşlarına bağlanır (en çok 10).
+
+**Serbest uçuş görünümü** (`mode: 'fly'`): göz `anchor` cismine göre, `lookAt` cismine
+yönelik bir çerçevede yerleştirilir. `f` = anchor → lookAt birim vektörü, `r` = yatay sağ, `u` = yukarı:
+
+```
+eye = anchor − f·back + r·side + u·up        (görsel birim)
+```
+
+```js
+{ id: 'float', label: 'Uzayda süzül', mode: 'fly', anchor: 'moon', lookAt: 'earth',
+  back: 5.5, side: 2.4, up: 0.7, aim: 0.5 }
+```
+
+- `aim` (0–1): 0 = doğrudan `lookAt`'a bakar, 1 = anchor'ın merkezine. Arası iki cismi kadraja sığdırır.
+- `sideTowardSun: true`: `r`'yi Güneş'in olduğu tarafa çevirir (aydınlık kenar).
+- `horizonUp: true`: kameranın yukarısı anchor'dan dışarıdır, ufuk düz durur (`moon-horizon`).
+
+**Yörünge görünümü** (`mode` yok): `target` bir cisim kimliğidir. `distance` görsel birimdir.
+Onun yerine `distanceRadii` verilirse uzaklık hedefin yarıçapının katı olur (araç boyutu tasarıma bağlıdır).
+`yawDeg` **Güneş yönünden** ölçülür: 0 = tam aydınlık yüz, 90 = yarım, 180 = gece tarafı.
+`pitchDeg` yörünge düzleminden yükseklik.
+Kamera hedefi izler, görünüm değişiminde yumuşak geçiş yapar, cisme `yarıçap × 1,15`'ten fazla
+yaklaşmaz. Arazili cisimlerde (Dünya) tekerlek **irtifayı** ölçekler: yörüngeden yere ~50 çentikte
+inilir, alt sınır altındaki zeminin 150 m üstüdür. 150 km'nin altında bakış gezegenin merkezinden
+ufka döner; 3000 km'nin altında kamera Dünya ile birlikte döner, zemin altından kaymaz. **Araç görünümlerinde** (`vehicle`, `vehicle-earth`) yaw/pitch aracın kendi çerçevesinde
+ölçülür (+x burun, +y Dünya'dan dışarı). Böylece takip açısı yörünge boyunca korunur; `pitchDeg > 0`
+araca yukarıdan, Dünya'yı arka plana alarak bakar. Konumlar kameraya göre çizilir; Ay orijinden ≈1260 birim uzakta olsa da titreme olmaz.
+
+**Yeryüzü görünümü** (`ground`): serbest uçuş kamerasını görev üssünün `altitudeM` metre
+üstüne koyar, ufka `lookDownDeg` aşağı bakar. Gezegen prosedürel olduğundan üs denize düşebilir.
+Bu durumda halkalar hâlinde dışarı doğru aranır ve 400 m'den yüksek ilk kara noktası seçilir.
+Zaman, üssün sabahına (`morningDeg`: şafaktan bu kadar derece sonra) ilerletilir; Güneş yandan vurur,
+kabartı görünür.
+
+```js
+{ id: 'ground', label: 'Yeryüzü', mode: 'fly', ground: 'earth', altitudeM: 1800, lookDownDeg: 6, morningDeg: 45 }
+```
+
+## Yeryüzü (`src/terrain/`)
+
+Uzaydan yere kesintisiz yakınlaşma. Yörüngeden bakınca küre ve doku çizilir. `terrain.maxAltitudeKm`
+altına inince kameranın altına bir arazi yaması eklenir:
+
+| İrtifa | Görünen |
+|---|---|
+| > 400 km | doku kaplı küre, bulutlar, atmosfer saçılması |
+| 400 → 60 km | arazi yaması kürenin üstünde; bulut kabuğu 60 km'den 25 km'ye solar |
+| < 60 km | gökyüzü maviye döner (`groundExposure`), yıldızlar söner, arazi pusu başlar |
+| < 2,5 km | ağaçlar ve kayalar (1,4 km çevresinde) |
+| < 2 km | dağlar, kıyılar, 1,6 m'ye kadar zemin ayrıntısı ve kabartma; uçuş kamerası zeminin 2 m üstünde durur |
+
+- `earthTerrain.js`: yükseklik [m] ve renk. Büyük ölçek, doku ile **aynı gürültüdür**
+  (`procedural.js` → `earthFields`, `earthColor`). Yörüngeden görülen kıtalar yerde de aynı yerdedir.
+  Ek oktavlar kıyı çizgisini, sırtları ve ~30 m'ye kadar pürüzü ekler.
+- `surfacePatch.js`: kameranın tam altında merkezli kutupsal ızgara (72 halka × 128 dilim; `low` kalitede 56 × 96).
+  Halka aralığı geometrik büyür: ayak altında metreler, ufukta yüzlerce km. Yama en yüksek dağın
+  ufkunu da kapsar. Köşeler, kameranın altındaki deniz seviyesi noktasına göre **metre** cinsinden
+  tutulur. Float32'de bile santimetre hassasiyeti kalır. İlk halka ve yeniden kurma, kameranın
+  zeminden yüksekliğine göre ayarlanır (500 m'lik tepede 5 m yukarıdaki göz için metrelik üçgenler).
+  Bu yüksekliğin ¼'ü kadar yana kayınca ya da yükseklik %30–40 değişince yama yeniden kurulur (~8 ms).
+- Gölgelendirici (`terrainFrag`): güneş ışığı, deniz parlaması, gökyüzü yansıması, mesafeyle
+  artan pus. 1,6 m – 1,6 km arası değer gürültüsü zemin dokusunu verir. Her oktav titremeden önce
+  mesafeyle söner. Kabartma (`bumpHeight`, 1,6–100 m): normal, küçük tümseklerin eğimiyle eğilir;
+  ışık çimen, toprak ve taş pürüzünü gösterir. `low` kalitede kapalıdır (`uBump = 0`).
+- `scatter.js`: kameranın ~1,4 km çevresine ağaç ve kaya (düşük çokgen, arazi programıyla çizilir).
+  Yerleşim gezegene sabittir: 22 m'lik enlem/boylam hücreleri, hücre başına karma (hash) değeri.
+  Yeniden kurulunca her ağaç aynı yerde çıkar. Yeşil ve nemli kara orman olur (yüksekte konik,
+  aşağıda yuvarlak taçlı); yüksek ve kuru yerde kaya çoğalır; kar, buz ve suda hiçbir şey yok.
+  Yakından uzağa doldurulur, en çok 7000 ağaç (`low`: 1500, 900 m). 65 bin köşelik parçalara
+  bölünür. Kamera yarıçapın ¼'ü kadar kayınca yeniden kurulur (~70 ms). Yerdeki araçların
+  çevresi açık bırakılır (roketin içinden ağaç geçmez).
+
+`bodies.js` → Dünya:
+
+```js
+terrain: { maxHeightM: 6000, maxAltitudeKm: 400 },   // dağ ölçeği [m], yamanın açıldığı irtifa
+atmosphere: { scattering: { …, groundExposure: 3.5 } }, // yerden bakınca gökyüzü pozlaması
+```
+
+`terrain` olmayan cisimler (Ay, Mars) eskisi gibi çizilir.
+
+### Yerleştirme (`B` / "Yerleştir"): araçlar ve rüzgâr
+
+Dünya'nın istediğin yerine araç ve ortam bileşeni (şimdilik rüzgâr) koyar, ayarlarını elle verir.
+
+1. `B` ya da alt çubuktaki "Yerleştir": sol altta panel açılır.
+2. "Ekle" listesinden türü seç: "Araç · mevcut tasarım", bir hazır araç ya da "Rüzgâr".
+3. "Yere koy", sonra herhangi bir görünümde Dünya'ya tıkla (yörüngeden de olur). İmleç artı olur.
+   Araç denize konmaz; rüzgâr denize de konur. Boşluğa tıklamak bir şey koymaz.
+4. Yeni nesne seçilir ve ayarları panelde açılır. Uzaktan konduysa kamera yanına iner.
+
+Seçili nesne:
+
+- **Seç**: listeden ya da sahnede nesnenin üstüne tıkla (araçlarda gövdenin herhangi bir yeri).
+  Seçili olanın çevresinde sarı bir halka görünür.
+- **Taşı**: nesneyi fareyle sürükle (kamera dönmez), ya da "Taşı" ve sonra yeni yere tıkla.
+- **Kameraya al**: yörünge kamerası nesneyi izler. **Sil**: kaldırır. Tasarlanan araç silinince yörüngeye döner.
+- Her alan kaydırıcı + sayı kutusudur; değer anında sahneye yansır.
+
+| Tür | Alan | Aralık | Anlamı |
+|---|---|---|---|
+| Araç | Yön | 0–359° | kuzeyden saat yönünde; eğim bu yöne yatar |
+| | Eğim | 0–90° | dikeyden sapma, taban üstünde döner |
+| | Yerden yükseklik | 0–500 m | tabanı zeminden kaldırır (rampa, kule) |
+| Rüzgâr | Yön (estiği yer) | 0–359° | hava durumu kuralı: 270 = batıdan eser, doğuya doğru |
+| | Hız | 0–60 m/s | ortalama hız |
+| | Dikey açı | −45…45° | + yukarı, − aşağı eser |
+| | Hamle | 0–30 m/s | hızın üstüne gelen ani artış (görselde birkaç saniyede bir) |
+| | Etki yarıçapı | 20–5000 m | bu çemberin içinde eser |
+| | Etki yüksekliği | 10–3000 m | zeminden bu yüksekliğe kadar |
+
+Rüzgâr sahnede rüzgâr yönünde akan çizgiler, flamalı bir direk ve ağaçların üstünde bir ok olarak
+görünür. Renk hızla maviden kırmızıya döner. Akış hızı hız ve hamleyle değişir.
+
+- Tasarlanan araç ('mevcut tasarım') bir kez bulunur; yeniden eklemek onu taşır. Konumu görevin
+  üssü olur ("Bırakılan nokta"; başlangıç ekranı güncellenir). Hazır araçlar istendiği kadar eklenir
+  ve tasarımı değiştirmez.
+- Liste `localStorage` → `mergen.placements.v1` içinde saklanır. Eski tek konum (`mergen.ground.v1`)
+  ilk açılışta listeye taşınır.
+- Veri ve alan tanımları `scene/placements.js` → `placementTypes` içindedir. Yeni bir bileşen türü
+  için oraya `label` ve `fields` ekleyin. Ekle listesi, düzenleyici ve kayıt kendiliğinden gelir.
+  Sahnede özel bir çizim gerekirse `renderer.js` → `_drawPlaced` içine ekleyin.
+- Her nesne yere basan bir sahne düğümüdür (`scene.js` → `groundPose`: `headingDeg`, `tiltDeg`,
+  `raiseM`). Dünya ile birlikte döner. Yerdeki nesnede yörünge kamerası zeminin altına inmez.
+- Tıklama noktası `pick.js` → `pickTerrain` ile bulunur. Işın önce en yüksek dağın küresine atlar
+  (yörüngeden tıklama için), sonra arazi yüksekliğine karşı adımlanır ve ikiye bölmeyle metre
+  hassasiyetine indirilir.
+
+Fizik motoru için: `window.mergenVisuals.windAt(dir, aglM)` bir noktadaki toplam rüzgârı verir
+(`[doğu, kuzey, yukarı]` m/s; `dir`: Dünya gövde çerçevesinde birim vektör, `aglM`: zeminden
+yükseklik). Her bileşen yarıçapının ve yüksekliğinin dış %20'sinde söner; üst üste binenler
+toplanır. `getPlacements()` listenin kendisini verir. Görsel taraf bu rüzgârla hiçbir şeyi hareket ettirmez.
+
+### Fizik motoruyla uçuş
+
+Sayfa `server.py` ile açıldıysa, "Yerleştir" panelinde seçili her aracın altında "Fizik uçuşu"
+bölümü çıkar.
+
+1. **Fizik aracı**: motorun roket tasarımları (`designs/presets`, `designs/custom`):
+   sonda roketi, lise roketi, üniversite roketi, 2 yolculu insanlı roket, yüklü sonda roketi.
+2. **Hava**:
+   - **Sahnedeki rüzgâr** (varsayılan): rampanın üstüne yerleştirdiğin rüzgârlar motorun hava
+     biçimine çevrilir (`placements.js` → `windToWeather`): bölgenin içinde sabit hız ve yön,
+     üst sınırın son %20'sinde bir kesme katmanıyla söner, hamle türbülans σ ≈ hamle / 2 olur.
+     Rampada rüzgâr yoksa sakin hava. Panel rampadaki rüzgârı yazar.
+   - ya da motorun hazır havaları (`designs/weather`): yan rüzgâr, rüzgâr kesmesi, fırtına,
+     buzlanma, sıcak/soğuk gün…
+3. **Fırlat (fizik)**: motor aracı bulunduğu enlemden uçurur. Süre tasarımın görev süresidir
+   (insanlı roket inişe kadar), ekranda en az 2× hızda ve en çok ~90 s akar. Sahne zamanı durur,
+   kamera araca geçer.
+4. Uçarken: **Kuş çarpması**, **Enkaz** (sıyırma), **Kanatçık kopar** o anda motora eklenir. Durdur uçuşu keser.
+5. Canlı telemetri: zaman, irtifa, hız, itki, kütle, eğim, hücum açısı, rüzgâr; insanlı rokette
+   yolcunun hissettiği G, doz, durum ve paraşüt. Olaylar: rampadan çıkış (hız, rüzgâr, hücum),
+   paraşüt açılışı, yolcu uyarıları, iniş, buzlanma, aerodinamik aşırı yükle kopma, çarpma ve kopma.
+6. Uçuş bitince `diagnostics/` teşhisinin kök neden satırı panelde yazar (İngilizce, motorun çıktısı).
+7. **Rampaya al** aracı yerine geri koyar. Taşımak ya da silmek de uçuşu sıfırlar.
+
+Nasıl bağlanır:
+
+- `server.py`, `ui/server.py` API'sini aynen sunar (`/api/config`, `/api/designs`, `/api/weather`,
+  `/api/runs`, SSE akışı, `/trigger`, `/stop`; `/api/station/*` de açıktır). Her fırlatma
+  karesine yalnızca `axes_enu` eklenir: aracın burun (+x) ve sancak (+y) eksenleri, rampa merkezli
+  doğu/kuzey/yukarı çerçevesinde. Konum zaten karede (`enu`, `physics.telemetry.enu_from_pad`).
+- İstek: `{design, params: {launch_lat_deg}, t_end, speed, weather, low_power}`. `weather` ya
+  hazır havanın adı ya da `windToWeather` çıktısı (satır içi `mergen.weather/1` değerleri).
+- Tarayıcı tarafı: `src/bridge/flightLink.js` (istek ve akış), `main.js` → "Physics flight".
+  Her kare `ground.flight = {enuM, nose, side}` olarak düğüme yazılır; `scene.js` → `groundPose`
+  bunu aracın Dünya'daki yerel doğu/kuzey/yukarı eksenlerine çevirir. Araç Dünya ile birlikte döner.
+
+Sınırlar:
+
+- Ekranda görünen model senin tasarımındır, uçan ise seçilen fizik tasarımıdır (boy ve görünüş
+  farklı olabilir). Sahnedeki tasarımın değerleri motora gitmez (`analysis.js` → `toPhysicsParts` hazır).
+- Motorun rüzgârı yatay ve rampanın çevresinde her yerde aynıdır: rüzgârın **dikey açısı** ve
+  bölgenin yarıçapı motora gitmez. Rüzgârlar farklı yüksekliklere kadar çıkıyorsa en yükseği alınır.
+- Paraşütsüz tasarımlarda motorda zemin teması yoktur. Araç yere inince sahne uçuşu durdurur
+  ve "Yere düştü" yazar. İnsanlı roket inişi motor kendisi bildirir ("Yere indi").
+- Kopan kanatçıklar ve açılan paraşütler modelde görünmez (yalnızca telemetride).
+- Rampa yüksekliği motorda deniz seviyesidir. Sahnede araç rampanın rakımından kalkar.
+- Uzay istasyonu (`/station`) ve uydu kampanyası sahneye bağlı değildir; istasyon sayfası
+  `server.py` üzerinden de açılmaz (yalnız `python -m ui`).
+
+### Kalite
+
+`qualityPresets` (`low` / `medium` / `high`): doku yüksekliği (512/1024/2048 px) ve küre enlem
+dilimleri (48/96/160). Piksel oranı `maxPixelRatio` (1,5) ile sınırlıdır.
+
+## Görev kurulumu
+
+Sayfa açılınca **Görev kurulumu** ekranı gelir (`M` ya da HUD'daki **Görev** düğmesi yeniden açar).
+Seçimler `localStorage` (`mergen.mission.v1`) altında saklanır. Hesaplar `src/mission/environment.js`
+içindedir. Saf fonksiyonlardır ve birim testleri vardır.
+
+Ekran üç bölümdür. Az kullanılan ayarlar **Gelişmiş ayarlar** altında kapalı durur.
+
+| Bölüm | Girdiler |
+|---|---|
+| 1 · Nereden? | 8 üs ya da özel konum (haritaya tıkla; enlem, boylam, rakım) |
+| 2 · Hava ve yörünge | sıcaklık, rüzgâr, rüzgâr yönü, hedef yörünge (LEO, ISS, SSO, GTO, alt yörünge ya da özel), irtifa, eğim. Gelişmiş: rüzgâr hamlesi, üst rüzgâr (~12 km), yağış, yeröte, pitch kick, yerçekimi modeli, Dünya'nın dönüşü |
+| 3 · Araç ve hazırlık | araç özeti, gerekli ve mevcut Δv çubukları, yalnızca sorunlu denetimler |
+
+Arka planda üssün yerel g'si (WGS-84), ISA+ΔT hava yoğunluğu, fırlatma yönü
+`sin β = cos i / cos φ` (kuzey/güney kolu) ve rüzgâr bileşenleri hesaplanır. "İrtifa" daire
+yörüngeyi daire tutar (yeröte de aynı değere çekilir).
+
+**Δv bütçesi:** gerekli = yerberi hızı + yükseliş kayıpları − Dünya dönüşünün katkısı. Kayıplar
+tipik küçük fırlatıcı değerleridir: yerçekimi 1300, sürükleme 150 × (ρ/1,225), yönlendirme
+100 m/s (`ASCENT_LOSSES`).
+
+**Denetim eşikleri** (`assessMission`):
+
+| Konu | DİKKAT | UYGUN DEĞİL |
+|---|---|---|
+| Kalkış T/W | 1,0–1,2 | ≤ 1,0 |
+| Yer rüzgârı (hamle) | > 10 m/s | > 15 m/s |
+| Üst rüzgâr | > 50 m/s | > 70 m/s |
+| Yer sıcaklığı | < 2 °C ya da > 37 °C | < −10 °C ya da > 45 °C |
+| Yerberi | < 250 km | < 160 km |
+| Δv payı | 0–300 m/s | < 0 |
+| Fırlatma yönü | — | eğim < enlem ya da üssün koridoru dışında |
+| Yağış / yıldırım | — | var |
+
+Güvenli koridor yalnızca iyi bilinen üslerde tanımlıdır: Kennedy 35°–120°, Vandenberg 140°–210°.
+Sinop konumu yaklaşıktır.
+
+**Sahneye etkisi:** "Görevi başlat" deyince araç, sahnede yerberi irtifasında ve seçilen eğimde
+(Dünya'nın ekvatoruna göre) daire yörüngeye geçer. Bu yörünge yalnızca gösterimdir.
+
+**Dışa aktarım:** "Görev dosyasını indir" düğmesi `mergen-gorev.json` dosyasını indirir. İçinde görev, üs,
+ön analiz sonucu ve tasarım vardır. `physics` alanı fizik motorunun anahtarlarını kullanır:
+`launch_lat_deg`, `pitch_kick_deg` (`scenario.DesignParams`), `gravity` (`vehicle.Dynamics`)
+ve araç parça listesi. Rüzgâr ve sıcaklık fizik motorunda henüz yoktur. Şimdilik yalnızca ön
+analizde kullanılır.
+
+## Araç tasarımı
+
+Sağdaki **Araç tasarımı** paneli (`T` ile aç/kapat), bir roketi bileşen bileşen tanımlar.
+Bileşenler burundan kuyruğa sıralanır. Kademe 1 en alttaki, ilk yanan kademedir. Her
+değişiklikte analiz yeniden hesaplanır ve 3B model yeniden kurulur. Tasarım tarayıcıda
+`localStorage` (`mergen.design.v1`) altında saklanır.
+
+| Bileşen | Girdiler |
+|---|---|
+| Burun konisi | uzunluk, taban çapı, et kalınlığı, malzeme (teğet ogive şekli) |
+| Faydalı yük | uzunluk, çap, kütle (ham maddeye sayılmaz) |
+| Tank / gövde | uzunluk, çap, et kalınlığı, malzeme, yakıt, doluluk %, tank basıncı |
+| Gövde / ara kademe | uzunluk, çap, et kalınlığı, malzeme, bindirme (üstteki motoru sarar) |
+| Motor | uzunluk, lüle çıkış çapı, kütle, malzeme, itki (kN), Isp (s) |
+| Kanatçıklar | adet, kök/uç veter, açıklık, kalınlık, malzeme (üstteki tank/gövdenin tabanına takılır) |
+
+**Analiz** sekmesi (`src/design/analysis.js`, ince cidar yaklaşımı):
+
+- **Boyut:** toplam uzunluk, en büyük çap, kanat uçları arası, incelik oranı L/D, ıslak yüzey
+  alanı, tank hacmi.
+- **Ham madde:** malzeme başına kütle, hacim, kuru kütle içindeki pay ve yaklaşık ham madde
+  maliyeti. Yakıt türüne göre kütle ve hacim de verilir.
+- **Kütle özellikleri:** kuru kütle, faydalı yük, yakıt, kalkış kütlesi, yapısal oran,
+  ağırlık merkezi, Ixx/Iyy (paralel eksen teoremi). Yakıt tankın dibine çökmüş kabul edilir.
+- **Kademeler:** m₀, m_f, T/W, yanma süresi ve ideal Δv (Tsiolkovsky, kayıpsız tahmin).
+- **Uyarılar:** çember gerilmesi `σ = p·r/t` için güvenlik katsayısı < 1,5; kalkış T/W < 1,2;
+  L/D > 25 ya da < 6.
+
+Malzeme değerleri (`materials.js`) tipik el kitabı değerleridir. Fiyatlar yalnızca örnektir;
+kendi değerlerinizle değiştirin.
+
+**Dışa aktar** sekmesi iki JSON indirir:
+
+- tasarımın kendisi;
+- fizik motoruna hazır parça listesi. Bu liste `physics/` içindeki `Part`
+  (`name, mass, cm, inertia_cm, propellant`) ve `Engine` (`thrust` N, `isp`, `nozzle`,
+  `direction`) alanlarıyla aynı biçimdedir. Gövde ekseni +x buruna doğrudur, orijin tabandır.
+  Tanklar yapı ve yakıt olarak ayrı parçalara bölünür.
+
+Fizik motoru henüz bağlı değildir. Araç şimdilik ~400 km'lik dairesel bir **gösterim**
+yörüngesinde burnu önde uçar (`bodies.js` → `vehicle`, `spin: { prograde: true }`). Simülasyon
+bağlandığında konum ve tutum `bridge.setState('vehicle', …)` ile verilir (aşağıya bakın).
+
+## Simülasyona bağlamak (`simBridge`)
+
+Görsel taraf fizik kodunu çağırmaz. Simülasyon durumu sayfadaki herhangi bir koddan köprüye itilir:
+
+```js
+const { bridge } = window.mergenVisuals;
+bridge.setState('lunar-orbiter', {
+  positionM: [x, y, z],          // metre, `relativeTo` cisminin merkezine göre, sahne eksenleri
+  relativeTo: 'moon',
+  quaternion: [qx, qy, qz, qw],  // isteğe bağlı tutum
+});
+bridge.clear('lunar-orbiter');   // süs yörüngesine geri dön
+```
+
+Metre → görsel birim dönüşümü `radius / realRadiusKm` ile yapılır. Böylece Ay çevresindeki
+bir yörünge Ay'a göre doğru ölçekte görünür. Köprüden beslenen cisimlerin süs yörünge çizgisi gizlenir.
+
+`ui/` sunucusundaki koşu akışına bağlamak için örnek (ui koduna dokunmadan, ayrı bir betikte):
+
+```js
+const es = new EventSource(`/api/runs/${runId}/stream`);
+es.addEventListener('frame', (e) => {
+  const f = JSON.parse(e.data);
+  // f içindeki konum/tutum alanlarını burada eşleyin (alan adları ui/server.py'ye bağlıdır)
+  bridge.setState('earth-sat', { positionM: f.position, relativeTo: 'earth', quaternion: f.quaternion });
+});
+```
+
+Not: fizik çerçevesinin eksenleri (ör. ECI, z kuzey) sahneden (y yukarı) farklıdır. Eksen
+dönüşümünü köprüye vermeden önce yapın (ECI `[x, y, z]` → sahne `[x, z, -y]`).
+
+## Düşük donanım notları
+
+- Dokular açılışta bir kez CPU'da üretilir (orta kalitede toplam ≈1 s), sonra GPU'da kalır.
+- Her karede yalnızca matris güncellenir. Ek tampon yükleme yapılmaz.
+- `?quality=low` ile 512 px doku ve 48 dilim kullanılır.
+- WebGL yoksa veya `?renderer=2d` verilirse 2B görünüm devreye girer.
+- Logaritmik derinlik yalnızca köşe gölgelendiricisinde hesaplanır (`EXT_frag_depth` gerekmez).
+  Çok büyük üçgenlerde küçük derinlik hataları olabilir; küreler yeterince ince bölündüğü için görünmez.
+- Yakın plan ayrıntısı tek bir 256² karodur; kamera uzaktayken GPU'da örneklenmez.
+- Kamera durumunda NaN oluşursa döngü durur ve son durum konsola yazılır (CLAUDE.md kuralı).

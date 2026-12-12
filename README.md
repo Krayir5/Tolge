@@ -39,8 +39,9 @@ physics/            çekirdek fizik motoru
   integrators.py    RK4 adımı + sabit adımlı integratör (NumPy/CuPy bağımsız)
   gravity.py        iki cisim + J2 ivmesi, yörünge sürüklemesi (balistik katsayı, dönen atmosfer),
                     J2 seküler RAAN/perije kayması, dairesel yörünge bozunum hızı
-  atmosphere.py     ISA/US76 katmanlı atmosfer (0–86 km: T, p, ρ, ses hızı, viskozite), üstü üstel;
-                    standart dışı gün (ΔT_ISA) ve yoğunluk dağılımı (1+δρ), dinamik basınç q
+  atmosphere.py     beş katmanlı atmosfer (troposfer → ekzosfer): 0–86 km ISA/US76, üstü US76
+                    termosfer sıcaklığı + düzgün yoğunluk; güneş etkinliği (F10.7, Ap), ekzosfer tabanı,
+                    serbest yol, Knudsen sayısı; standart dışı gün (ΔT_ISA), yoğunluk dağılımı (1+δρ)
   frames.py         kuaterniyonlar, yön kosinüs matrisleri, yönelim yardımcıları
   mass_properties.py parçalar, montaj, paralel eksen teoremi, Δm / Δr_cm / ΔI
   impact.py         kuş çarpması / enkaz sıyırması itkisi, tepe yük, kırılma kontrolü
@@ -48,6 +49,9 @@ physics/            çekirdek fizik motoru
   vehicle.py        6 serbestlik dereceli değişken kütleli dinamik; her denklem terimi ayrı raporlanır
   simulator.py      adım adım ilerleyen olay güdümlü RK4: çarpma → kırılma → kopma, canlı olay ekleme
   scenario.py       tasarım parametreleri, referans roket, rampa fırlatışı, senaryo olayları
+  propulsion.py     yakıt / itki: yakıt türleri (katı, sıvı çift bileşen, kriyojenik, tek bileşen),
+                    tank tank kütle, CM ve eylemsizlik, yükseklikle değişen itki/Isp, gaz kısma,
+                    çalkantı, sızıntı, yakıt bitmesi, egzoz efekt durumları
   crew.py           mürettebat: hissedilen G, G dozu, darbe atımı, yakınlık / çarpışma / iniş, paraşüt
   environment.py    dış ortam: rüzgâr / kesme / hamle / türbülans, standart dışı atmosfer, yağmur,
                     buzlanma, fırlatma rayı, aerodinamik aşırı yük; uzay havası (F10.7, Ap, akı)
@@ -83,6 +87,7 @@ diagnostics/        artık tabanlı tasarım hatası teşhisi
   station.py        istasyon artıkları, belirtiler, olay / denklem terimi / parametre atfı
   crew.py           mürettebat hayatta kalma teşhisi: karşı-olgusal olay / parametre atfı
   weather.py        hava etkisi: dış hava şiddeti ↔ tasarım marjı ayrımı (sakin hava karşı-olgusu)
+  propulsion.py     yakıt kök nedeni: erken yakıt bitmesi, sızıntı, çalkantı / CG kayması, Isp marjı
   fitting.py        ortak doğrusal olmayan tek parametre oturtma (uydu ve istasyon)
 ui/                 hafif web arayüzü + canlı telemetri (SSE)
   server.py         REST + SSE sunucusu (fırlatma ve istasyon modları)
@@ -95,7 +100,8 @@ config/             tasarım dosyası şeması, doğrulayıcı ve yükleyici
   miniyaml.py       bağımlılıksız YAML alt kümesi okuyucu (PyYAML varsa o kullanılır)
 designs/
   presets/          yerleşik tasarımlar (JSON): sounding_rocket, high_school_rocket,
-                    university_rocket, crewed_hop, hst_satellite, space_station
+                    university_rocket, crewed_hop, hst_satellite, space_station,
+                    liquid_sounding_rocket (LOX/RP-1 tanklı), university_rocket_apcp (katı yakıt tanesi)
   custom/           kendi tasarımlarınız (JSON/YAML); iki örnek dosya
   weather/          hava ve uzay havası ön ayarları (mergen.weather/1)
     custom/         örnek özel havalar + _template.yaml (kopyalayıp düzenleyin)
@@ -308,6 +314,265 @@ kayıtları görünür; teşhis panelinde mürettebat bölümü yer alır.
 Mevcut roketler mürettebatsız kalır: izleyici takılmaz ve sonuçları bit düzeyinde
 aynıdır.
 
+## Yakıt ve itki fiziği
+
+Tasarım dosyasında `propulsion` bölümü varsa yakıt artık tek bir toplu kütle
+değil, ayrı tanklardır. Bölüm yoksa eski davranış bit düzeyinde aynen korunur
+(durum vektörü 14 elemanlı kalır).
+
+```json
+"propulsion": {
+  "propellant": "lox_rp1",                   // apcp, kno3_sorbitol, lox_rp1, nto_mmh,
+                                             // lox_lh2, lox_ch4, hydrazine, htp veya {"base": ..., ...}
+  "isp_sl": 265, "isp_vac": 300, "exit_pressure_kpa": 60,
+  "throttle": {"min": 0.5, "max_q_kpa": 40, "max_g": 6},
+  "slosh": true, "slosh_damping": 0.02,
+  "tanks": [{"component": "lox", "role": "oxidizer"},
+            {"component": "rp1", "role": "fuel"},
+            {"component": "rcs_n2h4", "role": "rcs"}],
+  "rcs": {"propellant": "hydrazine", "isp": 220, "arm_m": 0.6}
+}
+```
+
+- **Kütle akışı:** her RK4 adımında ṁ = −F/(Isp g0). Çift bileşenli yakıtta akış
+  karışım oranına göre oksitleyici ve yakıt tanklarına bölünür. Karışım oranı
+  optimumdan saparsa verim düşer ve bir tank önce biter (öteki tankta yakıt kalır).
+  Katı yakıtta itki, tane şekline göre (`neutral`, `progressive`, `regressive`,
+  `boost_sustain`) yanan kesirle değişir; katı motor kısılamaz ve durdurulamaz.
+- **CM ve eylemsizlik:** sıvı, tankın arka tarafında bir sütun olarak durur.
+  Tank boşaldıkça CM kayar; eylemsizlik tensörü kuru gövde ile tankların toplamından
+  paralel eksen teoremiyle yeniden hesaplanır. Katı tanede iç delik büyür.
+- **Yüksekliğe bağlı itki:** F = ṁ g0 Isp_vac η − p_a A_e. Deniz seviyesinden
+  vakuma itki ve Isp yükselir. Max-Q ve G sınırında gaz otomatik kısılır.
+- **Çalkantı:** sıvı tanklarda yay-kütle modeli (ilk yanal mod). Yan rüzgâr,
+  hamle veya ani dönüş hızı çalkantıyı uyarır; çalkantı gövdeye bozucu tork verir.
+- **Arızalar:** yakıt bitmesi ve teklemeli sönme (yakıt çökelmezse gaz yutma),
+  sızıntı (itki üretmeden kütle kaybı ve deliğin bulunduğu yerde küçük tahliye itkisi),
+  komutla motor kesme, LOX/LH2 buharlaşması. RCS tankı boşalınca kontrol torku biter.
+- **Olaylar:** `{"type": "leak", "t": 20, "tank": "lox", "rate": 15}` ve
+  `{"type": "cutoff", "t": 60}`. Arayüzde "+ Fuel leak" ve "+ Engine cutoff"
+  düğmeleri de var.
+
+**Egzoz efekt durumları (düşük donanım dostu):** her telemetri karesinde
+`propulsion` alanı gelir: `regime` (`nominal`, `overexpanded`, `underexpanded`,
+`underexpanded_vacuum`, `sputtering_flameout`, `fuel_leak_vent`, `cutoff_meco`,
+`off`), `intensity` (0–1), `expansion`, gaz konumu, Isp ve tank doluluk oranları.
+Arayüz alevi birkaç düz şekille çizer: uzunluk yoğunluğa, genişlik genleşme
+oranına bağlıdır. Teklemede alev titrer, sızıntıda yanda gri bir bulut çıkar.
+Parçacık veya shader kullanılmaz.
+
+**Teşhis:** `diagnostics/propulsion.py` gerçek uçuşu nominal uçuşla karşılaştırır.
+Erken yakıt bitmesinde kaybolan yakıtı kalemlere ayırır (sızıntı, eksik dolum,
+karışım oranı yüzünden diğer tankta kalan yakıt) ve en büyük kalemi kaldıran
+karşı-olgusal uçuşla doğrular. Ayrıca sızıntıyı, çalkantıyı (10 kat sönümle
+"bölmeli tank" karşı-olgusu), yanal CG kaymasını ve deniz seviyesi↔vakum Isp
+marjını (karşı basınç kaybı, en iyi çıkış basıncı, akış ayrılması riski) raporlar.
+
+```
+PROPULSION ROOT CAUSE [leak]: premature fuel depletion: burn ended at 57.5 s instead
+of 90.6 s (-37 %): 570 kg leaked overboard.
+  counterfactual 'without the leak': burn 90.6 s (nominal 90.6 s)
+```
+
+## Yer teması, kademe ayırma ve yörüngeye giriş
+
+**Yer teması (`physics/ground.py`):** araç artık yüzeyin içinden geçmez. Temas tek bir
+noktada değil, gövdenin tamamında aranır. Gövde, burun ekseni boyunca bir silindirdir: boyu
+tasarımın `geometry.length` değeridir, yarıçapı aerodinamik referans alanından gelir. Taban
+r noktasındadır (sahne de roketi böyle çizer). En alçak gövde noktası, u = burun · yukarı ile
+h = |r| − R_E + min(0, L·u) − ρ·√(1 − u²) olur. Burun üstü ya da yan düşen roket burnu veya
+yanı yere değdiği anda durur; motor ucunun gelmesi beklenmez. Kademe ayrıldıktan sonra kalan
+yığın kullanılır. Bir adımda h sıfırın altına inerse geçiş anı doğrusal olarak bulunur. Araç en
+alçak noktası yüzeyde, duruşu korunarak konur (Dünya ile birlikte döner, ω = 0) ve simülasyon
+durur. Rampada devrilen, hiç 2 m yükselmeyen roket de 2 m'den fazla gömülemez. Bağıl hıza göre sonuç `landing` (≤ 9 m/s),
+`hard landing` veya `crash` (> 15 m/s) olur. Çarpma enerjisi (kJ) `touchdown` olayına ve
+`SimResult.ground` alanına yazılır. İnsanlı tasarımlarda aynı işi yolcu izleyicisi yapar.
+
+**Kademeler:** bileşenlere `stage: k` verilir; `propulsion.stages` her üst kademenin motorunu
+tanımlar (`thrust`, `isp_vac`, `isp_sl`, `nozzle`, isteğe bağlı gaz sınırları). Yalnızca etkin
+kademenin tankları motoru besler. Alt kademe yakıtı bitince (flameout) `stage_delay_s` sonra
+ayrılma olur: tanklar ve kuru parçalar kütleden çıkar, KM ve eylemsizlik paralel eksen
+teoremiyle yeniden hesaplanır, aerodinamik yüzeyler (kanatçıklar) kalkar, üst kademe ateşlenir.
+`staging` olayı atılan kütleyi ve KM sıçramasını kaydeder.
+
+**Yönlendirme:** `control.mode: gravity_turn` hücum açısını sıfırda tutar. Hız
+`steer_after_mps` değerini aşınca burun havaya göre hız vektörüne çevrilir
+(M = I·(ωn² e − 2ζωn ω)). 60–90 km arasında hedef yavaşça yerel ufka döner. Fırlatma yönü
+`launch_azimuth_deg` ile verilir (kuzeyden saat yönünde, 90 = doğu, eski davranış).
+
+**Yörüngeye giriş (`physics/guidance.py`):** `target_perigee_km` ve `target_apogee_km`
+verilirse son kademe, yörünge enerjisi hedefe ulaşınca (vis-viva, yarı büyük eksen) kesilir.
+Elde edilen yerberi, yeröte, dışmerkezlik ve eğim `orbit` olayında ve `SimResult.orbit` alanında
+raporlanır. Yerberi 100 km'nin üstündeyse uçuş 30 s süzülmeden sonra biter.
+
+**3B tasarımdan fizik tasarımına (`config/visual_design.py`):** 3B sahnede tasarlanan roket
+(burun, faydalı yük, tank, motor, gövde, kanatçık, kademe numaraları) `mergen.design/1`
+belgesine çevrilir. Kütleler sahnedeki ince cidar analiziyle aynıdır. Çift bileşenli tanklar,
+karışım oranı ve yoğunluklara göre yakıt (alt) ve oksitleyici (üst) tanklarına bölünür.
+Kanatçık eğimi Barrowman/Diederich ile, gövde basınç merkezi burun konisinden hesaplanır.
+Sunucu ucu: `POST /api/designs/visual {design}`.
+
+```
+Mergen-1 (2 kademe, LOX/RP-1, 47,6 t): 1. kademe 163,7 s'de söner, 165,7 s'de ayrılır;
+2. kademe hedef yerberi irtifasına tırmanıp 200 × 400 km hedefe karşı 198 × 405 km'de kesilir.
+```
+
+## Ayrılmalar: kademe, burun kaplaması ve uydu bırakma
+
+`physics/separation.py`, tasarımın `separation` bölümüyle çalışır. Bölüm yoksa kademe ayırma eski,
+itkisiz davranışıyla aynen sürer.
+
+```json
+"separation": {
+  "stage_dv_mps": 1.0, "ignition_delay_s": 2.0,
+  "fairing": {"parts": ["burun_konisi"], "alt_km": 110, "q_max_kpa": 0.1, "dv_mps": 2.0, "pieces": 2},
+  "payload": {"parts": ["faydalı_yük"], "delay_s": 10, "dv_mps": 0.6, "observe_s": 20}
+}
+```
+
+**Her ayrılmada:** parçalar montajdan çıkar, tank içerikleri sıfırlanır. m, KM ve eylemsizlik
+tensörü yeniden hesaplanır (yeni KM etrafında, paralel eksen teoremiyle). Katı cisim
+kinematiği korunur: kalan aracın KM'si Δr_cm kadar kayar ve v' = v + ω × Δr_cm olur; ayrılan
+parça kendi KM'sinden v + ω × ρ hızıyla başlar. Yaylar eşit ve zıt bir itki verir:
+J = μ·Δv_bağıl, μ = m₁m₂/(m₁+m₂). İtki hattı KM'den kaçıksa araca Δω = I⁻¹(ρ × J) dönme
+hızı (tip-off) kalır. Doğrusal momentum tam korunur.
+
+- **Kademe ayırma:** alt kademenin yakıtı bitince yaylarla ayrılır. Üst kademe
+  `ignition_delay_s` sonra ateşlenir (`ignition` olayı). Ayrılan kademe ile ateşleme arasında
+  açılan mesafe kaydedilir.
+- **Burun kaplaması:** `alt_km` üstünde ve Max-Q geçtikten sonra q ≤ `q_max_kpa` olunca iki
+  (veya `pieces`) yarım yana itilir.
+- **Uydu bırakma:** yörüngeye girişten `delay_s` sonra yük dışındaki her şey (boş üst kademe)
+  ayrılır. 6 serbestlik dereceli durum artık **uydunun kendisidir**: motor yok, fırlatıcı
+  kontrolü yok, yalnızca tip-off dönmesi kalır. `SimResult.separation["handoff"]` uydunun
+  konum, hız, yönelim, ω, kütle, KM, eylemsizlik ve yörünge bilgilerini taşır.
+  - `physics.separation.handoff_orbital_event(handoff)` uyduyu HST tarzı yörünge olay
+    motorunda bu durumdan sürdürür.
+  - `handoff_verification(handoff)` ısıl, güç, yönelim ve optik doğrulamasını ulaşılan
+    yörüngede (ortalama irtifa, eğim) ve tip-off hızlarıyla çalıştırır.
+
+**Hafif parça takibi:** ayrılan kademeler, kaplama yarımları ve boş üst kademe nokta kütle
+olarak izlenir: parça başına [r, v], kütle ve C_D·A. Hepsi birlikte vektörel RK4 ile ilerler
+(J2 yerçekimi ve üstel atmosfer sürüklemesi). İlk 20 s araçla aynı adımda adımlanır ve açılan
+mesafe ölçülür; sonra `entity_dt_s` adımıyla. Hafif parçaların alçakta adımı sürükleme zaman
+sabitiyle sınırlanır. Uçuş bitince atmosfere düşen parçalar çarpma noktasına (enlem, boylam,
+hız) kadar yürütülür; diğerleri `orbiting` veya `reentering` olarak sınıflanır. 3B sahnede
+küçük işaretler olarak görünürler.
+
+**Yörüngeye giriş güdümü:** son kademede atmosfer üstünde tırmanış, hedef yerberi irtifasına
+yatay olarak varacak şekilde biçimlenir. Kalan süre t_go = (v_p − v_h)/a ve istenen dikey hız
+v_r = 2(h_p − h)/t_go olur. Enerji hedefe ulaşınca motor kesilir. Mergen-1, 200 × 400 km hedefe
+karşı 198 × 405 km yörüngeye girer.
+
+**Hata enjeksiyonu (DesignParams):**
+
+| Parametre | Etkisi |
+|---|---|
+| `sep_impulse_scale` | zayıf yaylar |
+| `sep_offset_m` | asimetrik itki ve tip-off |
+| `fairing_asymmetry` | kaplama yarımlarından biri zayıf itilir |
+| `stage_sep_extra_delay_s` | geç ayrılma |
+| `stage_sep_timer_s` | zamanlayıcıyla erken ayrılma |
+| `fairing_alt_km` | kaplama erken veya geç atılır |
+
+**Teşhis (`diagnostics/separation.py`):**
+
+- **Erken ayrılma:** atılan kademede kalan yakıt, motor çalışırken ayrılma, kaybedilen Δv.
+- **Geç ayrılma:** g·sinγ·Δt yerçekimi kaybı.
+- **Yetersiz ayrılma itkisi:** açılma hızı ve ateşlemeye kadar kazanılan mesafe; çarpışma ve
+  alev çarpması riski.
+- **Asimetrik ayrılma:** tip-off ve yanal KM sıçraması.
+- **Burun kaplaması:** erken (q, irtifa), geç (ölü kütle), hiç atılmamış veya yarımlar araca
+  yaklaşıyor.
+- **Uydu:** bırakılmamış, zayıf itilmiş veya yüksek tip-off.
+- **Yörünge:** kaçırılmış, ulaşılmamış veya kısa ömürlü.
+
+Bir hata parametresi ayarlıysa kök neden, o parametre olmadan yapılan karşı-olgusal uçuşla
+doğrulanır:
+
+```
+SEPARATION ROOT CAUSE [insufficient_separation]: opening speed 0.10 m/s (≥ 0.50), only 0.27 m
+gained before stage-2 ignition (≥ 1.5 m): recontact / plume impingement on the spent stage
+  counterfactual 'sep_impulse_scale = 1 (was 0.1)': finding gone; insertion 198 × 405 km
+```
+
+3B tasarımcıdan çevrilen roketlerde üst kademenin yükü örten burun konisi kaplama olur. Yük
+uydu olarak bırakılır ve kademeler yaylarla ayrılır.
+
+## Atmosferin beş katmanı
+
+`physics/atmosphere.py` yerden uzaya tek, sürekli bir model kullanır. Katman sınırları sıcaklık
+eğiminin işaret değiştirdiği yerlerdir; en üstteki sınır ekzosfer tabanıdır:
+
+| Katman | Yükseklik | Sıcaklık | Burada etkili olan |
+|---|---|---|---|
+| troposfer | 0–11 km | 6,5 K/km düşer | hava: rüzgâr, kesme, hamle, yağmur, buzlanma |
+| stratosfer | 11–51 km | sabit, sonra ısınır (ozon) | Max-Q yükleri, jet akımı, ses üstü aerodinamik |
+| mezosfer | 51–86 km | 187 K'e düşer | aerodinamik ısınma tepesi, kayan akış |
+| termosfer | 86 km – taban | T∞'a çıkar (güneş UV) | seyrek akış sürüklemesi ve ısınma; yörünge sürüklemesi güneşe bağlı |
+| ekzosfer | taban üstü | T∞ | çarpışmasız: sürükleme ≈ 0 |
+
+**0–86 km:** ISA/US76.
+
+**86 km üstü:** US76 sıcaklığı:
+- 86–91 km sabit (mezopoz);
+- 91–110 km elips yayı;
+- 110–120 km 12 K/km;
+- 120 km üstü Bates profili `T = T∞ − (T∞ − 360) e^(−λξ)`.
+
+Referans yoğunluk Vallado tablosunun düğümlerinden ln ρ'da monoton kübik Hermite ile geçer. 86
+km'de ISA değerine ve eğimine bağlanır. Böylece ρ her yerde süreklidir, 86 km üstünde türevi de
+süreklidir; RK4'ü bozacak basamak yoktur. Ortalama molar kütle 29 g/mol'den (N₂/O₂) O'ya (16) ve
+He'ye (4) iner: `p = ρ R* T / M`, γ 1,4'ten 5/3'e geçer.
+
+**Güneş etkinliği:** `T∞ = 1000 K + 3,24 (F10.7 − 150) + 1,3 (Ap − 15)`. Ölçek yüksekliği
+T ile değişir:
+
+```
+ln ρ = ln ρ_ref + 0,6 (ln ρ_ref − ln ρ₁₂₀)(T_ref/T − 1)
+```
+
+- 120 km'nin altında etkisi yoktur.
+- 400 km'de güneş maksimumunda ×3,5, minimumunda ×0,14 (MSIS düzeyi).
+- Helyumun baskın olduğu ~600 km üstünde düzleşir.
+
+Roketlerde `solar_f107` ve `geomag_ap` parametreleriyle (veya tasarımın
+`environment.space_weather` ön ayarıyla) seçilir. Uydu ve istasyon aynı modeli kullanır.
+
+**Ekzosfer tabanı:** serbest yolun ölçek yüksekliğine eşit olduğu yerdir:
+`λ = M/(√2 σ N_A ρ) = H = R* T/(M g)`. Referansta ≈ 490 km, güneş minimumunda ≈ 350 km,
+maksimumunda ≈ 810 km.
+
+**Katmanlara özgü fizik:**
+- **Seyrek akış:** gövde çapına göre Knudsen sayısıyla sürekli → serbest moleküler köprü,
+  `b = sin²(π/8 (3 + log₁₀ Kn))` (10⁻³ < Kn < 10). Kuvvet
+  `(1−b) F_sürekli + b · (−½ ρ 2,2 A |v| v)`; momentler (1−b) ile azalır.
+- **Isınma:** durma noktası ısı akısı `(1−b) Sutton–Graves 1,74·10⁻⁴ √(ρ/R_n) V³ + b · ½ ρ V³`.
+- **Hava:** rüzgâr, kesme ve hamleler stratopozdan (50 km) mezopoza (86 km) kadar yumuşakça
+  söner. Buzlanma ve yağmur yalnızca alt katmanlarda oluşur.
+- **Yörünge sürüklemesi:** ayrılan parçalar artık termosferde de sürüklenir. Yörüngede kalan
+  parçalara ve bırakılan uyduya güneş etkinliğine bağlı yörünge ömrü (`lifetime_days`) eklenir
+  (King-Hele tarzı, yörünge ortalamalı yoğunluk).
+
+**Telemetri:**
+- Canlı karede (`atm`): katman, T, p, ρ, Knudsen sayısı, akış rejimi, ısı akısı.
+- Telemetri serilerinde: `layer`, `rho`, `T_air`, `kn`, `heat_flux`, `drag_accel`.
+- 3B sahnede "katman" satırı, klasik arayüzde "air" göstergesi.
+
+**Teşhis (`diagnostics/atmosphere.py`):**
+- Her katman için kalış süresi, en yüksek q, ısı akısı, ısı yükü, sürükleme Δv kaybı ve akış
+  rejimleri.
+- Sapmanın başladığı katman ve orada etkili olabilecek mekanizmalar. Örneğin sakin havada
+  troposfer için "hava dışlandı"; ekzosferde aerodinamik neden dışlanır.
+- Güneş etkinliği referanstan farklıysa uçuş referans güneşle yeniden yapılır ve termosfer
+  sürüklemesi, yerberi ve uydu ömrü karşılaştırılır:
+
+```
+solar activity: T∞ 1434 K (reference 1000 K) → … satellite orbit lifetime 9 d vs 14 d.
+```
+
+Hız: `properties` çağrısı birkaç µs sürer. Ekzosfer tabanı T∞ başına önbelleğe alınır.
+
 ## Dış ortam: hava ve uzay havası
 
 `physics/environment.py` kapalı formlu, ızgarasız modellerden oluşur. RK4'ün her
@@ -323,7 +588,8 @@ mertebesi korunur. Fırtınada adım başına ek maliyet yaklaşık %12'dir.
 - **Ayrık hamleler:** yükseklikte `1−cos` biçimli.
 - **Türbülans:** von Kármán spektrumlu altı sinüs; yükseklikte donmuş
   (Taylor), RMS = σ, düşey bileşen 0,6σ.
-- **Atmosfer:** ISA + ΔT, basınç × `pressure_scale`, yoğunluk × `density_scale`.
+- **Atmosfer:** beş katmanlı model + ΔT, basınç × `pressure_scale`, yoğunluk × `density_scale`.
+- **Sönme:** hava rüzgârları 50–86 km arasında söner.
 - **Bulut ve yağmur:**
   - yağmur suyu Marshall–Palmer ile `W = 0,072 R^0,88` g/m³;
   - araç damlaların momentumunu süpürür: `F = −W A |v| v`;
@@ -623,19 +889,70 @@ print(diagnose_station(nominal, gercek).text())
   - olay günlüğü ve limit tablosu, denklem terimleri ve parametre uyumunu
     gösteren kök neden raporu.
 
+## Uzay sahnesi (görsel katman)
+
+3B uzay sahnesi, görev kurulumu (fırlatma üssü, rüzgâr/sıcaklık/yerçekimi, hedef yörünge, uçuşa
+hazırlık denetimi) ve araç tasarım arayüzü `visuals/` klasöründedir. Roket bileşenleri girilir;
+ham madde, boyut, kütle/ağırlık merkezi ve kademe Δv analizi canlı hesaplanır. Kamera aracı
+Dünya yörüngesinde takip eder. Dünya yörüngeden yeryüzüne kesintisiz yakınlaşır (dağlar, kıyılar, ormanlar, mavi gökyüzü). "Yerleştir" ile araçlar ve rüzgâr (yön, hız, dikey açı, hamle) Dünya'nın istenen yerine elle konur. Sahnede serbest uçuş kamerası; Dünya, Ay, Mars ve uyduları, yıldız alanı da var. Fizik motoruna
+bağlıdır: `.venv/bin/python visuals/server.py` ile açılınca yere konan araç "Fırlat (fizik)" ile bu
+motorla uçar. Başlangıç ekranındaki **"Görevi başlat"** tasarlanan roketi görevin üssüne
+koyar ve fizik motoruyla uçurur. Hava, görevin sıcaklık, rüzgâr, hamle, üst rüzgâr ve yağış
+ayarlarından kurulur. Fırlatma yönü hedef yörünge eğiminden, giriş noktası hedef yörüngeden
+gelir. Fizik aracı ("tasarımım" ya da `designs/` roket tasarımları) ve hava (sahneye konan
+rüzgâr ya da `designs/weather` dosyaları) panelden de seçilebilir. Sahnede şunlar görünür:
+egzoz alevi (rejime göre renk ve boy, vakumda geniş, teklemede titreme, Max-Q'da şok
+elmasları), sızıntı bulutu, paraşüt, yörünge izi ve ayrılan kademenin kaybolması. Canlı
+telemetride irtifa, menzil, Mach, q, hücum açısı, yanal yük, KM kayması, kademe, gaz sınırı,
+çalkantı, tanklar ve yörünge görünür. Kuş çarpması, enkaz, kanatçık kopması, yakıt sızıntısı
+ve motor kesme olayları canlı tetiklenir. Tam teşhis raporu açılır bir kutuda görünür. Sahne fizik hesabı yapmaz; tüm fizik `physics/` içindedir. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.
+Çalıştırma ve özelleştirme: [visuals/README.md](visuals/README.md).
+
+**Tasarım hatası işareti.** "Araç tasarımı" sekmesinin yanındaki işaret (⛔ kritik, ⚠ uyarı,
+yanında bulgu sayısı) `diagnostics/design_check.py` denetimlerinden beslenir. Tasarım her
+değiştiğinde `POST /api/designs/visual/check` ile yeniden denetlenir (ilk sefer ~25 ms, sonra ~1 ms).
+Denetimler şunlardır:
+
+- statik pay (basınç merkezi ağırlık merkezinin önünde mi; TVC Max-Q hamlesini tutabiliyor mu),
+- burun konisinde eğilme ve burkulma (gereken et kalınlığıyla birlikte),
+- itki/ağırlık oranı,
+- tank çeper basıncı,
+- altındaki gövdeden geniş burun,
+- narinlik (L/D).
+
+Uçuştan sonra mürettebat G sınırı, yapısal kopma, burun ucu ısıl sınırı (atmosfer raporundaki
+tepe ısı akısından), ayrılma bulguları ve uydu güç/ısıl doğrulaması da eklenir. Üzerine
+gelince kısa özet görünür. Tıklayınca açılır/kapanır bir panel her bulgunun tam mesajını,
+etkilenen bileşenleri, değerleri ve çözüm önerisini gösterir. Kritik bulgu varken fırlatma
+engellenir ve nedeni yazılır; başlangıç ekranının hazırlık listesi de aynı bulguları gösterir.
+
+**Tek aktif araç.** Sahnede yalnızca fiziksel ortam (gök cisimleri, hava) ve aktif fizik aracı
+çizilir: uçurulan yerleşim ya da üssünde duran tasarım. Ayrılan kademeler, bırakılan uydu ve
+istasyon fizik köprüsünden geldiği sürece görünür. Süs uydular, ağaç/kaya dekorları, diğer
+yerleştirilmiş roketler ve tasarım hatalıyken eski model çizilmez (`visuals/src/render/visibility.js`).
+Panelde başka bir fizik aracı seçilirse (ör. üniversite ya da lise roketi) sahne o aracın
+kendi modelini çizer. Model, fizik tasarımından `config/visual_design.py` içindeki
+`to_visual_design` ile kurulur: aynı boy, çap, yakıt bölümü, lüle ve kanatçıklar. Bilgi kutusu
+da o aracın gerçek boyunu ve kalkış kütlesini gösterir. "Rampaya al" ile yerleşimin kendi modeli
+geri gelir.
+
 ## Modelleme notları / mevcut sınırlar
 
 - Referans araç tek kademeli bir sonda roketidir (2,9 t, 60 kN, Isp 250 s);
   kademe ayrımı ve yörüngeye yerleştirme güdümü henüz yok.
 - Euler katı cisim denklemleri jet sönümlemesini ve yakıt akışından gelen İω
   terimini ihmal eder.
-- İtkide henüz dış basınç düzeltmesi yok. Mach sayısı artık hesaplanıyor
+- Dış basınç düzeltmesi yalnızca `propulsion` bölümü olan tasarımlarda var. Mach sayısı artık hesaplanıyor
   (telemetride `mach`), ancak Mach'a bağlı sürükleme tablosu henüz yok.
 - `caganmakale` notlarından alınanlar: ISA atmosferi, standart dışı gün ve
   yoğunluk dağılımı, J2 perije kayması, yörünge sürüklemesi ve bozunum ölçeklemesi,
   Euler denklemlerinin analitik doğrulaması, ±3σ dağılım tablosu. Türbülans,
   rüzgâr kesmesi ve aerodinamik ısınma kapsam dışında bırakıldı.
 - Çarpmadan sonra çarpan cismin kütlesi araca eklenmez.
+- Yakıt: tanklar gövde ekseni boyunca silindirdir. Çalkantı yalnızca ilk yanal
+  moddur ve itki yokken (serbest süzülmede) anlamlı değildir. Tank basınçlandırma,
+  besleme hattı dinamiği ve yanma kararsızlığı modellenmez. Tekleme deterministik
+  7 Hz salınımdır.
 - Hava: rüzgâr yalnızca yüksekliğe bağlıdır (yatay değişim, cephe ve mikro
   patlama yok). Türbülans yükseklikte donmuş bir alandır. Rüzgâr ağırlıklandırması
   ve itki vektörü kontrolü yok, bu yüzden pasif kararlı roketler rüzgâra güçlü

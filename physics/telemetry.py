@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import atmosphere
 from .constants import OMEGA_EARTH, R_EARTH
 from .frames import quat_to_dcm
 from .vehicle import M, Q, R, V, W
@@ -44,7 +45,9 @@ def sample_states(result, times):
 def series(ts, ys, dyn_at):
     """Per-sample telemetry arrays; dyn_at(t) -> Dynamics active at t."""
     n = len(ts)
-    out = {k: np.zeros(n) for k in ("alt", "speed", "q_dyn", "aoa_deg", "p", "q", "r", "mass", "thrust", "elev_deg")}
+    out = {k: np.zeros(n) for k in ("alt", "speed", "q_dyn", "aoa_deg", "p", "q", "r", "mass", "thrust", "elev_deg",
+                                    "rho", "T_air", "mach", "kn", "heat_flux", "drag_accel")}
+    out["layer"] = np.zeros(n, int)          # index into physics.atmosphere.LAYERS
     out["nose_I"] = np.zeros((n, 3))
     for i, (t, y) in enumerate(zip(ts, ys)):
         dyn = dyn_at(t)
@@ -59,6 +62,10 @@ def series(ts, ys, dyn_at):
         out["p"][i], out["q"][i], out["r"][i] = y[W]
         out["mass"][i] = y[M]
         out["thrust"][i] = d["thrust"]
+        out["rho"][i], out["T_air"][i], out["mach"][i] = d["rho"], d.get("T_air", 0.0), d["mach"]
+        out["kn"][i], out["heat_flux"][i] = min(d.get("kn", 0.0), 1e12), d.get("heat_flux", 0.0)
+        out["drag_accel"][i] = float(np.linalg.norm(d["terms_trans"]["aero"]))
+        out["layer"][i] = atmosphere.layer_index(d["alt"], dyn.atm_t_inf)
         out["nose_I"][i] = C[:, 0]
         out["elev_deg"][i] = np.degrees(np.arcsin(np.clip(C[:, 0] @ up, -1, 1)))
     out["roll_deg"] = np.degrees(np.concatenate([[0.0], np.cumsum(0.5 * (out["p"][1:] + out["p"][:-1]) * np.diff(ts))]))

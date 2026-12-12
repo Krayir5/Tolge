@@ -41,6 +41,34 @@ const charts = [
 ];
 
 // ---------------------------------------------------------------- vehicle geometry
+// Exhaust plume from the propulsion effect state: a few filled paths, no particles.
+// length ∝ intensity, width ∝ expansion ratio (vacuum plumes balloon), colour by regime.
+function drawPlume(ctx, tail, pf, now) {
+  const sput = pf.regime === "sputtering_flameout";
+  if (pf.intensity > 0) {
+    const flick = sput ? 0.35 + 0.65 * Math.abs(Math.sin(now / 35)) : 0.9 + 0.1 * Math.sin(now / 40);
+    const len = (20 + 90 * pf.intensity) * flick, wid = 5 * Math.min(pf.expansion, 6);
+    const shock = pf.regime === "overexpanded" || pf.regime === "nominal";
+    ctx.fillStyle = sput ? "#fb923c" : pf.regime === "underexpanded_vacuum" ? "rgba(251,191,36,0.45)" : "#f59e0b";
+    ctx.beginPath(); ctx.moveTo(tail, -6);
+    ctx.quadraticCurveTo(tail - len * 0.35, -wid, tail - len, 0);
+    ctx.quadraticCurveTo(tail - len * 0.35, wid, tail, 6); ctx.fill();
+    ctx.fillStyle = "#fde68a";                                   // hot core
+    ctx.beginPath(); ctx.moveTo(tail, -3); ctx.lineTo(tail - len * 0.45, 0); ctx.lineTo(tail, 3); ctx.fill();
+    if (shock) {                                                 // shock diamonds in dense air
+      ctx.fillStyle = "rgba(255,255,255,0.7)";
+      for (let k = 1; k <= 3; k++) { ctx.beginPath(); ctx.arc(tail - len * 0.18 * k, 0, 2.2, 0, 7); ctx.fill(); }
+    }
+  }
+  if (pf.leak > 0) {                                             // venting puff on the side
+    ctx.fillStyle = "rgba(148,163,184,0.6)";
+    for (let k = 0; k < 3; k++) {
+      const r = 4 + 3 * k + 2 * Math.sin(now / 90 + k);
+      ctx.beginPath(); ctx.arc(-10 - 6 * k, -10 - 7 * k, r, 0, 7); ctx.fill();
+    }
+  }
+}
+
 function drawGeometry() {
   const { ctx, w, h } = fit($("geom"));
   ctx.clearRect(0, 0, w, h);
@@ -49,6 +77,7 @@ function drawGeometry() {
   const elev = f ? f.elev_deg : 90 - (S.params.pitch_kick_deg || 2);
   const roll = f ? f.roll_deg : 0;
   const thrust = f ? f.thrust_kn : 0;
+  const pf = f ? f.propulsion : null;
   const bendZ = f ? Math.max(-1, Math.min(1, f.load_z)) : 0;
 
   // --- side view
@@ -57,7 +86,8 @@ function drawGeometry() {
   ctx.beginPath(); ctx.moveTo(cx - Lb * 0.6, cy); ctx.lineTo(cx + Lb * 0.6, cy); ctx.stroke(); ctx.setLineDash([]);
   ctx.save(); ctx.translate(cx, cy); ctx.rotate(-elev * Math.PI / 180);
   const tail = -Lb / 2, nose = Lb / 2, bend = bendZ * Lb * 0.05;   // body x right, body z down (exaggerated bend)
-  if (thrust > 0) {
+  if (pf) drawPlume(ctx, tail, pf, now);
+  else if (thrust > 0) {
     const fl = 18 + 0.4 * thrust * (0.85 + 0.15 * Math.sin(now / 40));
     ctx.fillStyle = "#f59e0b"; ctx.beginPath(); ctx.moveTo(tail, -6); ctx.lineTo(tail - fl, 0); ctx.lineTo(tail, 6); ctx.fill();
   }
@@ -193,22 +223,34 @@ function buildParams() {
 }
 const fmtParam = (v) => (Math.abs(v) >= 1000 ? (v / 1000).toFixed(0) + "k" : Number(v.toFixed(3)).toString());
 
+const tankNames = () => (S.cfg.propulsion ? S.cfg.propulsion.tanks.map((t) => t.name) : []);
 const partOptions = (type, sel) => {
-  const list = type === "bird" ? S.cfg.targets : S.cfg.parts;
+  const list = type === "bird" ? S.cfg.targets : type === "leak" ? tankNames() : S.cfg.parts;
   return list.map((p) => `<option ${p === sel ? "selected" : ""}>${p}</option>`).join("");
 };
-const EV_LABEL = { bird: "Bird strike", debris: "Debris graze", detach: "Detach" };
+const EV_LABEL = { bird: "Bird strike", debris: "Debris graze", detach: "Detach", leak: "Fuel leak", cutoff: "Engine cutoff" };
+const REGIME_TEXT = {
+  off: "off", nominal: "nominal", overexpanded: "overexpanded", underexpanded: "underexpanded",
+  underexpanded_vacuum: "vacuum plume", sputtering_flameout: "SPUTTERING", fuel_leak_vent: "LEAK VENTING", cutoff_meco: "cutoff",
+};
 
 function renderEvents() {
   const box = $("events"); box.innerHTML = "";
   if (!S.events.length) box.innerHTML = '<div class="muted">None — nominal flight.</div>';
   S.events.forEach((e, i) => {
     const row = document.createElement("div"); row.className = "ev";
+    const target = e.type === "cutoff" ? '<span class="muted">main engine</span>'
+      : e.type === "leak" ? `<select>${partOptions("leak", e.tank)}</select>` +
+        `<input type="number" class="rate" min="0.01" step="0.5" value="${e.rate}" title="leak rate [kg/s]">`
+      : `<select>${partOptions(e.type, e.part)}</select>`;
     row.innerHTML = `<span>${EV_LABEL[e.type]}</span>
       <input type="number" min="0" step="0.5" value="${e.t}" title="time [s]">
-      <select>${partOptions(e.type, e.part)}</select><button class="x" title="remove">✕</button>`;
+      ${target}<button class="x" title="remove">✕</button>`;
     row.querySelector("input").onchange = (ev) => (e.t = Number(ev.target.value));
-    row.querySelector("select").onchange = (ev) => (e.part = ev.target.value);
+    const sel = row.querySelector("select");
+    if (sel) sel.onchange = (ev) => (e.type === "leak" ? (e.tank = ev.target.value) : (e.part = ev.target.value));
+    const rate = row.querySelector("input.rate");
+    if (rate) rate.onchange = (ev) => (e.rate = Number(ev.target.value));
     row.querySelector("button").onclick = () => { S.events.splice(i, 1); renderEvents(); };
     box.appendChild(row);
   });
@@ -253,8 +295,21 @@ function onFrame(f) {
   $("c-v").textContent = f.speed.toFixed(0); $("c-q").textContent = f.q_kpa.toFixed(1);
   $("c-m").textContent = f.mass.toFixed(0); $("c-roll").textContent = f.roll_deg.toFixed(0);
   $("c-dev").textContent = Math.hypot(...f.dev).toFixed(1);
+  const a = f.atm;
+  if (a) $("c-atm").textContent = `${a.layer} · ${a.T.toFixed(0)} K · ρ ${a.rho.toExponential(1)} kg/m³ · ${a.regime}` +
+    (a.heat_kw_m2 >= 0.1 ? ` · ${a.heat_kw_m2.toFixed(1)} kW/m²` : "");
   $("wind-chip").classList.toggle("hidden", f.wind == null);
   if (f.wind != null) $("c-wind").textContent = f.wind.toFixed(1);
+  const pf = f.propulsion;
+  $("prop-chip").classList.toggle("hidden", !pf);
+  if (pf) {
+    $("c-regime").textContent = REGIME_TEXT[pf.regime] || pf.regime;
+    $("c-thr").textContent = pf.intensity > 0 ? ` · ${(100 * pf.throttle).toFixed(0)}% · Isp ${pf.isp.toFixed(0)} s` : "";
+    $("c-tanks").textContent = Object.entries(pf.tanks).map(([k, v]) => `${k} ${(100 * v.fill).toFixed(0)}%`).join(" ");
+    $("prop-chip").className = "chip" + (/sputter|leak/.test(pf.regime) ? " bad" : pf.throttle_limit ? " warn" : "");
+    $("prop-chip").title = `exhaust ${pf.regime} · plume intensity ${pf.intensity.toFixed(2)}, expansion ${pf.expansion.toFixed(2)}` +
+      (pf.throttle_limit ? ` · throttle limited by ${pf.throttle_limit}` : "") + (pf.slosh > 0.05 ? ` · slosh ${(100 * pf.slosh).toFixed(0)}% R` : "");
+  }
   if (f.crew) {
     $("c-g").textContent = f.crew.g.toFixed(1); $("c-dose").textContent = f.crew.dose.toFixed(0);
     $("crew-chip").className = "chip" + (f.crew.worst === "fatal" ? " bad" : f.crew.worst === "injury" ? " warn" : "");
@@ -286,6 +341,17 @@ function onEvent(e) {
     logLine(`t=${e.t.toFixed(2)}  <span class="warn">icing</span> started: ${e.ice_kg.toFixed(2)} kg so far (fin lift × ${e.lift_factor.toFixed(2)})`);
   } else if (e.kind === "aero_overload") {
     logLine(`t=${e.t.toFixed(2)}  <span class="bad">AERO OVERLOAD</span> ${e.part}: ${(e.load_N / 1e3).toFixed(1)} kN vs joint ${(e.joint_strength_N / 1e3).toFixed(1)} kN`);
+  } else if (e.kind === "leak") {
+    logLine(`t=${e.t.toFixed(2)}  <span class="bad">FUEL LEAK</span> ${e.tank}: ${e.rate.toFixed(2)} kg/s, venting push ${e.vent_force_N.toFixed(0)} N`);
+  } else if (e.kind === "cutoff") {
+    logLine(`t=${e.t.toFixed(2)}  engine cutoff (MECO), ${e.propellant_left.toFixed(1)} kg usable propellant left`);
+  } else if (e.kind === "flameout") {
+    logLine(`t=${e.t.toFixed(2)}  <span class="warn">flameout</span>: ${e.empty.join(", ")} at residual · left ` +
+      Object.entries(e.tanks).map(([k, v]) => `${k} ${v.toFixed(1)} kg`).join(", "));
+  } else if (e.kind === "throttle") {
+    logLine(`t=${e.t.toFixed(2)}  throttle limit engaged (${e.reason.replace(/_at_min$/, " — at minimum throttle").replace("max_q", "max-Q").replace("max_g", "G limit")}) at q ${e.q_kpa.toFixed(1)} kPa`);
+  } else if (e.kind === "exhaust") {
+    logLine(`t=${e.t.toFixed(2)}  exhaust: ${REGIME_TEXT[e.from] || e.from} → <b>${REGIME_TEXT[e.regime] || e.regime}</b>`);
   } else if (e.kind === "recovery") {
     logLine(`t=${e.t.toFixed(2)}  ${e.stage} parachute deployed at ${e.alt.toFixed(0)} m, ${e.speed.toFixed(0)} m/s (C<sub>D</sub>A ${e.cd_area_m2} m²)`);
   } else logLine(`t=${e.t.toFixed(2)}  ${e.part}: ${e.reason || e.kind}`);
@@ -364,7 +430,10 @@ async function loadDesign(ref) {
   $("t_end").value = cfg.t_end; $("t_end").max = cfg.max_t_end;
   const tEv = Math.min(8, Math.round(cfg.t_end / 3));
   if (S.events === null) S.events = [{ type: "bird", t: tEv, part: S.cfg.parts[0] || S.cfg.core }];
-  S.events = S.events.filter((e) => S.cfg.targets.includes(e.part));
+  S.events = S.events.filter((e) => (e.type === "cutoff" ? !!cfg.propulsion
+    : e.type === "leak" ? tankNames().includes(e.tank) : S.cfg.targets.includes(e.part)));
+  document.querySelectorAll(".prop-only").forEach((b) => b.classList.toggle("hidden", !cfg.propulsion));
+  $("prop-chip").classList.add("hidden");
   S.d = freshData(); S.last = null; S.nominal = null; S.eventTimes = []; S.anims = [];
   $("design").title = cfg.design.description || "";
   $("crew-chip").classList.toggle("hidden", !cfg.crew.length);
@@ -389,7 +458,9 @@ async function init() {
   $("reset").onclick = () => { for (const [k, p] of Object.entries(S.cfg.params)) S.params[k] = p.default; buildParams(); };
   document.querySelectorAll("[data-add]").forEach((btn) => (btn.onclick = () => {
     const type = btn.dataset.add, last = S.events.length ? S.events[S.events.length - 1].t : 5;
-    S.events.push({ type, t: last + 5, part: S.cfg.parts[type === "debris" ? Math.min(2, S.cfg.parts.length - 1) : 0] || S.cfg.core });
+    if (type === "leak") S.events.push({ type, t: last + 5, tank: tankNames()[0], rate: 5 });
+    else if (type === "cutoff") S.events.push({ type, t: last + 5 });
+    else S.events.push({ type, t: last + 5, part: S.cfg.parts[type === "debris" ? Math.min(2, S.cfg.parts.length - 1) : 0] || S.cfg.core });
     renderEvents();
   }));
   document.querySelectorAll("[data-live]").forEach((btn) => (btn.onclick = () => {

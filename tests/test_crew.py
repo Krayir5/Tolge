@@ -209,8 +209,9 @@ def test_parachutes_deploy_and_touchdown_speed_sets_outcome():
     v_term = math.sqrt(2 * m * G0 / (1.225 * 700.0))
     assert land["outcome"] == "landing" and land["speed"] == pytest.approx(v_term, rel=0.03)
     assert r.crew["survived"] and r.crew["worst"] == "ok"
-    alt = np.linalg.norm(r.y[-1, 0:3]) - R_EARTH
-    assert abs(alt) < 1.0                                       # stopped at the surface
+    from physics.ground import Hull
+    low = Hull(r.dynamics_history[0][1].vehicle, hop().design.section("geometry")["length"]).lowest(r.y[-1], r.dynamics.vehicle)
+    assert abs(low) < 1e-3                                      # stopped with the hull on the surface
     crash = Scenario.for_design(hop(chute_area_scale=0.1)).run()
     e = next(e for e in crash.events if e["kind"] == "crew")
     assert e["cause"] == "ground_impact" and e["severity"] == "fatal" and e["value"] > 15.0

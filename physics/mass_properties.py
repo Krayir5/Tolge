@@ -106,6 +106,11 @@ class Assembly:
         self._prop = _moments(prop) if prop else (0.0, np.zeros(3), np.zeros((3, 3)))
 
     @property
+    def dry_moments(self):
+        """(mass, first moment, inertia) of the non-propellant parts about the body origin."""
+        return self._dry
+
+    @property
     def dry_mass(self) -> float:
         return self._dry[0]
 
