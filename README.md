@@ -903,6 +903,12 @@ eklenir. Sahnede iz, nominal yol, hız ve rüzgâr okları, alev, paraşüt, ça
 kanatçık görünür; teşhis raporu panelde yazar. `physics/`, `diagnostics/` ve `ui/` değiştirilmez. Bağımlılık yoktur; WebGL yoksa 2B görünüme düşer.
 Çalıştırma ve özelleştirme: [visuals/README.md](visuals/README.md).
 
+**Hasar görseli ve Üretim.** Uçuş araç yere değene kadar sürer. Sonra sahnede enkaz (ezilen uç,
+savrulan parçalar, yanık izi, duman, yakıt kaldıysa yangın) ve panelde parça parça hasar raporu
+görünür; hasar, fizik motorunun yere temas sonucundan (hız, sonuç, enerji) tahmin edilir. **Üretim**
+(`U`) atölyesinde araç Tinkercad'deki gibi kurulur: parçayı seç, tutamaçlarla boyunu/çapını çek ya da
+ölçüyü mm olarak yaz, şekilleri araca sürükle, ızgara adımına oturt.
+
 **Fizik motorundaki araçlar.** Araç cinsi listesi fizik motorunun `designs/` roketlerinden gelir:
 lise, üniversite (katı yakıt ve APCP yakıt çubuğu modeli), sonda roketi (ağır yüklü hâli de),
 sıvı yakıtlı (LOX/RP-1) sonda roketi ve insanlı roket. Uçan aracın 3B modeli fizik tasarımından

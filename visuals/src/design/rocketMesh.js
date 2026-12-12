@@ -4,6 +4,7 @@
 // Returns one mesh per component: [{ name, stage, mesh, color, spec, doubleSided }].
 
 import { materials as defaultMaterials } from './materials.js';
+import { hash } from '../scene/damage.js';
 
 const SEG = 40; // segments around the axis
 
@@ -138,4 +139,66 @@ export function buildRocketMesh(design, analysis, lib = {}) {
     out.push({ name: c.name, stage: c.stage, mesh: b.done(), color, spec, doubleSided });
   });
   return out;
+}
+
+// The wreck after a flight (scene/damage.js assessDamage): the same meshes, crumpled at the end
+// that hit the ground, dented by each part's damage level, scorched, and — in a crash — the parts
+// that broke apart (state "Parçalandı") thrown beside the hull. Drawn lying on the ground: body
+// +z is up and the ground is at z = -R (the largest hull radius), see flightPanel's wreck pose.
+export function buildWreckMesh(design, analysis, damage, lib = {}) {
+  const meshes = buildRocketMesh(design, analysis, lib);
+  const shift = analysis.totals.cmX, L = analysis.totals.length, s = damage.severity;
+  const hulls = design.components.map((c, i) => [c, i]).filter(([c]) => c.type !== 'fins');
+  const R = Math.max(...hulls.map(([c]) => c.diameter / 2));
+  const keep = hulls.reduce((a, b) => (analysis.components[b[1]].structMass > analysis.components[a[1]].structMass ? b : a))[1];
+  const end = damage.contact === 'tail' ? -shift : damage.contact === 'nose' ? L - shift : null;
+  const sign = damage.contact === 'tail' ? 1 : -1; // from the contact end into the vehicle
+  const D = 0.35 * L * s, squeeze = 0.55 * s; // crumple depth and how much of it is lost
+  const CHAR = [0.09, 0.08, 0.07];
+  return meshes.map((m, i) => {
+    const c = design.components[i], q = damage.parts[i], pos = analysis.layout[i];
+    const broken = damage.outcome === 'crash' && q.level >= 0.7 && i !== keep;
+    const xc = (c.type === 'fins' ? pos.xBase + c.root / 2 : (pos.xBase + pos.xTop) / 2) - shift;
+    const rest = -R + (c.type === 'fins' ? c.span / 2 : c.diameter / 2); // centre height of a thrown piece
+    const ang = (hash(i, 3) - 0.5) * 2.6, ca = Math.cos(ang), sa = Math.sin(ang);
+    const off = [(hash(i, 1) - 0.5) * L * 0.5, (hash(i, 7) < 0.5 ? -1 : 1) * (R * 3 + L * 0.3 * hash(i, 2)), 0];
+    const r0 = (pos.hostRadius || 0) * 0.98;
+    const P = m.mesh.positions.slice(), N = m.mesh.normals.slice();
+    for (let v = 0; v < P.length; v += 3) {
+      let x = P[v], y = P[v + 1], z = P[v + 2];
+      const rr = Math.hypot(y, z), a = Math.atan2(z, y);
+      if (end !== null) { // crumple zone
+        const dist = (x - end) * sign;
+        if (dist < D) {
+          x = end + sign * dist * (1 - squeeze);
+          const bulge = 1 + 0.3 * s * (1 - dist / D) * (0.5 + hash(Math.round(a * 4), Math.round(dist * 5)));
+          y *= bulge;
+          z *= bulge;
+        } else x -= sign * D * squeeze;
+      }
+      if (c.type === 'fins') { // bent sideways, more toward the tip
+        const bend = q.level * 0.5 * Math.max(rr - r0, 0);
+        y -= Math.sin(a) * bend;
+        z += Math.cos(a) * bend;
+      } else if (rr > 1e-6) { // dents
+        const k = 1 - 0.22 * q.level * hash(Math.round(x * 3 / Math.max(R, 0.05)), Math.round(a * 3));
+        y *= k;
+        z *= k;
+      }
+      if (broken) { // rigid: turn about the vertical through its centre, then lay it beside the hull
+        const dx = x - xc;
+        [x, y] = [xc + dx * ca - y * sa + off[0], dx * sa + y * ca + off[1]];
+        z += rest;
+        const nx = N[v], ny = N[v + 1];
+        N[v] = nx * ca - ny * sa;
+        N[v + 1] = nx * sa + ny * ca;
+      }
+      P[v] = x;
+      P[v + 1] = y;
+      P[v + 2] = z;
+    }
+    const k = Math.min(0.85, q.level * 0.8 + (q.fire ? 0.3 : 0));
+    const color = m.color.map((v, j) => v + (CHAR[j] - v) * k);
+    return { ...m, color, spec: m.spec * (1 - k), mesh: { ...m.mesh, positions: P, normals: N } };
+  });
 }

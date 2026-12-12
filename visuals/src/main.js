@@ -13,12 +13,13 @@ import { FlyCamera } from './render/flyCamera.js';
 import { createHud } from './ui/hud.js';
 import { createFlightPanel } from './ui/flightPanel.js';
 import { createDesignPanel } from './ui/designPanel.js';
+import { createWorkshop } from './ui/workshop.js';
 import { createStartScreen } from './ui/startScreen.js';
 import { createPlacePanel } from './ui/placePanel.js';
 import { defaultMission, siteOf } from './mission/sites.js';
 import { presets, defaultPreset } from './design/presets.js';
 import { analyzeDesign } from './design/analysis.js';
-import { buildRocketMesh } from './design/rocketMesh.js';
+import { buildRocketMesh, buildWreckMesh } from './design/rocketMesh.js';
 import { startFallback2d } from './fallback2d.js';
 import { pickTerrain } from './terrain/pick.js';
 import { climateAt, siteWeather } from './scene/climate.js';
@@ -135,6 +136,15 @@ const panel = createDesignPanel(document.getElementById('design'), {
   presets,
 });
 panel.renderAnalysis(analysis);
+// "Üretim": the Tinkercad-style workshop edits a copy; "Bitti" hands it back like a preset load.
+const workshop = createWorkshop(document.getElementById('workshop'), {
+  getDesign: () => design,
+  onApply(d) {
+    design = d;
+    panel.renderComponents();
+    onDesignChange();
+  },
+});
 
 let missionTimer = 0;
 const start = createStartScreen(document.getElementById('start'), {
@@ -366,6 +376,7 @@ const placedIds = new Set(); // scene nodes created for placements
 // Placement id -> the flown engine design's own model ({ design, analysis, key }; ui/server.py
 // config "visual", config/visual_design.py): a liquid sounding rocket flight draws that rocket.
 const flown = new Map();
+const wrecks = new Map(); // placement id -> mesh key of its wreck after touchdown (scene/damage.js)
 const sizeTo = (c, an) => {
   const half = Math.max(an.totals.length, an.totals.finSpan) / 2;
   Object.assign(c, { meshScale: unitsPerMetre, radius: half * unitsPerMetre, realRadiusKm: half / 1000 });
@@ -416,7 +427,7 @@ function syncPlacements() {
       const fl = flown.get(p.id), an = fl ? fl.analysis : presetAnalysis(p.vehicle);
       const size = an.ok ? Math.max(an.totals.length, an.totals.finSpan) / 2 : 5;
       const lost = flightPanel && flightPanel.lostFins(p.id);
-      Object.assign(c, { meshKey: lost ? lostMeshKey(p) : fl ? fl.key : p.vehicle, analysis: an, meshScale: unitsPerMetre, radius: size * unitsPerMetre, realRadiusKm: size / 1000 });
+      Object.assign(c, { meshKey: wrecks.get(p.id) || (lost ? lostMeshKey(p) : fl ? fl.key : p.vehicle), analysis: an, meshScale: unitsPerMetre, radius: size * unitsPerMetre, realRadiusKm: size / 1000 });
       c.ground = groundOf(p, liftOf(an));
       if (renderer && an.ok && !renderer.hasVehicle(p.vehicle)) renderer.setVehicle(buildRocketMesh(presets[p.vehicle], an), p.vehicle);
     } else {
@@ -431,7 +442,8 @@ function syncPlacements() {
     placedIds.delete(id);
   }
   const fc = current && flown.get(current.id);
-  vehicleNode.cfg.meshKey = current && flightPanel && flightPanel.lostFins(current.id) ? lostMeshKey(current) : fc ? fc.key : undefined;
+  vehicleNode.cfg.meshKey = (current && wrecks.get(current.id)) ||
+    (current && flightPanel && flightPanel.lostFins(current.id) ? lostMeshKey(current) : fc ? fc.key : undefined);
   if (fc || analysis.ok) sizeTo(vehicleNode.cfg, fc ? fc.analysis : analysis);
   if (current) vehicleNode.cfg.ground = groundOf(current, liftOf(fc ? fc.analysis : analysis.ok ? analysis : null) || (vehicleNode.cfg.ground ? vehicleNode.cfg.ground.liftM : 0));
   else delete vehicleNode.cfg.ground;
@@ -790,6 +802,7 @@ const hud = createHud(hudRoot, {
   onToggleMode: () => setMode(state.mode === 'fly' ? 'orbit' : 'fly'),
   onMission: () => start.open(),
   onDesign: () => panel.toggle(),
+  onWorkshop: () => (workshop.open ? workshop.hide() : workshop.show()),
   place: { onToggle: setPlaceOpen },
 });
 
@@ -861,7 +874,19 @@ flightPanel = createFlightPanel(hud.flightRoot, {
   },
   onReset(id) {
     flown.delete(id);
+    wrecks.delete(id);
     commit();
+  },
+  setWreck(id, damage, lost) {
+    const p = placements.find((q) => q.id === id);
+    if (!p || !renderer) return;
+    const v = vehicleOf(p), key = `wreck@${id}`;
+    renderer.setVehicle(buildWreckMesh(v.design, v.analysis, damage, { skipFins: lost || undefined }), key);
+    wrecks.set(id, key);
+    syncPlacements();
+    // Fly the camera down to the wreck: close enough to see the damage, wide enough for the smoke.
+    const node = scene.byId.get(nodeIdOf(p));
+    if (state.mode === 'orbit' && orbit.followId === (node && node.cfg.id)) orbit.targetDistance = Math.max(node.cfg.radius * 7, orbit.minDistance);
   },
   // The engine design about to fly has its own model: draw it in place of the placement's.
   onVisual(id, vis) {
